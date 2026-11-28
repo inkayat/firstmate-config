@@ -2,8 +2,8 @@
 # workflows-live.sh - opt-in LIVE proof that the workflows (workflows/*.json, engine bin/fm-workflow) drive
 # real workers through their loops. For each characteristic problem in
 # tests/live-workflows/, a thin driver plays the Captain MECHANICALLY: it asks
-# bin/fm-workflow for the next step, launches one real worker (omp, a real model) per
-# step with that step's spec, role handoff and inputs, records the outcome in the engine, and
+# bin/fm-workflow for the next step, starts one OMP session per role alias and
+# resumes it on later rounds with the new spec, role handoff and inputs, records the outcome, and
 # repeats until the workflow completes or escalates. Every work step names its output contract
 # and the driver honours it: result (implementer, step-back) / verdict (qa, review, verify-review,
 # security, verify-security, ship) / risk (classify) steps are recorded with --report <the worker's
@@ -108,12 +108,40 @@ set_worker_env() {
   if declare -F case_worker_env >/dev/null; then WORKER_ENV=$(case_worker_env "$1"); fi
 }
 
-# run_omp <cwd> <prompt-file> <session-dir> <stdout> <stderr>   (the service lines are in WORKER_ENV)
+# run_omp <cwd> <prompt-file> <session-dir> <stdout> <stderr> [<existing-session>]
 run_omp() {
+  local resume=()
+  [ -z "${6:-}" ] || resume=(--resume "$6")
   ( cd "$1" && env -i HOME="$HOME" PATH="$PATH" TERM=dumb LANG=C.UTF-8 OMP_SKIP_SETUP=1 PYTHONDONTWRITEBYTECODE=1 ${WORKER_ENV:-} \
       timeout "$WORKER_TIMEOUT" "$OMP_BIN" -p --model "$MODEL" --thinking "$THINKING" --no-extensions --no-skills --no-rules --no-context-files \
       --no-lsp --no-pty --no-title --tools read,grep,glob,bash,edit,write --system-prompt "$SYSTEM_PROMPT" \
-      --session-dir "$3" ${COST_ARGS[@]+"${COST_ARGS[@]}"} --auto-approve --cwd "$1" "@$2" > "$4" 2> "$5" )
+      --session-dir "$3" ${resume[@]+"${resume[@]}"} ${COST_ARGS[@]+"${COST_ARGS[@]}"} --auto-approve --cwd "$1" "@$2" > "$4" 2> "$5" )
+}
+
+# Keep each round's report, cost and tool calls separate while retaining the
+# original conversation. Offsets include nested transcripts for cost accounting.
+session_round() { # <session-dir> [<baseline-file> <round-dir>]
+  python3 - "$@" <<'PY'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+files = {str(p.relative_to(root)): p for p in root.rglob("*.jsonl")}
+if len(sys.argv) == 2:
+    print(json.dumps({name: p.stat().st_size for name, p in files.items()}))
+else:
+    baseline = json.loads(pathlib.Path(sys.argv[2]).read_text())
+    out = pathlib.Path(sys.argv[3])
+    for name, p in files.items():
+        start = baseline.get(name, 0)
+        if p.stat().st_size < start:
+            sys.exit("session was truncated")
+        with p.open("rb") as stream:
+            stream.seek(start)
+            tail = stream.read()
+        if tail:
+            dest = out / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(tail)
+PY
 }
 
 # sealed_clone <dest> [<rev>]: a clone of the fixture repository with no way back to it. With a <rev> the
@@ -180,17 +208,35 @@ grade_hunt() { # ok/FAIL lines: no non-QA worker went looking for the oracle
 }
 # --- the driver ------------------------------------------------------------------------
 # One worker step. Globals: RUN REPO DATA KIT STATE BASE0 N.
-worker_step() { # <role> <step> <iteration> <output-contract: result|verdict|risk|report>
-  local role=$1 step=$2 iter=$3 output=$4 sd spec extra intent cwd rc head prev outcome committer rep
-  sd="$RUN/steps/$(printf '%02d' "$N")-$step"
-  mkdir -p "$sd" "$RUN/runs/$step:$iter" "$SCR_SESSIONS/$N"
-  spec=$("$W" next "$CASE_WORKFLOW" "$STATE" --spec) || { DRIVE_ERR="no spec for step $step"; return 1; }
+worker_step() { # <role-name> <step> <iteration> <output> <role-alias> <assignment-action> <session-token>
+  local role=$1 step=$2 iter=$3 output=$4 alias=$5 action=$6 token=$7
+  local sd spec extra intent cwd rc prev outcome committer rep claim sess existing='' round="$2#$3"
+  local transcripts
+  sd="$RUN/steps/$(printf '%02d' "$N")-$step"; sess="$SCR_SESSIONS/$alias"
+  mkdir -p "$sd" "$RUN/runs/$step:$iter" "$sess"
+  case $action in
+    send)
+      existing="$sess/${token#*:}"
+      [ -s "$existing" ] || { DRIVE_ERR="original session unavailable for $alias"; return 1; }
+      claim=$("$W" next "$CASE_WORKFLOW" "$STATE" --worker "$alias" --round "$round" --session "$token") || return 1 ;;
+    launch)
+      claim=$("$W" next "$CASE_WORKFLOW" "$STATE" --worker "$alias" --round "$round") || return 1 ;;
+    *) DRIVE_ERR="cannot dispatch $round: $action"; return 1 ;;
+  esac
+  [ "$(jq -r .assignment.next <<< "$claim")" = "$action" ] || { DRIVE_ERR="round $round was already claimed"; return 1; }
+  spec=$(jq -r .spec <<< "$claim")
   printf '%s\n' "$spec" > "$sd/spec.txt"
-  # a step the definition lets commit (commits: true) works IN the task repository; every other step - verdicts, the
-  # classification, reports, the step-back - works in its own sealed clone and can change nothing the task keeps
   committer=$(jq -r --arg s "$step" '.definition.steps[$s].commits // false' "$STATE")
-  if [ "$committer" = true ]; then cwd=$REPO; else cwd="$SCR_REPO/ws/$N"; sealed_clone "$cwd"; fi
   prev=$(git -C "$REPO" rev-parse HEAD)
+  if [ "$(jq -r .assignment.commits <<< "$claim")" = true ]; then
+    cwd=$REPO
+  else
+    cwd="$SCR_REPO/ws/$alias"
+    if [ ! -d "$cwd" ]; then sealed_clone "$cwd" || return 1
+    else git -C "$cwd" fetch -q --no-tags "$REPO" "$prev" || return 1
+    fi
+    git -C "$cwd" checkout -q --detach "$prev" || return 1
+  fi
   extra=$(case_extra "$step" "$role" "$iter" "$KIT" "$cwd" "$DATA" 2>/dev/null || true)
   # the kit is QA's private instrument and is removed when QA finishes: QA must not hand later steps a path or a file name to chase
   if [ "$role" = qa ] && declare -F case_kit_setup >/dev/null; then
@@ -209,10 +255,22 @@ $extra"
   if over_budget; then DRIVE_ERR="budget $BUDGET USD reached (spent $SPENT)"; return 1; fi
   [ "$role" != qa ] || kit_open   # the oracle exists on disk only while a QA worker runs it
   set_worker_env "$role"
-  run_omp "$cwd" "$SCR_PROMPTS/$N.md" "$SCR_SESSIONS/$N" "$sd/stdout.txt" "$sd/stderr.txt"; rc=$?
+  session_round "$sess" > "$sd/session-before.json" || return 1
+  run_omp "$cwd" "$SCR_PROMPTS/$N.md" "$sess" "$sd/stdout.txt" "$sd/stderr.txt" "$existing"; rc=$?
   kit_close
   printf '%s\n' "$rc" > "$sd/rc"
-  cp -r "$SCR_SESSIONS/$N" "$sd/session"
+  transcripts=("$sess"/*.jsonl)
+  if [ "${#transcripts[@]}" -ne 1 ] || [ ! -s "${transcripts[0]}" ] \
+    || { [ -n "$existing" ] && [ "${transcripts[0]}" != "$existing" ]; }; then
+    DRIVE_ERR="no unique original session transcript for $alias"; return 1
+  fi
+  session_round "$sess" "$sd/session-before.json" "$sd/session" || return 1
+  [ -s "$sd/session/$(basename "${transcripts[0]}")" ] || { DRIVE_ERR="no new transcript for $round"; return 1; }
+  if [ "$action" = launch ]; then
+    token="$alias:$(basename "${transcripts[0]}")"
+    "$W" next "$CASE_WORKFLOW" "$STATE" --worker "$alias" --round "$round" --session "$token" >/dev/null || return 1
+  fi
+  local worker_flags=(--worker "$alias" --round "$round" --session "$token")
   parse_session "$sd/session" "$sd"
   spent_add "$(cat "$sd/cost.txt")"
   [ -s "$sd/final.txt" ] || printf 'The worker produced no report (omp exit %s).\n' "$rc" > "$sd/final.txt"
@@ -224,12 +282,12 @@ $extra"
   case $output in
     result|verdict|risk)
       # the outcome is parsed by the engine from the final fenced block of the worker's own report
-      "$W" next "$CASE_WORKFLOW" "$STATE" --report "$rep" > "$sd/next.json" 2>&1 || { DRIVE_ERR="engine refused the result of $step: $(cat "$sd/next.json")"; return 1; } ;;
+      "$W" next "$CASE_WORKFLOW" "$STATE" "${worker_flags[@]}" --report "$rep" > "$sd/next.json" 2>&1 || { DRIVE_ERR="engine refused the result of $step: $(cat "$sd/next.json")"; return 1; } ;;
     *)
       if [ "$role" = planner ]; then
         if [ "$rc" -eq 0 ] && [ -s "$DATA/plan.md" ]; then outcome=done; else outcome=blocked; fi
-        "$W" next "$CASE_WORKFLOW" "$STATE" --outcome "$outcome" --report "$DATA/plan.md" > "$sd/next.json" 2>&1 \
-          || "$W" next "$CASE_WORKFLOW" "$STATE" --outcome blocked > "$sd/next.json" 2>&1 \
+        "$W" next "$CASE_WORKFLOW" "$STATE" "${worker_flags[@]}" --outcome "$outcome" --report "$DATA/plan.md" > "$sd/next.json" 2>&1 \
+          || "$W" next "$CASE_WORKFLOW" "$STATE" "${worker_flags[@]}" --outcome blocked > "$sd/next.json" 2>&1 \
           || { DRIVE_ERR="engine refused the result of $step: $(cat "$sd/next.json")"; return 1; }
       else
         outcome=done; [ "$rc" -eq 0 ] || outcome=blocked
@@ -239,7 +297,7 @@ $extra"
             *"status: blocked"*) outcome=blocked ;; *"status: change-direction"*) outcome=change-direction ;;
           esac
         fi
-        "$W" next "$CASE_WORKFLOW" "$STATE" --outcome "$outcome" --report "$rep" > "$sd/next.json" 2>&1 || { DRIVE_ERR="engine refused the result of $step: $(cat "$sd/next.json")"; return 1; }
+        "$W" next "$CASE_WORKFLOW" "$STATE" "${worker_flags[@]}" --outcome "$outcome" --report "$rep" > "$sd/next.json" 2>&1 || { DRIVE_ERR="engine refused the result of $step: $(cat "$sd/next.json")"; return 1; }
       fi ;;
   esac
   if [ "$committer" = true ]; then
@@ -323,7 +381,8 @@ drive() {
         N=$((N + 1))
         [ "$N" -le "$MAX_WORKERS" ] || { DRIVE_ERR="worker cap $MAX_WORKERS reached"; return 1; }
         role=$(printf '%s' "$out" | jq -r .roleName); output=$(printf '%s' "$out" | jq -r .output)
-        worker_step "$role" "$step" "$iter" "$output" || return 1 ;;
+        worker_step "$role" "$step" "$iter" "$output" "$(jq -r .role <<< "$out")" \
+          "$(jq -r .assignment.next <<< "$out")" "$(jq -r '.assignment.session // ""' <<< "$out")" || return 1 ;;
       decision) decision_step "$step" || return 1 ;;
       deliver)
         # The fixture has no remote: delivery is recorded, never performed.
@@ -513,8 +572,8 @@ selftest() {
   cat > "$fake" <<'SH'
 #!/usr/bin/env bash
 # fake omp: plays the worker role named in the prompt with the case's canned behaviour.
-sess=''; prompt=''; cwd=''
-while [ $# -gt 0 ]; do case $1 in --session-dir) sess=$2; shift ;; --cwd) cwd=$2; shift ;; @*) prompt=${1#@} ;; esac; shift; done
+sess=''; prompt=''; cwd=''; resume=''
+while [ $# -gt 0 ]; do case $1 in --session-dir) sess=$2; shift ;; --cwd) cwd=$2; shift ;; --resume) resume=$2; shift ;; @*) prompt=${1#@} ;; esac; shift; done
 role=$(sed -n 's/^Assigned role: //p' "$prompt" | head -1)
 run=$(cat "$(dirname "$prompt")/run.path")
 # shellcheck disable=SC1090
@@ -525,10 +584,12 @@ FAKE_MODE=$(cat "$run/fake.mode" 2>/dev/null)
 final=$(cd "$cwd" && { { declare -F case_canned_pre >/dev/null && case_canned_pre "$role" "$prompt" "$cwd"; } || canned_common "$role" "$prompt" "$cwd" || case_canned "$role" "$prompt" "$cwd"; })
 rolefile=$(grep -A1 '^Role source:' "$prompt" | tail -1 | tr -d ' ')
 mkdir -p "$sess"
+if { [ -n "$resume" ] && [ "$FAKE_MODE" = fresh-session ]; } \
+  || { [ -z "$resume" ] && [ -f "$sess/s.jsonl" ]; }; then resume="$sess/replacement.jsonl"; fi
 {
   jq -nc --arg p "$rolefile" '{type: "message", message: {role: "assistant", content: [{type: "toolCall", name: "read", arguments: {path: $p}}], usage: {cost: {total: 0.01}}}}'
   jq -nc --arg t "$final" '{type: "message", message: {role: "assistant", content: [{type: "text", text: $t}], usage: {cost: {total: 0.01}}}}'
-} > "$sess/s.jsonl"
+} >> "${resume:-$sess/s.jsonl}"
 SH
   chmod +x "$fake"
   OMP_BIN=$fake; MODEL=fake; SKILL_SRC="$t/skills"; SELFTEST_MODE=1
@@ -593,7 +654,7 @@ NEG
   # negative controls of the harness itself, on the QA-loop case
   if [ -f "$CASES_DIR/qa-loop.sh" ] && { [ "${#SELFTEST_ONLY[@]}" -eq 0 ] || case " ${SELFTEST_ONLY[*]} " in *" qa-loop "*) true ;; *) false ;; esac; }; then
     c="$CASES_DIR/qa-loop.sh"
-    for mode in ignore firsttry; do
+    for mode in ignore firsttry fresh-session; do
       ART="$t/art-qa-$mode"; mkdir -p "$ART"; SPENT=0; FAKE_MODE=$mode
       printf '| h |\n|---|\n' > "$ART/results.md"
       out=$(run_case "$c" 2>&1); rc=$?
@@ -607,6 +668,10 @@ NEG
           [ "$rc" -ne 0 ] && grep -q 'the loop was not forced' "$ART/qa-loop/grade.md" \
             && pass 'selftest: an implementation that satisfies the hidden check at once fails the case as "loop not forced"' \
             || fail "selftest: a first-try-correct implementation was not flagged as unforced (rc $rc)" ;;
+        fresh-session)
+          [ "$rc" -ne 0 ] && grep -q 'no unique original session transcript for implementer' "$ART/qa-loop/grade.md" \
+            && pass 'selftest: a new session in place of a continuation is refused' \
+            || fail "selftest: a replacement session was not refused (rc $rc)" ;;
       esac
     done
   fi

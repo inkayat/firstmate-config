@@ -106,7 +106,7 @@ export FM_HOME="$T/fmhome"; D="$FM_HOME/data"; mkdir -p "$D/task-one" "$D/task-t
 BTR=build-test-review
 run_task() { # <task> <class>: implement, classify, QA fails with the class, fix, ... complete
   local task=$1 cls=$2 st="$D/$1/workflow.json" f n=0
-  rep() { n=$((n + 1)); f="$T/ev-$task-$n.md"; printf '%s' "$1" > "$f"; "$W" next $BTR "$st" --report "$f" >/dev/null || return 1; }
+  rep() { n=$((n + 1)); f="$T/ev-$task-$n.md"; printf '%s' "$1" > "$f"; fixture_work_result "$W" "$BTR" "$st" --report "$f" >/dev/null; }
   "$W" next $BTR "$st" --task "demo $task" >/dev/null
   rep $'```result\n{"status":"done","base":"aaaaaaa","commit":"bbbbbbb","evidence":[{"command":"bash t.sh","observed":"PASS"}]}\n```\n'
   rep $'```risk\n{"tier":"medium","security":"not-required","commit":"bbbbbbb","reasons":["x"]}\n```\n'

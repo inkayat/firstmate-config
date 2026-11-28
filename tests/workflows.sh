@@ -26,7 +26,14 @@ POLICY="$FIX_SRC/firstmate/primary-policy.md"
 # --- helpers ---------------------------------------------------------------------
 OUT=''
 FN=0
-adv() { OUT=$("$W" next "$@" 2>&1); RC=$?; }          # advance/inspect; JSON (or an error) in $OUT
+adv() { # advance/inspect; JSON (or an error) in $OUT
+  case " ${*:3} " in
+    *' --worker '*|*' --task '*) OUT=$("$W" next "$@" 2>&1) ;;
+    *' --report '*|*' --outcome '*) OUT=$(fixture_work_result "$W" "$@" 2>&1) ;;
+    *) OUT=$("$W" next "$@" 2>&1) ;;
+  esac
+  RC=$?
+}
 o() { printf '%s' "$OUT" | jq -r "$1" 2>/dev/null; }    # a field of the last output
 fb() { jq -c "$1" ; }                                    # compact a JSON value read on stdin
 nf() { FN=$((FN + 1)); printf '%s/rep-%s.md' "$T" "$FN"; }   # a fresh report file name
@@ -72,6 +79,77 @@ st_vd() { local f w=$1 s=$2 v=$3 c=$4; shift 4; f=$(nf); vreport "$f" "$v" "$c" 
 # pipeline up to a point: start, implement (aaaaaaa..bbbbbbb), classify <tier> <security>
 st_start() { adv "$1" "$2" --task "${3:-TASK}"; }
 st_to_qa() { st_start "$1" "$2" "${5:-TASK}"; st_impl "$1" "$2" aaaaaaa bbbbbbb; st_risk "$1" "$2" "${3:-medium}" "${4:-not-required}" bbbbbbb; }
+
+# Re-run the CLI for every operation: no Captain process memory survives a round.
+assignment_cases() {
+  local wf=build-test-review st="$S/assignment/workflow.json" f="$T/assignment.md" before
+  adv "$wf" "$st" --task 'stable sessions' --role implementer=lead
+  check 'assignment: a new run offers one launch for the unassigned implementer' "$(o '.assignment.next')" launch
+  rres "$f" done aaaaaaa bbbbbbb
+  adv "$wf" "$st" --worker impl --round 'implement#1' --session impl-session --report "$f"
+  check 'assignment: a result before dispatch is refused' "$RC" 1
+  adv "$wf" "$st" --worker impl --round 'implement#1'
+  check 'assignment: the claim authorizes launch of that worker' "$(o '[.assignment.next,.assignment.worker,.roleName] | join(" ")')" 'launch impl lead'
+  adv "$wf" "$st"
+  check 'assignment: a restarted Captain sees await, not launch' "$(o '[.assignment.next,.assignment.worker] | join(" ")')" 'await impl'
+  adv "$wf" "$st" --worker impl --round 'implement#1' --session impl-session
+  check 'assignment: binding the launch generation does not authorize a new dispatch' "$(o '.assignment.next')" await
+  adv "$wf" "$st" --worker impl --round 'implement#1' --session impl-session --report "$f"
+  check 'assignment: first commit records its owner' "$(o '[.change.head,.branchOwner] | join(" ")')" 'bbbbbbb impl'
+  local saved
+  saved=$(jq -r '.history[-1].report' "$st")
+  rres "$f" done bbbbbbb ccccccc
+  has 'assignment: replacing a working report does not rewrite prior evidence' "$(cat "$saved" 2>/dev/null)" '"commit": "bbbbbbb"'
+
+  before=$(cat "$st")
+  adv "$wf" "$st" --worker impl --round 'classify#1'
+  check 'assignment: the author cannot double as classifier' "$RC" 1
+  check 'assignment: a refused cross-role claim leaves the state unchanged' "$(cat "$st")" "$before"
+  adv "$wf" "$st" --worker classifier --round 'classify#1'
+  adv "$wf" "$st" --worker classifier --round 'classify#1' --session classifier-session
+  krisk "$f" medium not-required bbbbbbb
+  adv "$wf" "$st" --worker classifier --round 'classify#1' --session classifier-session --report "$f"
+  adv "$wf" "$st" --worker qa --round 'qa#1'
+  adv "$wf" "$st" --worker qa --round 'qa#1' --session qa-session
+  vreport "$f" FAIL bbbbbbb 'QA-1:BLOCKER:proof on first head'
+  adv "$wf" "$st" --worker qa --round 'qa#1' --session qa-session --report "$f"
+  check 'assignment: QA failure offers a send to the same implementer' "$(o '[.assignment.next,.assignment.worker,.assignment.session,.assignment.round] | join(" ")')" 'send impl impl-session implement#2'
+  before=$(cat "$st")
+  adv "$wf" "$st" --worker replacement --round 'implement#2'
+  check 'assignment: a different task cannot take over the slot' "$RC" 1
+  adv "$wf" "$st" --worker impl --round 'implement#2'
+  has 'assignment: absent session must be surfaced, not relaunched' "$OUT" 'original session'
+  adv "$wf" "$st" --worker impl --round 'implement#2' --session newly-launched
+  has 'assignment: same task with a replacement session is refused' "$OUT" 'original session'
+  check 'assignment: refusals do not consume the round' "$(cat "$st")" "$before"
+  adv "$wf" "$st" --worker impl --round 'implement#2' --session impl-session
+  check 'assignment: fixing author gets one send, with the failed commit still in the spec' "$(o '.assignment.next')" send
+  has 'assignment: the continuation carries the exact head' "$(o '.spec')" bbbbbbb
+  adv "$wf" "$st" --worker impl --round 'implement#2' --session impl-session
+  check 'assignment: claiming twice after restart does not issue a second send' "$(o '.assignment.next')" await
+  rres "$f" done bbbbbbb ccccccc '[{"id":"QA-1","status":"fixed","evidence":"fixture passes"}]'
+  adv "$wf" "$st" --worker impl --round 'implement#1' --session impl-session --report "$f"
+  check 'assignment: a delayed result for the old round cannot advance the new one' "$RC" 1
+  adv "$wf" "$st" --worker impl --round 'implement#2' --session impl-session --report "$f"
+  check 'assignment: the new commit is handed to the same classifier' "$(o '[.change.head,.assignment.next,.assignment.worker] | join(" ")')" 'ccccccc send classifier'
+}
+
+legacy_assignment_case() {
+  local wf=delegated-build st="$S/legacy-workflow.json" f="$T/legacy-result.md"
+  "$W" next "$wf" "$st" --task 'in-flight fixture' >/dev/null
+  jq '.engine = 2 | del(.slots, .branchOwner)' "$st" > "$st.fixture" && mv "$st.fixture" "$st"
+  adv "$wf" "$st" --worker impl --round 'implement#1'
+  check 'assignment: an engine-2 workflow refuses new-style claims' "$RC" 1
+  rres "$f" done aaaaaaa bbbbbbb
+  adv "$wf" "$st" --report "$f"
+  check 'assignment: legacy history keeps the original report path' "$(jq -r '.history[0].report' "$st")" "$f"
+  adv "$wf" "$st" --outcome done
+  check 'assignment: the legacy workflow completes without reassignment' "$(o .status)" complete
+}
+
+assignment_cases
+legacy_assignment_case
+if [ "${1:-}" = assignments ]; then finish; fi
 # expect_invalid <label> <jq edit of build-test-review> <needle>
 expect_invalid() {
   local label=$1 edit=$2 needle=$3 d out rc
@@ -463,6 +541,7 @@ adv $BTR "$st" --report "$T/noresult.md"
 check '3g: a result report with no block is sent back, not accepted and not a verdict (same step, run 2)' "$(o '"\(.step) \(.iteration) \(.status)"')" 'implement 2 running'
 has '3g: the next spec shows why the report was refused' "$(o .spec)" 'Your previous report for this step was refused'
 has '3g: ... naming the defect' "$(o .spec)" 'no fenced block'
+check '3g: a format redo requests the original worker with a new round id' "$(o '[.assignment.next,.assignment.worker,.assignment.round] | join(" ")')" 'send fixture-implementer implement#2'
 adv $BTR "$st" --report "$T/noresult.md"
 check '3g: refused twice -> still running, third run' "$(o '"\(.step) \(.iteration) \(.status)"')" 'implement 3 running'
 adv $BTR "$st" --report "$T/noresult.md"
@@ -507,11 +586,14 @@ st=$S/h/workflow.json
 st_to_qa $BTR "$st" high required 'TASK-H'
 check '3h: a high tier records two required human approvals' "$(jq -r .attrs.approvals "$st")" 2
 st_vd $BTR "$st" PASS bbbbbbb
-st_vd $BTR "$st" PASS bbbbbbb
-check '3h: review PASS with a security review required -> security (not ship)' "$(o '"\(.step) \(.roleName)"')" 'security security-engineer'
+st_vd $BTR "$st" FAIL bbbbbbb 'REV-S:IMPORTANT:check the trace again'
+printf '```verdict\n{"verdict":"PASS","commit":"bbbbbbb","feedback":[],"dropped":[{"id":"REV-S","reason":"not-reproducible","evidence":"checked trace"}]}\n```\n' > "$T/security-review-drop.md"
+adv $BTR "$st" --report "$T/security-review-drop.md"
+check '3h: no confirmed review findings, but security required -> security (not ship)' "$(o '"\(.step) \(.roleName)"')" 'security security-engineer'
 st_vd $BTR "$st" FAIL bbbbbbb 'SEC-1:BLOCKER:the token is logged:secret-in-log' 'SEC-2:OPTIONAL:tighten the regex'
 check '3h: a blocking security finding goes to its own verifier first' "$(o .step)" verify-security
 check '3h: the verifier receives the security findings that block' "$(o '.inputs[] | select(.name == "feedback") | .items | map(.id)' | fb .)" '["SEC-1"]'
+check '3h: the same independent finding verifier serves verify-review and verify-security' "$(o '[.assignment.next,.assignment.worker] | join(" ")')" 'send fixture-verifier'
 st_vd $BTR "$st" FAIL bbbbbbb 'SEC-1:BLOCKER:the token is logged:secret-in-log'
 check '3h: a confirmed security finding goes to the implementer' "$(o '"\(.step) \(.loops["review-fix"].used)"')" 'implement 1'
 st_impl $BTR "$st" bbbbbbb ccccccc '[{"id":"SEC-1","status":"fixed","evidence":"grep -r token src: no log line left"}]'
@@ -519,6 +601,7 @@ st_risk $BTR "$st" high required ccccccc '["secrets"]'
 st_vd $BTR "$st" PASS ccccccc
 st_vd $BTR "$st" PASS ccccccc
 check '3h: security runs again on the new commit' "$(o .step)" security
+check '3h: the same security worker receives the re-check' "$(o '[.assignment.next,.assignment.worker] | join(" ")')" 'send fixture-security'
 st_vd $BTR "$st" PASS ccccccc
 check '3h: security PASS -> ship' "$(o .step)" ship
 st_vd $BTR "$st" PASS ccccccc
@@ -599,12 +682,13 @@ adv $PBTR "$st" --task 'TASK-J'
 check '3j: the plan workflow starts at plan, with the planner role (a report step)' "$(o '"\(.step) \(.role) \(.roleName) \(.output)"')" 'plan planner planner report'
 adv $PBTR "$st" --outcome done --report "$T/plan.md"
 check '3j: plan done -> implement' "$(o .step)" implement
-check '3j: implement receives the recorded plan report' "$(o '.inputs[] | select(.name == "plan") | .report')" "$T/plan.md"
+plan_snapshot=$(o '.inputs[] | select(.name == "plan") | .report')
+check '3j: implement receives exactly the recorded plan report' "$(cat "$plan_snapshot")" "$(cat "$T/plan.md")"
 st_impl $PBTR "$st" aaaaaaa bbbbbbb
 st_risk $PBTR "$st" low not-required bbbbbbb
-check '3j: qa is handed the plan too' "$(o '"\(.step) \(.inputs[] | select(.name == "plan") | .report)"')" "qa $T/plan.md"
+check '3j: qa is handed the same plan snapshot' "$(o '"\(.step) \(.inputs[] | select(.name == "plan") | .report)"')" "qa $plan_snapshot"
 st_vd $PBTR "$st" PASS bbbbbbb
-check '3j: the reviewer is handed the plan too' "$(o '"\(.step) \(.inputs[] | select(.name == "plan") | .report)"')" "review $T/plan.md"
+check '3j: the reviewer is handed the same plan snapshot' "$(o '"\(.step) \(.inputs[] | select(.name == "plan") | .report)"')" "review $plan_snapshot"
 st_vd $PBTR "$st" PASS bbbbbbb
 st_vd $PBTR "$st" PASS bbbbbbb
 adv $PBTR "$st" --outcome done
@@ -619,7 +703,8 @@ adv $PBTR "$st" --outcome change-direction --report "$T/plan.md"
 check '3j: a planner that finds the request premise wrong raises change-direction early -> redirect' "$(o '"\(.step) \(.kind)"')" 'redirect decision'
 adv $PBTR "$st" --decide reshape --reason 're-plan the narrower request'
 check '3j: reshape re-plans (back to the plan step)' "$(o .step)" plan
-check '3j: the re-plan receives the direction with the planner report path' "$(o '.inputs[] | select(.name == "direction") | .direction.report')" "$T/plan.md"
+check '3j: the same planner is sent the direction with its recorded report' "$(o '[.assignment.next,.assignment.worker] | join(" ")')" 'send fixture-planner'
+check '3j: the re-plan receives the original direction' "$(cat "$(o '.inputs[] | select(.name == "direction") | .direction.report')")" "$(cat "$T/plan.md")"
 adv $BTR "$S/h/plan.json"
 check 'a state file of another workflow is refused' "$RC" 1
 has '... saying which workflow it belongs to' "$OUT" 'belongs to workflow plan-build-test-review'
@@ -633,13 +718,15 @@ check '3k: bug-fix starts with the debugger diagnosing' "$(o '"\(.step) \(.roleN
 printf 'status: done\nroot cause: the retry swallows the timeout\n' > "$T/diag.md"
 adv $BF "$st" --outcome done --report "$T/diag.md"
 check '3k: diagnosis -> a failing regression test written by the test-engineer' "$(o '"\(.step) \(.roleName)"')" 'regression-test test-engineer'
-check '3k: the test-engineer receives the diagnosis' "$(o '.inputs[] | select(.name == "diagnosis") | .report')" "$T/diag.md"
+check '3k: the test-engineer receives the diagnosis' "$(cat "$(o '.inputs[] | select(.name == "diagnosis") | .report')")" "$(cat "$T/diag.md")"
 st_impl $BF "$st" aaaaaaa bbbbbbb
 check '3k: regression test done -> fix (the implementer, not the test author)' "$(o '"\(.step) \(.roleName)"')" 'fix senior-fullstack'
 has '3k: the fix instruction forbids editing the regression test' "$(o .spec)" 'Do not edit that test'
 check '3k: the fix receives the regression-test report' "$(o '.inputs[] | select(.name == "regression-test") | .step')" regression-test
+check '3k: the regression test branch owns its original commit' "$(o .branchOwner)" fixture-tester
 st_impl $BF "$st" bbbbbbb ccccccc
 check '3k: fix done -> classify (the whole change since the test base)' "$(o '"\(.step) \(.inputs[] | select(.name == "change") | .value)"')" 'classify aaaaaaa..ccccccc'
+check '3k: the fixing worker owns the new head, not the tester' "$(o .branchOwner)" fixture-implementer
 st_risk $BF "$st" medium not-required ccccccc
 has '3k: qa treats a later edit of the regression test as a finding' "$(o .spec)" 'any change to it after its commit is an IMPORTANT finding'
 check '3k: qa receives the regression-test report' "$(o '.inputs[] | select(.name == "regression-test") | .step')" regression-test
@@ -710,8 +797,12 @@ st_impl $DB "$st" aaaaaaa bbbbbbb
 check '3k: implement done -> deliver (no QA, no review, no gate worker)' "$(o '"\(.step) \(.kind)"')" 'deliver deliver'
 has '3k: delivery goes through no-mistakes' "$(o .spec)" 'Deliver through no-mistakes'
 has '3k: ... and says it adds no reviewer' "$(o .spec)" 'Add no reviewer or gate of your own'
+adv $DB "$st" --worker fixture-implementer --round 'deliver#1'
+check '3k: delivery cannot claim a workflow worker' "$RC" 1
+has '3k: ... explaining delivery has no worker' "$OUT" 'has no worker'
 adv $DB "$st" --outcome done
 check '3k: delegated-build completes' "$(o .status)" complete
+check '3k: only the original implementer is assigned under no-mistakes' "$(o '.slots | keys | join(",")')" implementer
 check '3k: delegated-build binds no reviewer role' "$(jq -r '[.roles[]] | join(",")' "$WF/delegated-build.json")" senior-fullstack
 check '3k: delegated-build never blocks anything: every gate is observe' "$(jq -r '[.gates[]] | unique | join(",")' "$WF/delegated-build.json")" observe
 
@@ -745,7 +836,10 @@ has '... pointing at the task data folder' "$OUT" "task's data folder"
 printf 'workflow.json\nretro.jsonl\n' > "$T/repo-in-way/.gitignore"
 adv $BTR "$T/repo-in-way/workflow.json" --task x
 check 'a git-ignored state file (a task data folder) is accepted' "$RC" 0
-check 'the state file is written in place, with no temp file left behind' "$(find "$S" -name '*.json.*' | wc -l | tr -d ' ')" 0
+st_impl $BTR "$T/repo-in-way/workflow.json" aaaaaaa bbbbbbb
+check 'a report must not create a trackable snapshots directory beside an ignored state file' "$RC" 1
+check 'a refused report leaves no snapshots directory' "$([ -e "$T/repo-in-way/workflow.json.reports" ] && echo yes || echo no)" no
+check 'the state file is written in place, with no temp file left behind' "$(find "$S" -type f -name '*.json.*' | wc -l | tr -d ' ')" 0
 
 # --- 4. every step's handoff is fm-role-handoff's, through the role alias --------------------
 st=$S/handoff.json; mkdir -p "$S/handoff"; st=$S/handoff/workflow.json
@@ -764,7 +858,7 @@ check '4: review gets the code-reviewer role handoff' "$(o .handoff)" "$("$FIX_S
 st_vd $BTR "$st" FAIL bbbbbbb 'REV-1:IMPORTANT:x'
 check '4: verify-review gets the finding-verifier role handoff' "$(o .handoff)" "$("$FIX_SRC/bin/fm-role-handoff" finding-verifier)"
 st_vd $BTR "$st" FAIL bbbbbbb 'REV-1:IMPORTANT:x'
-check '4: the fix round binds the implementer alias again (same role, a fresh worker)' "$(o .handoff)" "$("$FIX_SRC/bin/fm-role-handoff" senior-fullstack)"
+check '4: the fix round keeps the same role handoff' "$(o .handoff)" "$("$FIX_SRC/bin/fm-role-handoff" senior-fullstack)"
 # changing the agent for one task is --role at start; for every task it is one edit of the roles map in a PR
 adv $BTR "$S/swap.json" --task 'TASK-J' --role implementer=lead
 check '4: --role implementer=lead at start swaps the agent of every implementer step of this task (lead for a big step)' "$(o .handoff)" "$("$FIX_SRC/bin/fm-role-handoff" lead)"
@@ -841,7 +935,6 @@ has 'policy: the feedback list goes verbatim to the implementer' "$POL" 'verbati
 has 'policy: the trace gains a Workflow line' "$POL" 'Workflow: <workflow> v<version> | step <step> #<run> | loops'
 has 'policy: the Workflow line is derived from the state file' "$POL" 'bin/fm-workflow trace <state-file>'
 has 'policy: the Captain still never merges' "$POL" 'never merges'
-has 'policy: every step is a fresh worker' "$POL" 'fresh worker'
 has 'policy: the state lives in the task data folder' "$POL" 'data/<task-id>/workflow.json'
 has 'README documents the workflows' "$(cat "$FIX_SRC/README.md")" 'bin/fm-workflow'
 check 'crew-dispatch.json still never mentions skills' "$(grep -ci skill "$FIX_SRC/firstmate/crew-dispatch.json")" 0

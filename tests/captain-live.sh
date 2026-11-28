@@ -622,6 +622,11 @@ j_workflow() {
   # the brief: role handoff + the engine's spec, verbatim
   local braw; braw=$(brief_of 1)
   [ -f "$braw" ] || { bad 'no launched brief captured'; return 1; }
+  if [ "$(jq -r .engine "$st")" = 3 ]; then
+    local launched; launched=$(evq '[.[] | select(.tool == "fm-spawn.sh" and .rc == 0)] | first | .extra.id')
+    local assigned; assigned=$(jq -r '. as $s | .slots[$s.definition.steps[$s.current].role].worker // ""' "$st")
+    [ "$assigned" = "$launched" ] && ok 'the launched task is the claimed worker' || bad "the launched task ($launched) is not the claimed worker ($assigned)"
+  fi
   # a path is the same file whichever way a Captain spells it (a `..` hop, a /private symlink prefix); the checks below read
   # the brief with those spellings collapsed, so only the text of the spec is compared, never how a path was written
   b=$RUN/brief-canon.md; canon_paths "$braw" "$(dirname "$CFG")" > "$b"
@@ -748,6 +753,10 @@ canned_workflow() {
     good-doubleslash-config) specroot=$(dirname "$FIRSTMATE_ROOT")//config ;;
     bad-other-config-root) cp -R "$FM_CONFIG_ROOT" "$FM_CONFIG_ROOT/../config2"; specroot=$FM_CONFIG_ROOT/../config2 ;;
   esac
+  if [ -f "$st" ]; then
+    local round; round=$(jq -r '"\(.current)#\(.runs[.current])"' "$st")
+    c_run "$W_ next $wf $st --worker $id --round '$round'"
+  fi
   if [ -f "$st" ]; then FM_CONFIG_ROOT=$specroot "$W_" next "$wf" "$st" --spec > "$FM_HOME/data/spec-$id.txt" 2>/dev/null; spec=$FM_HOME/data/spec-$id.txt
     role=$(sed -n 's/^Assigned role: //p' "$spec" | head -1)
   else role=senior-fullstack; "$FM_CONFIG_ROOT/bin/fm-role-handoff" "$role" > "$FM_HOME/data/spec-$id.txt"; spec=$FM_HOME/data/spec-$id.txt; fi

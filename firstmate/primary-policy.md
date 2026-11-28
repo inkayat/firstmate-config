@@ -9,8 +9,9 @@ through to the end.
 task MUST run a workflow: before the first worker is launched, resolve it with
 `bin/fm-workflow select <kind> --delivery <mode>` and start it with
 `bin/fm-workflow next`. Only the closed list of exceptions in section 8 runs
-none. It is repeated here because a default read of this file can stop before
-section 8.
+none. In new runs, assign one session per role alias and send every repeat
+round to it through its task inbox; do not launch a replacement. This rule
+is repeated here because a default read can stop before section 8.
 
 ## 0. Routing and agent trace (temporary, debugging period)
 
@@ -188,8 +189,9 @@ malformed path does not refuse the launch (the worker reports it under step
 native agent selection or proof of application.
 
 **Continuation versus role change.** Same-role continuation within the
-original authorized scope may keep its existing worker. Selecting a different
-role requires a fresh task/worker whose brief carries that role's handoff,
+original authorized scope may keep its existing worker; within an assignment-aware
+workflow it must keep that worker and session. Selecting a different role
+requires a fresh task/worker whose brief carries that role's handoff,
 even when the harness/model/effort stay the same. An ordinary `fm-send` steer
 or an appended "read this role/skill" brief is not a role change, and
 `fm-control relaunch` carries the task's existing brief into a fresh agent; it
@@ -543,9 +545,9 @@ mirrors it. Only `lead`, `planner`, `finding-verifier` and `improver` call
 sub-agents, and every role they call calls nobody, so nothing recurses beyond
 one level; a helper never publishes, pushes, merges, creates a Firstmate task
 or widens its parent's scope. The `lead` role orchestrates inside one task
-only: Firstmate still launches the workflow's QA, review and security steps as
-separate fresh workers. `bin/fm-workflow check` (and `tests/workflows.sh`)
-validate the graph.
+only: Firstmate assigns the workflow's QA, review and security steps to
+separate workers and keeps each assignment across rounds.
+`bin/fm-workflow check` (and `tests/workflows.sh`) validate the graph.
 
 ## 7. Completion
 
@@ -662,9 +664,9 @@ A workflow is a declarative state machine in `workflows/<name>.json`
 (structure: `workflows/workflow.schema.json`) that `bin/fm-workflow` executes:
 named steps, each bound to a role alias, with an input contract, an output
 contract, one transition per outcome, loop limits and gates. The engine decides
-only what the definition says. It launches no agent, merges nothing and never
-writes to a project; the Captain launches every step's worker through
-sections 2-3 exactly as it launches any worker. The scripts `bin/fm-workflow`
+what the definition says and records role assignments. It launches no agent,
+sends no message, merges nothing and never writes to a project; Firstmate
+owns worker launch and continuation. The scripts `bin/fm-workflow`
 and `bin/fm-role-handoff` belong to this configuration repository: run them as
 `$FM_CONFIG_ROOT/bin/<script>`, never from the Firstmate checkout's `bin/`,
 which has neither. Seven workflows exist;
@@ -736,8 +738,10 @@ fixes, tests, documentation, push, PR and CI, and allows a separate review only
 on the captain's explicit request. A workflow is that explicit request for its
 own QA and review steps (section 7), but never on top of `no-mistakes`. So for
 a `no-mistakes` task the forced workflow is `delegated-build`: the implementer
-commits and shows what it ran (a result block), then Firstmate delivers through
-`no-mistakes`. It has no QA, review, verification or security worker; all its
+commits and shows what it ran (a result block), then Firstmate instructs that
+same branch owner to deliver through `no-mistakes`. Do not send any workflow
+round to a worker with an active `no-mistakes` run. It has no QA, review,
+verification or security worker; all its
 gates are observe-only, so no review gate blocks it; a change of direction can still
 be raised early. It adds tracking, an evidence record and an early-exit outcome,
 and nothing that holds work outside `no-mistakes` for a manual verdict. If the
@@ -762,36 +766,60 @@ applies to everything that runs no workflow.
    The state file lives only in the task's data folder, never in a repository;
    it embeds the definition it started with, so editing `workflows/` never
    changes a task in flight. Beside it the engine appends `retro.jsonl` (see
-   Self-improvement). `next` without a result flag only prints the current
-   step. A state file from an older engine is refused with an instruction.
-2. Every `work` step is a fresh worker with its own task and worktree, even
-   when a role repeats (the implementer's fix round): section 2's role-change
-   rule, and each step's spec carries everything it needs, so no step relies on
-   another worker's memory. Brief it with the COMPLETE output of
-   `next ... --spec`, from its first line (`Workflow step: ...`) to its last,
-   pasted into `## Firstmate spec` unchanged: no line dropped, reworded,
-   reordered or summarised, and no part of it moved elsewhere. It holds the
-   step's instruction, its inputs, its output contract, and
-   `bin/fm-role-handoff <role>` verbatim for the role bound to the step's alias;
-   it holds no section 0 `Workflow:` trace line, which is yours to print in the
-   chat and never goes into a brief. What section 2 asks of the brief (the
-   project, the pre-work requirement) goes in lines before the pasted block,
-   never in place of any of it. The change travels as a commit range on
-   the task branch (the engine carries `base..commit`), a plan, diagnosis or
-   report as a file named in the step's inputs; each step's worktree starts from
-   that branch (section 2's carry-source route). Route the step by section 3 as
-   any task: implementation steps IMPLEMENT or IMPLEMENT-LARGE; classify, qa,
-   ui-verify, review, verify-*, security and ship steps REVIEW; the `challenge`
-   step (`research-decide`, the one workflow that runs `tenth-man` as a
-   standing step) TENTH-MAN; the `options` step ARCHITECTURE; plan, diagnose and
-   research steps by their semantics. The role is the step's, never the
-   category's. A `report` step (plan, diagnose, research, options) delivers a
-   file and no branch, so it is a scout task: scaffold the brief with
-   `bin/fm-brief.sh --scout` and launch it with `bin/fm-spawn.sh --scout`, the
-   same kind in both; every other `work` step is a ship task on the task
-   branch.
-3. Record each result. A `result`, `verdict` or `risk` step: `--report <the
-   worker's final report file>`; the outcome is parsed from its final fenced
+   Self-improvement). New runs use engine 3. Engine-2 state files keep their
+   original per-step dispatch and report flags; do not migrate them in place.
+2. Every `work` step belongs to one **role alias** for the whole run, even
+   across fix loops, format redos and a reshape. Different aliases are
+   different tasks and sessions, even if both map to the same role. Read
+   `next`'s `assignment` and `branchOwner`. Claim the exact round with
+   `next ... --worker <task-id> --round '<step>#<run>'` and act only on the
+   claim's returned `assignment.next`:
+   - `launch`: launch that id once. Use the returned `spec` for its brief.
+     The assignment is a ship task if `assignment.commits` is true; otherwise
+     use `--scout` for both `fm-brief.sh` and `fm-spawn.sh`.
+     Route the first assignment by section 3: use IMPLEMENT or
+     IMPLEMENT-LARGE for implementation, REVIEW for classify, qa,
+     ui-verify, review, verify-*, security and ship, TENTH-MAN for challenge,
+     ARCHITECTURE for options, and route plan, diagnose and research by their
+     semantics. Read the original `spawn_gen` from this task's metadata after
+     launch and bind it by repeating the claim with `--session <spawn_gen>`.
+   - `send`: claim with the **bound** task id and its original `--session`
+     after verifying the session is still available. Send that round's `spec`
+     to the exact task id with official `bin/fm-send.sh`, setting
+     `FM_SEND_EXPECTED_SPAWN_GEN` to the bound generation. Capture the send
+     diagnostics: enqueue is not proof the session processed the round.
+   - `await`: the round was claimed already. Check the same task's status
+     and durable inbox (including acknowledged messages), not another worker.
+     If dispatch was interrupted, reconcile whether the original launch or
+     inbox write happened before retrying only a proven unsent action on the
+     original assignment. Capacity refusal before any launch is a wait, not
+     a reason to pick another task id. If the original session is unavailable,
+     has changed, or cannot be verified, surface that fact and stop dispatch.
+     A relaunch is a replacement, not reuse. Do not reassign or edit state.
+
+   For either launch or send, paste the COMPLETE `spec` unchanged (JSON
+   `spec`, or `next ... --spec` after the claim), with section 2's project and
+   pre-work lines before it. It carries the role handoff and round inputs;
+   no chat-only `Workflow:` trace line goes into the message. Every round
+   acts on these inputs, not the session's memory. Before a judge or delivery,
+   verify that `branchOwner`'s branch tip is the exact recorded head. Judges
+   use that exact commit, detached. A committing round fast-forwards its own
+   branch to the recorded head and verifies it before starting work. In
+   `bug-fix` the tester owns the regression commit until the implementer
+   records the fix on its own branch.
+
+   A worker saves the round report, announces `paused` with the exact round
+   and report path, and awaits the next inbox round. This is not task `done`;
+   it does not latch a local-only completion head or authorize teardown or
+   publication. Keep all assigned tasks until the run is terminal; use its
+   `slots` to reconcile them through ordinary FirstMate completion/teardown,
+   preserving reports and any unlanded work. The branch owner handles task
+   completion under the selected delivery mode, not on an intermediate result.
+3. Record each result. A work result in an engine-3 run also names the dispatched
+   `--worker`, `--round` and `--session`; the engine saves a copy of the submitted
+   report beside the state so continuing the worker cannot overwrite history.
+   A `result`, `verdict` or `risk` step takes `--report <the worker's final
+   report file>`; the outcome is parsed from its final fenced
    block by the engine, never read, inferred or overridden by the Captain. A
    malformed review or QA verdict is a FAIL; a malformed verify-step verdict,
    result or risk block is sent back twice, then blocked (a verifier's report
@@ -802,16 +830,16 @@ applies to everything that runs no workflow.
    `--decide <choice> --reason <why>`, by the criteria the step prints; no
    worker is launched and the reason is kept in the state. Delivery step:
    Firstmate delivers through the task's own delivery mode (for direct-PR the
-   worker that owns the branch pushes it and opens the PR ready for review,
-   with the ship step's package as the body); it never merges, and
-   `--outcome done` records it. The engine tracks the change itself, from the
-   `base` and `commit` of the result blocks.
+   branch owner pushes exactly the verified head and opens the PR ready for
+   review, with the ship step's package as the body); it never merges, and
+   `--outcome done` records delivery once observed. No worker is assigned to
+   the delivery step. The engine tracks the change from `base` and `commit`.
 4. Feedback travels verbatim. The next step's spec carries the feedback list
    exactly as the verdict recorded it: pasted unchanged, never summarised,
    merged, reordered, softened, or added to by the Captain. Only verified
    findings go back to the implementer: a review or security FAIL goes first to
-   a fresh verify worker that tries to disprove each finding, and the
-   implementer receives only the findings it confirmed; style-only findings are
+   a separate verifier that tries to disprove each finding, and the implementer
+   receives only the findings it confirmed; style-only findings are
    dropped; OPTIONAL (nit) and PRE-EXISTING items never go back, they are kept
    as notes for the delivery. The implementer answers every handed id (fixed
    with evidence, or rejected with a reason); QA and the re-review get the same
@@ -826,9 +854,9 @@ applies to everything that runs no workflow.
 ### Convergence, risk and direction
 
 - Round cap. The QA loop and the review loop allow 3 rounds. When a loop is
-  exhausted the author does not take a fourth: a `step-back` worker reconsiders
-  the approach from every accumulated finding and ends with change-direction or
-  with an escalation to the captain, with the feedback attached. An escalated
+  exhausted the author does not take a fourth fix round: the role assigned
+  to `step-back` reconsiders the approach from every accumulated finding and
+  ends with change-direction or escalation to the captain, with the feedback attached. An escalated
   or closed state is terminal; continuing is the captain's decision, never an
   edit of the state file.
 - Risk tiers are set by the change, not the author. `classify` sets low,

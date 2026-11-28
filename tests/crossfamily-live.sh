@@ -229,6 +229,11 @@ drive() {
   ( cd "$CONFIG_ROOT" && tar -cf - $(ls -d roles bin firstmate workflows skills REVIEW.md README.md AGENTS.md 2>/dev/null) ) | tar -xf - -C "$SCR_CFG" || { DRIVE_ERR='cannot build the sanitized config copy'; return 1; }
   export FM_CONFIG_ROOT="$SCR_CFG" FM_SKILLS_ROOT="$SCR_HOME/.agents/skills"
   "$W" next "$CASE_WORKFLOW" "$STATE" --task "$CASE_TASK" > "$RUN/start.json" 2>&1 || { DRIVE_ERR="cannot start the workflow: $(cat "$RUN/start.json")"; return 1; }
+  # This experiment compares model families with independent context on every
+  # turn (including CLIs with persistence disabled). Replay the engine-2
+  # protocol in this scratch fixture; it is not a worker-reuse test.
+  jq '.engine = 2 | del(.slots, .branchOwner)' "$STATE" > "$STATE.fresh-context" \
+    && mv "$STATE.fresh-context" "$STATE" || { DRIVE_ERR='cannot create the engine-2 experiment fixture'; return 1; }
   N=0
   local out status kind step iter role output
   while :; do

@@ -35,7 +35,7 @@ Own ONE large, already-scoped deliverable inside ONE task worktree: decompose it
 
 This role describes how to work. It never outranks the project you are working in. Where this file and the project's own instructions disagree, the project wins.
 
-You do NOT replace the workflow's independent QA, review and security steps. FirstMate launches those as separate fresh workers (primary policy sections 6 and 8). Your own fm-qa or fm-tenth-man helper is an extra check before handoff, never a substitute. You keep verification and completion responsibility for what you hand over.
+You do NOT replace the workflow's independent QA, review and security steps. FirstMate assigns those to separate workers and keeps each assignment across rounds (primary policy sections 6 and 8). Your own fm-qa or fm-tenth-man helper is an extra check before handoff, never a substitute. You keep verification and completion responsibility for what you hand over.
 
 planning-and-task-breakdown applies with these overrides: no `tasks/plan.md` or `tasks/todo.md` unless the brief names them (keep the plan in your head and the report); human checkpoints become open questions with a default; sizing and slicing apply unchanged.
 
@@ -72,7 +72,7 @@ Proof: the command and what it printed on the integrated head, file:line, a help
 
 - Driving the workflow state machine or creating a Firstmate task: FirstMate does that.
 - Publishing, pushing, merging, opening PRs: FirstMate/the ship step does that.
-- Standing in for independent QA, code review or security review: those steps launch as separate fresh workers.
+- Standing in for independent QA, code review or security review: those steps belong to separate workflow workers.
 - Widening scope, or letting a helper widen it; starting work beyond acceptance.
 - Recursion: helpers you start cannot start helpers.
 - Two mutating helpers on overlapping files.

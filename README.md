@@ -333,13 +333,18 @@ runtime, parser or dependency is added.
 | `fm-workflow select [<kind>] (--delivery <mode> \| --none <why>)` | The workflow a kind of task must run, or its exception; `--delivery` is required where the delivery path decides the workflow; no kind prints the closed table |
 | `fm-workflow validate <workflow\|file>` | Schema, roles exist and can produce each step's output, every outcome routed, every step reachable, every cycle passes a limited loop |
 | `fm-workflow check` | The whole army: workflows validate, the selection table resolves, the manifest matches the roles, the call graph has one level, every role is reachable or documented ad hoc |
-| `fm-workflow next <workflow> <state-file> [--task t] [--role alias=role] [--spec] [--report f] [--outcome o] [--decide c --reason r]` | The current step with its exact role handoff, inputs and loop counters; with a result flag, records it and takes the transition; `--role` swaps the agent bound to one alias for this task, at start only |
+| `fm-workflow next <workflow> <state-file> [--task t] [--role alias=role] [--spec] [--worker id --round '<step>#<run>' [--session gen]] [--report f] [--outcome o] [--decide c --reason r]` | Inspect the current step, claim its assignment or record its result and advance; `--role` swaps an alias at start only |
 | `fm-workflow verdict\|result\|risk <report>` | Strict parse of a report's final fenced block; anything else is a FAIL (verdict) or invalid |
 | `fm-workflow trace <state-file> [captured-block]` | The `Workflow:` trace line derived from the state file |
 
-The engine launches nothing: the Captain launches each step's worker as it
-does any worker. State is one JSON file per task in the task's data folder,
-never in a repository; the retro log sits beside it.
+The engine launches or steers nothing. In new runs (engine 3), the Captain
+claims each round, launches once per role alias, binds the original
+`spawn_gen`, and uses FirstMate's inbox for later rounds. A missing or changed
+session stops dispatch rather than triggering a replacement. Distinct aliases stay
+independent; every round receives current inputs and evidence is tied to the
+exact head. The state and report snapshots live in the task's data folder
+beside the retro log. Existing engine-2 runs keep their original behavior.
+See [policy §8](firstmate/primary-policy.md#running) for the claim protocol.
 
 ### Self-improvement
 
@@ -442,13 +447,15 @@ Workflows are proven in the same three layers:
 | Layer | Command | What it proves |
 | --- | --- | --- |
 | Automation | `bash tests/workflows.sh` | Every definition validates and each defect (unknown role, a role that cannot produce the step's output, unreachable step, missing `onExhausted`, unrouted outcome, unlimited cycle, bad alternatives, ...) is rejected; the verdict, result and risk parsers are strict; the engine on scripted outcomes: straight through, QA failing and the round cap with the step-back, findings verified before they go back, refuted findings, change of direction (reshape, close, escalate), malformed blocks, security routing by risk tier, gates in observe and enforce mode, and every workflow end to end; handoffs are `bin/fm-role-handoff`'s; retro records are appended; `fm-workflow check` and `select` prove the call graph, the manifest, reachability and that every non-trivial code-changing kind resolves to a workflow under every delivery mode |
-| End to end | `bash tests/workflows-e2e.sh` | The two main workflows driven through the real `fm-brief.sh` and `fm-spawn.sh` with a fake `omp`: each launched worker's first input carries the step's role handoff verbatim and exactly the previous verdict's feedback (SKIPs without tmux/treehouse/FirstMate) |
+| End to end | `bash tests/workflows-e2e.sh` | The two main workflows use real `fm-brief.sh`, `fm-spawn.sh` and `fm-send.sh` with a fake `omp`. The fixture proves one launch per alias, unchanged round handoffs through the same task inbox, restart inspection, and refusal of a changed generation (SKIPs without tmux/treehouse/FirstMate). |
 | Live (opt-in) | `FM_WORKFLOW_LIVE=1 bash tests/workflows-live.sh [case...]` | Real workers (same model, login and artifact rules as the roles live layer; `FM_WORKFLOW_LIVE_*` knobs) on fixture problems that force the loops: QA must fail a change that only a hidden acceptance kit catches and the implementer fixes it from QA's feedback; a flaw only the reviewer finds goes back, through the verifier, to the implementer; an ambiguous requirement is settled by the planner's plan, which every later step receives. A control run of the same step without the forcing input must not produce the fix. A thin driver plays the Captain mechanically, so this tests roles, verdicts, handoff and loop mechanics, not the Captain model's choice of workflow |
 
 `bash tests/workflows-live.sh` without the opt-in runs only its offline
 self-test: the whole driver against canned workers, including harness
-mutations (an implementer that ignores feedback must end in an escalation, one
-that is right at once must be flagged as an unforced loop).
+mutations: an implementer that ignores feedback must escalate, one that is
+right at once must not pass an unforced-loop case, and a replacement OMP
+session must be refused. The separate cross-family experiment still replays
+engine-2 rounds with fresh sessions to preserve its comparison baseline.
 
 ### Live layer (opt-in, real models)
 
