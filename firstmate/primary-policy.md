@@ -161,9 +161,18 @@ resolves it, stop and ask. Do not pick one silently.
 ### Routine approval for firstmate-config
 
 For already authorized ship work targeting `github.com/inkayat/firstmate-config` on `main`, this section supersedes any older generic machine-local preference to stop before committing or to land locally.
-At intake, confirm both the effective task-branch push destination and the intended PR base under the selected delivery path.
-For Git remotes, inspect `git -C <project> remote get-url --push --all <push-remote>` and check the actual forge PR target separately; a checkout name, registry label, or unused `origin` is not proof.
-Do not apply this posture if either destination is different, unknown, or ambiguous, and recheck both if delivery changes.
+At intake, verify both the effective task-branch publication destination and the intended forge PR base under the selected delivery contract:
+
+- **direct-PR:** inspect `git -C <project> remote get-url --push --all <push-remote>` for the remote the worker will actually push to.
+- **no-mistakes:** `git -C <project> remote get-url --push --all no-mistakes` identifies the local submission gate, not the publication destination.
+  Check the [pipeline's effective routing](https://kunchenguid.github.io/no-mistakes/reference/pipeline-steps/#push) for that gate: the configured fork receives the task branch when set; otherwise the run pushes to its integration destination, normally the registered upstream from `origin` unless the run selects another integration remote.
+  A gate's `origin` can corroborate its upstream but does not rule out a fork or run override.
+- **local-only:** no PR is authorized; this posture does not apply.
+
+Verify the PR base repository and branch separately: check the selected path's effective base (including overrides or the applicable forge default), and read the actual base back from the forge when a PR already exists.
+A checkout name, registry label, or unused remote is not proof.
+Both the publication repository and PR base repository must be exactly `github.com/inkayat/firstmate-config`, and the PR base branch must be `main`.
+Do not apply this posture if the route or either destination is different, unknown, or ambiguous, and recheck both if delivery changes.
 It does not apply to official FirstMate, other projects, or a fork with the same repository name.
 
 Keep `yolo` off.

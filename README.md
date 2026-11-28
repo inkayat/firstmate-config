@@ -388,7 +388,7 @@ reviewer. No workflow verdict is a trusted completion gate or replaces a
 required human approval. An explicitly requested separate review is scoped and
 read-only; no selection grants publication authority.
 See [primary policy §7](firstmate/primary-policy.md#7-completion).
-The [firstmate-config approval posture](firstmate/primary-policy.md#routine-approval-for-firstmate-config) is scoped to this repository's authorized ship tasks.
+The [firstmate-config approval posture](firstmate/primary-policy.md#routine-approval-for-firstmate-config) applies only to authorized direct-PR or no-mistakes delivery with verified publication to this repository and a PR targeting its `main`; it grants no PR authority to local-only work.
 
 ## Machine-local state
 
