@@ -65,6 +65,7 @@ lab_up() {
   mkdir -p "$home/state" "$home/config" "$home/data" "$TMP/home" "$TMP/tmp" "$TMP/bin" "$TMP/shim" "$proj"
   : > "$TMP/iso.log"
   printf 'manual\n' > "$home/config/backlog-backend"
+  [ "$tag" != wf ] || : > "$home/config/workflow-e2e"
   printf '# E2E project\n' > "$proj/AGENTS.md"
   printf 'max_trees = 24\nroot = "./"\n' > "$proj/treehouse.toml"
   git -C "$proj" init -q
@@ -72,7 +73,7 @@ lab_up() {
   git -C "$proj" -c user.email=t@example.invalid -c user.name=t commit -q -m init
   printf 'lab: %s (private tmux server in %s, FM_HOME %s)\n' "$TMP" "$SEAM_TMUX" "$home"
 
-  # the fake worker: records the argv it was launched with (the worker's FIRST input), nothing else
+  # Fake omp records the original argv and, for workflow fixtures, reads the pane.
   cat > "$TMP/bin/omp" <<'SH'
 #!/usr/bin/env bash
 [ "${1:-}" = --help ] && { printf 'usage: omp [options] [prompt]\n'; exit 0; }
@@ -82,6 +83,11 @@ if [ "${1:-}" = models ]; then
 fi
 printf '%s\n' "$@" > worker-argv.tmp
 mv worker-argv.tmp worker-argv.txt
+# Give the inert reader a recognizable argv[0] so FirstMate does not mistake
+# the shell-script stand-in for a bare shell after the harness has exited.
+if [ -f "$FM_HOME/config/workflow-e2e" ]; then
+  exec -a omp /bin/cat > worker-doorbell.txt
+fi
 SH
   chmod +x "$TMP/bin/omp"
 

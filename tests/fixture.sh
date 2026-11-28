@@ -73,6 +73,30 @@ has() { case $2 in *"$3"*) ok "$1" ;; *) bad "$1 (missing '$3' in: $2)" ;; esac;
 lacks() { case $2 in *"$3"*) bad "$1 (unexpected '$3' in: $2)" ;; *) ok "$1" ;; esac; }
 finish() { [ "$FAILED" -eq 0 ] && printf 'PASS\n'; exit "$FAILED"; }
 
+# Drive the real claim/record contract for scripted outcomes, without a runtime.
+fixture_work_result() { # <engine> <workflow> <state> <result flags...>
+  local w=$1 wf=$2 st=$3 role round previous worker session
+  shift 3
+  if [ -f "$st" ]; then
+    read -r role round previous < <(jq -r '
+      select(.engine == 3 and .status == "running")
+      | .definition.steps[.current].role as $role | select($role != null)
+      | "\($role) \(.current)#\(.runs[.current]) \(.slots[$role].round // "-")"
+    ' "$st") || role=''
+    if [ -n "$role" ]; then
+      worker="fixture-$role"; session="fixture-session-$role"
+      if [ "$previous" = - ]; then
+        "$w" next "$wf" "$st" --worker "$worker" --round "$round" >/dev/null || return
+      fi
+      if [ "$previous" != "$round" ]; then
+        "$w" next "$wf" "$st" --worker "$worker" --round "$round" --session "$session" >/dev/null || return
+      fi
+      set -- --worker "$worker" --round "$round" --session "$session" "$@"
+    fi
+  fi
+  "$w" next "$wf" "$st" "$@"
+}
+
 OFFICIAL_REMOTE="$T/remotes/official.git"
 PACK_REMOTE="$T/remotes/agent-skills.git"
 CONFIG_REMOTE="$T/remotes/firstmate-config.git"

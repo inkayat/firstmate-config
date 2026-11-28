@@ -4,9 +4,8 @@
 # workflows/<name>.json (schema: workflows/workflow.schema.json): named steps,
 # each bound to a role alias, with an input contract, an output contract and a
 # transition per outcome, plus loop limits. This command decides only what the
-# definition says. It never launches an agent, never merges, never writes inside
-# this repository: the Captain launches each step's worker exactly as it
-# launches any worker, and passes the step's `spec` as the brief's Firstmate spec.
+# definition says. It never launches, steers or merges: the Captain uses the
+# returned assignment and step spec to launch once or steer the same worker.
 #
 # Usage:
 #   fm-workflow list                         every workflow: name, version, description, when
@@ -26,11 +25,15 @@
 #   fm-workflow result <report-file>         strict parse of the final fenced `result` block; exit 0 valid, 1 not
 #   fm-workflow risk <report-file>           strict parse of the final fenced `risk` block; exit 0 valid, 1 not
 #   fm-workflow next <workflow> <state-file> [--task <text>] [--role <alias>=<role>]... [--spec]
+#                    [--worker <task-id> --round <step>#<run> [--session <spawn_gen>]]
 #                    [--report <file>] [--outcome <name>] [--decide <choice> --reason <text>]
 #       Without a result flag: print the current step (creating the state file at the start
 #       step when it does not exist; --task is required then; --role swaps the role bound to a
 #       definition alias for this task only, validated like any definition). With one: record the
 #       result of the current step, take the transition the definition names, print the next step.
+#       On a new-engine work step, --worker claims the round: launch, send or await.
+#       After launch, bind its original spawn_gen with --session before recording.
+#       Continuations and work results require that same session and exact round.
 #         result, verdict, risk step   --report <file>   the outcome is parsed from the final block
 #         report step                  --outcome <done|blocked|change-direction>, optionally --report
 #         decision step                --decide <choice> --reason <text>
@@ -64,7 +67,8 @@ CONFIG_ROOT="${FM_CONFIG_ROOT:-$SELF_ROOT}"
 WORKFLOWS_ROOT="${FM_WORKFLOWS_ROOT:-$CONFIG_ROOT/workflows}"
 SCHEMA="$SELF_ROOT/workflows/workflow.schema.json"
 HANDOFF="$SELF_DIR/fm-role-handoff"
-ENGINE=2
+ENGINE=3
+LEGACY_ENGINE=2
 
 die() { printf 'fm-workflow: %s\n' "$*" >&2; exit 1; }
 usage() { sed -n '/^# Usage:/,/^# The state file/p' "$self" | sed 's/^# \{0,1\}//' | sed '$d' >&2; exit 2; }
@@ -409,6 +413,17 @@ def inlist($xs): . as $x | $xs | any(.[]; . == $x);
 def sha_match($a; $b): ($a | length) as $la | ($b | length) as $lb
   | $la >= 7 and $lb >= 7 and (if $la <= $lb then ($b | startswith($a)) else ($a | startswith($b)) end);
 def change_text($c): if $c == null then null else "\($c.base)..\($c.head)" end;
+def round_key: "\(.current)#\(.runs[.current])";
+def current_step: .definition.steps[.current];
+def assignment:
+  current_step as $step
+  | if .slots == null or .status != "running" or $step.kind != "work" then null
+    else
+      .slots[$step.role] as $slot | round_key as $round
+      | {role: $step.role, round: $round, worker: $slot.worker, session: $slot.session,
+         commits: any(.definition.steps[]; .role == $step.role and .commits == true),
+         next: (if $slot == null then "launch" elif $slot.round == $round then "await" else "send" end)}
+    end;
 def resolve_inputs($st; $step):
   [ ($step.input // [])[] | . as $i
     | if $i.from == "task" then {name: $i.name, from: "task", text: $st.task}
@@ -479,7 +494,31 @@ JQ_INIT=$(cat <<'JQ'
 {engine: $engine, workflow: $d.name, version: $d.version, task: $task, status: "running", current: $d.start,
  runs: {($d.start): 1}, loops: ($d.loops | with_entries(.value = 0)),
  history: [], feedback: [], notes: [], attrs: {}, change: null, direction: null, stepBack: null,
- redos: {}, gateBlocks: {}, escalation: null, definition: $d}
+ redos: {}, gateBlocks: {}, escalation: null, slots: {}, branchOwner: null, definition: $d}
+JQ
+)
+
+# A claim is persisted before the Captain calls FirstMate. Only the winning
+# call returns launch/send; inspection after a crash shows await, not a retry.
+JQ_CLAIM=$(cat <<'JQ'
+. as $before
+| assignment as $a
+| if $a == null then error("the current step has no worker")
+  elif $round != $a.round then error("expected round \($a.round), not \($round)")
+  elif $a.worker != null and $worker != $a.worker then error("slot \($a.role) is bound to task \($a.worker)")
+  elif any(.slots | to_entries[]; .key != $a.role and .value.worker == $worker) then
+    error("task \($worker) already serves another slot")
+  elif $a.next == "launch" then
+    if $session != "" then error("claim the launch before binding its original session")
+    else .slots[$a.role] = {worker: $worker, round: $round} end
+  elif $a.session != null and ($session != $a.session) then
+    error("task \($worker) must provide its original session \($a.session); do not replace it")
+  elif $a.session == null and $session != "" then
+    if any(.slots[]; .session == $session) then error("the session already serves another slot")
+    else .slots[$a.role].session = $session end
+  elif $a.next == "send" then .slots[$a.role].round = $round
+  else . end
+| {state: ., action: $a.next, changed: (. != $before)}
 JQ
 )
 
@@ -541,6 +580,7 @@ def nonblocking: select(.severity == "OPTIONAL" or .severity == "PRE-EXISTING");
 | ( $format_bad and (($st.redos[$cur] // 0) < 2) ) as $format_redo
 | ( if $format_redo or $gate_redo then "redo" else ($o1 // $o0) end ) as $o
 | ({step: $cur, run: $run, outcome: $o, at: $at}
+   + (if $ev.worker != "" then {worker: $ev.worker, session: $ev.session} else {} end)
    + (if $ev.report != null then {report: $ev.report} else {} end)
    + (if $ev.reason != null then {reason: $ev.reason} else {} end)
    + (if $p != null then {valid: $p.valid, problems: $p.problems} else {} end)
@@ -566,8 +606,10 @@ def nonblocking: select(.severity == "OPTIONAL" or .severity == "PRE-EXISTING");
         .attrs = {tier: $p.tier, security: $p.security, sensitive: $p.sensitive, checklist: $p.checklist, reasons: $p.reasons, commit: $p.commit,
                   approvals: (if $p.tier == "low" then 0 else 1 end)}
       else . end )
-    | ( if $p != null and $p.kind == "result" and $p.valid and $p.commit != null then
+    | ( if $p != null and $p.kind == "result" and $p.valid and $p.commit != null
+           and ($st.slots == null or $step.commits == true) then
           (if $st.change == null then .change = {base: $p.base, head: $p.commit} else .change.head = $p.commit end)
+          | if $ev.worker != "" and $step.commits then .branchOwner = $ev.worker else . end
         else . end )
     | .feedback |= map(if (.step | inlist($closing)) then .open = false else . end)
     | ( if $p != null and $p.kind == "verdict" then
@@ -642,14 +684,39 @@ def notes_text($st):
 def stamp_text($st):
   "Verification stamp (derived from the recorded results; put it in the delivery, and say so when it is none):\n"
   + (stamp_lines($st) | if length == 0 then "- none: no gate recorded a result in this workflow" else join("\n") end);
+def checkout_text($head; $ship; $first; $report_retry):
+  "After verifying isolation, run the following shell command in the task worktree. "
+  + (if $ship then "Run it with `bash -c`, using `_` for `$0` and the name declared by `Ship branch:` for `$1`. "
+     else "" end)
+  + (if $ship and $first then "Setup delegates initial branch creation to this command; run it once instead of creating a branch separately. "
+     elif $report_retry then "Correct only the report for the commits already on the assigned branch; do not edit or create commits. Show the current HEAD and verify the reported base and commit from that branch. "
+     else "" end)
+  + "If any part fails, report blocked. Do not clean, stash, reset, or discard work to continue."
+  + "\nRound checkout: `status=$(git status --porcelain=v1 --untracked-files=all --ignore-submodules=none) && test -z \"$status\""
+  + (if $ship and $first then " && git checkout -b \"$1\"" + (if $head == null then "" else " \($head)" end) + " --"
+     elif $ship then " && test \"$(git symbolic-ref --quiet --short HEAD)\" = \"$1\""
+       + (if $head == null then ""
+          elif $report_retry then " && git merge-base --is-ancestor \($head) HEAD"
+          else " && git merge --ff-only \($head)" end)
+     elif $head != null then " && git checkout --detach \($head)"
+     else "" end)
+  + (if $report_retry then " && git rev-parse HEAD"
+     elif $head == null then ""
+     else " && test \"$(git rev-parse HEAD)\" = \"$(git rev-parse --verify \($head)^{commit})\" && git rev-parse HEAD" end)
+  + "`";
 . as $st
 | .definition as $d
 | $d.steps[$st.current] as $step
+| ($st | assignment) as $assignment
+| ($assignment.commits == true and all($st.history[]; .worker == null or .worker != $assignment.worker)) as $first_ship
 | ($schema[0]["x-outcomes"]) as $oc
 | (if $st.status == "running" then resolve_inputs($st; $step) else [] end) as $inputs
 | (if $step.kind == "work" then $oc[$step.output] elif $step.kind == "deliver" then $oc.deliver else ($step.on | keys_unsorted) end) as $outcomes
 | trace($st) as $trace
 | ($st.history | .[-1]) as $last
+| ($assignment != null and $step.commits == true and $last.outcome == "redo"
+   and $last.step == $st.current and $last.run == ($st.runs[$st.current] - 1)
+   and $last.worker == $assignment.worker and $last.session == $assignment.session) as $report_retry
 | (if $last != null and (($last.gates // []) | length) > 0 then
      "\n\nGate observations on the last recorded result (observe = logged, not blocking; blocked = the step was sent back; escaped = let through after two blocks):\n" + ([$last.gates[] | "- \(.gate) (\(.mode), \(.status)): \(.problems | join("; "))"] | join("\n"))
    else "" end) as $gatenote
@@ -667,7 +734,18 @@ def stamp_text($st):
      + (if $st.escalation.loop != null or ($st.stepBack != null and $st.escalation.step == $st.stepBack.to) then "\n\nThe round cap is reached: no further round is taken. The author must step back and reconsider the approach before anything continues; granting more rounds, reshaping or closing the task is the captain decision, never an edit of the state file." else "" end)
      + "\n\nAccumulated feedback, every entry verbatim:\n\(feedback_dump($st))"
    elif $step.kind == "work" then
-     "Workflow step: \($st.workflow) v\($st.version), step \($st.current), run #\($st.runs[$st.current])\n\nStep \($st.current), role \($step.role) -> \($roleName). A fresh worker with this role handoff; everything it needs is in this step.\n\nStep instruction: \($step.instruction)"
+     "Workflow step: \($st.workflow) v\($st.version), step \($st.current), run #\($st.runs[$st.current])\n\nStep \($st.current), role \($step.role) -> \($roleName). "
+     + (if $assignment == null then "A fresh worker with this role handoff; everything it needs is in this step."
+        else "Workflow assignment: \($assignment.role), task \($assignment.worker // "not yet claimed"). Act on this round's inputs, not prior conversation or verdicts."
+          + (if $report_retry then "" else " Re-run the required checks and bind the report to this round's exact commit." end)
+          + "\n" + checkout_text($st.change.head; $assignment.commits; $first_ship; $report_retry)
+          + "\nUse a new scratch directory under your task data directory, outside the worktree for this round. Keep probe files, build outputs and other scratch there, including files Git would ignore; do not use an earlier round's scratch as input."
+          + "\nBefore reporting or pausing, repeat the clean-copy check. If it fails, report blocked, name the remaining files, and preserve them."
+          + "\nSave this round's report, append a paused line to your task status file with round \($assignment.round) and the report path, and await the next inbox instruction in this same session. A round result is not task done: do not announce task done, publish, or start delivery until explicitly instructed."
+        end)
+     + "\n\nStep instruction: "
+     + (if $report_retry then "Address the report refusal below. Use the original round base and the verified current HEAD. Reuse evidence that covers this HEAD and gather any missing evidence without changing the work."
+        else $step.instruction end)
      + $stepbacknote + $redonote + $gatenote + "\n\nInputs:\n"
      + ($inputs | map(render_input) | join("\n"))
      + "\n\nOutput: " + contract_text($step) + "\n\n" + $handoff
@@ -693,7 +771,10 @@ def stamp_text($st):
     loops: ($d.loops | with_entries(.value = {used: $st.loops[.key], max: .value.maxIterations, onExhausted: .value.onExhausted})),
     attrs: $st.attrs, change: $st.change, notes: $st.notes, stepBack: $st.stepBack,
     gates: ($last.gates // []),
-    trace: $trace, escalation: $st.escalation, spec: $spec
+    trace: $trace, escalation: $st.escalation, spec: $spec,
+    assignment: (if $action == "" then $assignment else $assignment + {next: $action} end),
+    shipSetup: (if $first_ship then "1. First action: use Round checkout in Firstmate spec to create the task branch; do not create it separately." else null end),
+    slots: $st.slots, branchOwner: $st.branchOwner
   }
 JQ
 )
@@ -935,7 +1016,7 @@ append_retro() {
      | with_entries(select(.value != null))' >> "$dir/retro.jsonl" || die "cannot append to $dir/retro.jsonl"
 }
 
-render() { # <state-file> <spec-only 0|1>
+render() { # <state-file> <spec-only 0|1> [<claim action>]
   local st=$1 spec_only=$2 kind role='' rolename='' handoff='' out
   if [ "$(jq -r .status "$st")" = running ]; then
     kind=$(jq -r '.definition.steps[.current].kind' "$st")
@@ -945,7 +1026,7 @@ render() { # <state-file> <spec-only 0|1>
       handoff=$(FM_CONFIG_ROOT="$CONFIG_ROOT" "$HANDOFF" "$rolename") || die "no role handoff for role $rolename"
     fi
   fi
-  out=$(jq --slurpfile schema "$SCHEMA" --arg handoff "$handoff" --arg roleName "$rolename" "$JQ_LIB $JQ_VIEW" "$st") || die 'cannot describe the state'
+  out=$(jq --slurpfile schema "$SCHEMA" --arg handoff "$handoff" --arg roleName "$rolename" --arg action "${3:-}" "$JQ_LIB $JQ_VIEW" "$st") || die 'cannot describe the state'
   if [ "$spec_only" -eq 1 ]; then printf '%s' "$out" | jq -r .spec; else printf '%s\n' "$out"; fi
 }
 
@@ -954,9 +1035,10 @@ abs_path() { # <file>
   printf '%s/%s\n' "$(cd "$(dirname "$1")" && pwd -P)" "$(basename "$1")"
 }
 
-cmd_next() {
+cmd_next() (
   [ "$#" -ge 2 ] || usage
   local wf=$1 state=$2 task='' have_task=0 spec_only=0 report='' outcome='' decide='' reason='' have_reason=0 swaps='' defjson sw
+  local worker='' session='' round='' recording=0 action='' engine lock
   shift 2
   while [ "$#" -gt 0 ]; do
     case $1 in
@@ -965,14 +1047,34 @@ cmd_next() {
       --report) [ "$#" -ge 2 ] || usage; report=$2; shift 2 ;;
       --outcome) [ "$#" -ge 2 ] || usage; outcome=$2; shift 2 ;;
       --decide) [ "$#" -ge 2 ] || usage; decide=$2; shift 2 ;;
+      --worker)
+        [ "$#" -ge 2 ] || usage
+        case $2 in ''|.*|*[!A-Za-z0-9._-]*) die 'invalid worker task id' ;; esac
+        [ "${#2}" -le 64 ] || die 'worker task id is longer than 64 characters'
+        worker=$2; shift 2 ;;
+      --session) [ "$#" -ge 2 ] && [ -n "$2" ] || usage; session=$2; shift 2 ;;
+      --round) [ "$#" -ge 2 ] && [ -n "$2" ] || usage; round=$2; shift 2 ;;
       --role) [ "$#" -ge 2 ] || usage; case $2 in *=*) ;; *) usage ;; esac; swaps="$swaps$2"$'\n'; shift 2 ;;
       --reason) [ "$#" -ge 2 ] || usage; reason=$2; have_reason=1; shift 2 ;;
       *) usage ;;
     esac
   done
+  [ -z "$outcome$report$decide" ] && [ "$have_reason" -eq 0 ] || recording=1
+  if [ -n "$worker" ]; then
+    [ -n "$round" ] && [ "$have_task" -eq 0 ] && [ "$spec_only" -eq 0 ] \
+      || die '--worker requires --round and cannot be combined with --task or --spec'
+  elif [ -n "$round$session" ]; then
+    die '--round and --session require --worker'
+  fi
   local wfname file st_json
   wfname=$(basename "$(def_file "$wf")" .json)
   state_guard "$state"
+  if [ "$have_task" -eq 1 ] || [ "$recording" -eq 1 ] || [ -n "$worker" ]; then
+    lock="$state.lock"
+    mkdir "$lock" 2>/dev/null || die "cannot claim workflow state lock $lock; resolve any interrupted writer before retrying"
+    trap 'rmdir "$lock"' EXIT
+    trap 'exit 1' HUP INT TERM
+  fi
   if [ ! -e "$state" ]; then
     [ -z "$outcome$report$decide" ] && [ "$have_reason" -eq 0 ] || die "there is no state file yet: start the workflow with --task before recording a result"
     [ "$have_task" -eq 1 ] && [ -n "$task" ] || die 'the state file does not exist: --task <text> is required to start the workflow'
@@ -992,17 +1094,39 @@ EOF
     [ "$have_task" -eq 0 ] || die '--task only applies when the state file is created'
     [ -z "$swaps" ] || die '--role only applies when the state file is created'
     jq -e '.workflow and .definition and .status and .history' "$state" >/dev/null 2>&1 || die "not a workflow state file: $state"
-    jq -e --argjson e "$ENGINE" '.engine == $e' "$state" >/dev/null 2>&1 || die "state file $state predates engine $ENGINE (no matching engine marker): finish it with the engine it started with, or start a new workflow state"
+    engine=$(jq -r 'select(.engine | type == "number") | .engine' "$state")
+    case $engine in "$ENGINE"|"$LEGACY_ENGINE") ;; *)
+      die "state file $state predates engine $ENGINE or has an unsupported marker: finish it with the engine it started with, or start a new workflow state" ;;
+    esac
     [ "$(jq -r .workflow "$state")" = "$wfname" ] || die "state file $state belongs to workflow $(jq -r .workflow "$state"), not $wfname"
   fi
   st_json=$(jq -c .definition "$state" | validate_json "$wfname") || { printf '%s\n' "$st_json" | sed 's#^#fm-workflow: embedded definition: #' >&2; exit 1; }
+  engine=$(jq -r .engine "$state")
+  if [ "$engine" = "$LEGACY_ENGINE" ]; then
+    [ -z "$worker" ] || die 'engine 2 has no assignments; finish this run without --worker'
+  elif [ -n "$worker" ] && [ "$recording" -eq 0 ]; then
+    local claim
+    claim=$(jq -e --arg worker "$worker" --arg round "$round" --arg session "$session" "$JQ_LIB $JQ_CLAIM" "$state") \
+      || die 'worker claim refused'
+    action=$(printf '%s' "$claim" | jq -r .action)
+    if [ "$(printf '%s' "$claim" | jq -r .changed)" = true ]; then
+      write_state "$state" "$(printf '%s' "$claim" | jq .state)"
+    fi
+  fi
 
-  if [ -n "$outcome$report$decide" ] || [ "$have_reason" -eq 1 ]; then
+  if [ "$recording" -eq 1 ]; then
     [ "$(jq -r .status "$state")" = running ] || die "the workflow is $(jq -r .status "$state"); nothing more can be recorded"
     local kind output ev new rep='' parsed=null emit
     kind=$(jq -r '.definition.steps[.current].kind' "$state")
     output=$(jq -r '.definition.steps[.current].output // ""' "$state")
-    [ -z "$report" ] || rep=$(abs_path "$report")
+    if [ "$engine" = "$ENGINE" ] && [ "$kind" = work ]; then
+      jq -e --arg worker "$worker" --arg round "$round" --arg session "$session" "$JQ_LIB"'
+        assignment | .next == "await" and .worker == $worker and .round == $round and .session == $session' "$state" >/dev/null \
+        || die 'report refused: supply the dispatched --worker, exact --round and original --session'
+    else
+      [ -z "$worker" ] || die "the $kind step has no worker"
+    fi
+    if [ -n "$report" ]; then rep=$(abs_path "$report") || exit 1; fi
     case $kind in
       work)
         [ -z "$decide" ] && [ "$have_reason" -eq 0 ] || die 'a work step takes no --decide/--reason'
@@ -1010,8 +1134,7 @@ EOF
           verdict|result|risk)
             [ -z "$outcome" ] || die "a $output step takes its outcome from --report (the final $output block); --outcome is refused"
             [ -n "$rep" ] || die "a $output step needs --report <the worker report ending in the $output block>"
-            parsed=$(parse_block "$output" "$rep")
-            outcome=$(printf '%s' "$parsed" | jq -r '.outcome // empty') ;;
+            ;;
           *)
             [ -n "$outcome" ] || die 'a report step needs --outcome <name>' ;;
         esac ;;
@@ -1024,20 +1147,35 @@ EOF
         [ -z "$decide" ] && [ "$have_reason" -eq 0 ] || die 'a deliver step takes no --decide/--reason'
         [ -n "$outcome" ] || die 'a deliver step needs --outcome <name>' ;;
     esac
+    if [ -n "$rep" ] && [ "$engine" = "$ENGINE" ]; then
+      local snapshots="$state.reports" snapshot
+      state_guard "$snapshots"
+      mkdir -p "$snapshots" || die "cannot create $snapshots"
+      snapshots=$(cd "$snapshots" && pwd -P) || die "cannot resolve $snapshots"
+      snapshot=$(mktemp "$snapshots/$round.XXXXXX") || die "cannot snapshot $rep"
+      cp "$rep" "$snapshot" || die "cannot snapshot $rep"
+      rep=$snapshot
+    fi
+    case $output in
+      verdict|result|risk)
+        parsed=$(parse_block "$output" "$rep") || die "cannot read $rep"
+        outcome=$(printf '%s' "$parsed" | jq -r '.outcome // empty')
+        ;;
+    esac
     if [ -n "$outcome" ]; then
       jq -e --arg o "$outcome" '.definition.steps[.current].on | has($o)' "$state" >/dev/null \
         || die "step $(jq -r .current "$state") has no outcome \"$outcome\" (it routes: $(jq -r '.definition.steps[.current].on | keys_unsorted | join(", ")' "$state"))"
     fi
-    ev=$(jq -n --arg o "$outcome" --arg r "$rep" --arg why "$reason" --argjson p "$parsed" \
-      '{outcome: (if $o == "" then null else $o end), report: (if $r == "" then null else $r end), reason: (if $why == "" then null else $why end), parsed: $p}')
+    ev=$(jq -n --arg o "$outcome" --arg r "$rep" --arg why "$reason" --argjson p "$parsed" --arg worker "$worker" --arg session "$session" \
+      '{outcome: (if $o == "" then null else $o end), report: (if $r == "" then null else $r end), reason: (if $why == "" then null else $why end), parsed: $p, worker: $worker, session: $session}')
     new=$(jq --argjson ev "$ev" --argjson at "$(date +%s)" "$JQ_LIB $JQ_APPLY" "$state") || die 'cannot apply the result'
     emit=$(printf '%s' "$new" | jq -c '.emit[]?')
     new=$(printf '%s' "$new" | jq 'del(.emit)')
     write_state "$state" "$new"
     append_retro "$state" "$emit"
   fi
-  render "$state" "$spec_only"
-}
+  render "$state" "$spec_only" "$action"
+)
 
 cmd_trace() {
   [ "$#" -ge 1 ] && [ "$#" -le 2 ] || usage

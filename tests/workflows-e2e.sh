@@ -1,17 +1,14 @@
 #!/usr/bin/env bash
-# workflows-e2e.sh - end-to-end workflow handoff through the REAL official dispatch
-# path. For each step that launches a worker, this script plays the Captain: it
-# asks bin/fm-workflow for the step's spec, scaffolds the brief with the real
-# bin/fm-brief.sh, fills `## Firstmate spec` with that spec and nothing else, and
-# launches the task with the unmodified official bin/fm-spawn.sh on a private
-# tmux server into a real treehouse worktree. Only the `omp` executable is fake: it
-# records the argv it was launched with, which is the worker's FIRST input. Scripted
+# workflows-e2e.sh - drive the engine through the real FirstMate brief,
+# spawn and inbox send path on a private tmux server and project. A fake omp
+# records first input and stays alive; scripted reports drive the outcomes.
 # worker reports (result blocks for the implementer, risk blocks for the classifier,
 # verdict blocks for QA, review, the finding-verifier and ship; --outcome done for the
 # planner and deliver) are fed back to the engine, so BOTH workflows are driven end to
 # end: implement -> classify -> qa FAIL -> implement -> classify -> qa PASS -> review FAIL ->
 # verify-review (confirms) -> implement -> classify -> qa -> review PASS -> ship -> deliver,
 # and plan -> implement -> classify -> qa -> review -> ship -> deliver.
+# The ship setup fixture also runs a first fix at its carried tester commit.
 #
 # Per launched worker this asserts: the role handoff is bin/fm-role-handoff's, verbatim,
 # for the role the step binds; the role's autoloadSkills paths and no other skill path;
@@ -40,10 +37,10 @@
 # harness that does not fire EXIT traps.
 #
 # SKIPs (never PASS) without tmux, treehouse, jq, or an official FirstMate checkout at
-# $FIRSTMATE_ROOT (default ~/Developer/tools/firstmate). FIRSTMATE_ROOT also lets a
-# deliberately broken launch be fed in: tests/e2e-lib/broken-firstmate.sh builds a
-# FirstMate whose launch drops the role handoff, alters the feedback, trims the spec,
-# pastes a trace line, or leaves the lab; the suite must FAIL on each.
+# $FIRSTMATE_ROOT (default ~/Developer/tools/firstmate). The negative controls
+# in tests/e2e-lib/broken-firstmate.sh corrupt a launch or a continuation, or
+# leave the lab. Each broken mode must FAIL; leak-review-wording injects the
+# raw reviewer text into the implementer's repeat inbox handoff.
 set -u
 
 CONFIG_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -54,10 +51,12 @@ FM_ROOT="${FIRSTMATE_ROOT:-$HOME/Developer/tools/firstmate}"
 . "$CONFIG_ROOT/tests/e2e-lib/lab.sh"
 
 lab_prereq workflows WORKFLOWS
+[ -x "$FM_ROOT/bin/fm-send.sh" ] || { echo 'SKIP - workflow inbox fixture needs official fm-send.sh'; exit 0; }
 lab_up wf
 
 OPUS=anthropic/claude-opus-5-5
 N=0
+SENDS=0
 
 # report <file> <PASS|FAIL> <commit> [id:SEVERITY:what]... - a worker report ending in the verdict block
 report() {
@@ -87,35 +86,139 @@ risk_report() {
 # the feedback block of a first input: the fenced json after the "- feedback:" line
 feedback_block() { awk '/^- feedback:/ {f = 1; next} f && /^```json$/ {b = 1; next} f && b && /^```$/ {exit} f && b {print}' <<<"$1"; }
 
-# launch <label> <workflow> <state> <expected-role> <expected-feedback-json|none> <expected-input-name:value>...
-# Plays the Captain for one worker step and asserts what its first input carries.
-launch() {
+# Exercise the delivered Setup and Round checkout together on a clean copy.
+# The real launch's worktree has the fake worker's argv files in it.
+check_ship_setup() {
+  local label=$1 first=$2 replacement=$3 wt=$4 copy=$5 carried=$6 branch setup code start
+  branch=$(printf '%s\n' "$first" | sed -n 's/^Ship branch: //p')
+  setup=$(printf '%s\n' "$first" | awk '/^# Setup$/ {in_setup=1; next} /^# / {in_setup=0} in_setup && /^1\. First action:/')
+  check "$label: delivered Setup delegates branch creation only to Round checkout" "$setup" "$replacement"
+  code=$(printf '%s\n' "$first" | sed -n 's/^Round checkout: `\(.*\)`$/\1/p')
+  if [ -z "$branch" ] || [ -z "$code" ]; then fail "$label: missing branch declaration or round checkout"; return 1; fi
+  start=$(git -C "$wt" rev-parse HEAD) || return 1
+  git clone -q --shared --no-checkout "$wt" "$copy" && git -C "$copy" checkout -q --detach "$start" \
+    || { fail "$label: cannot prepare the isolated Git fixture"; return 1; }
+  if [ -n "$carried" ]; then
+    check "$label: the spawn checkout cannot fast-forward to the carried commit" \
+      "$(git -C "$copy" merge-base --is-ancestor "$start" "$carried"; echo "$?")" 1
+  fi
+  printf 'untracked carryover\n' > "$copy/round-note"
+  (cd "$copy" && /bin/bash -c "$code" _ "$branch") >/dev/null 2>&1
+  check "$label: dirty first-round setup refuses before creating the branch" "$?" 1
+  check "$label: refusal leaves the checkout and untracked file intact" \
+    "$(git -C "$copy" rev-parse HEAD) $(cat "$copy/round-note")" "$start untracked carryover"
+  check "$label: no task branch was created on refusal" \
+    "$(git -C "$copy" show-ref --verify --quiet "refs/heads/$branch"; echo "$?")" 1
+  mv "$copy/round-note" "$copy.git-fixture-note"
+  (cd "$copy" && /bin/bash -c "$code" _ "$branch") >/dev/null 2>&1
+  check "$label: combined Setup and Round checkout succeeds" "$?" 0
+  check "$label: the task branch is created at the exact starting commit" \
+    "$(git -C "$copy" symbolic-ref --short HEAD) $(git -C "$copy" rev-parse HEAD)" "$branch ${carried:-$start}"
+}
+
+# dispatch <label> <workflow> <state> <role> <feedback|none> <input-name:value>...
+dispatch() {
   local label=$1 wf=$2 state=$3 role=$4 want_fb=$5 first spec id brief body meta wt waited got head scaffold out
+  local view action commits round generation record bell_count ship_setup
+  local brief_flags=(--mode local-only) spawn_flags=(--mode local-only --yolo off)
   shift 5
-  N=$((N + 1))
-  id="fm-wf-e2e-$RUN-$N"
-  spec=$("$W" next "$wf" "$state" --spec) || { fail "$label: no spec: $spec"; return 1; }
-  # the header the spec must start with, built from the state file and not from the spec
-  head=$(jq -r '"Workflow step: \(.workflow) v\(.version), step \(.current), run #\(.runs[.current])"' "$state")
-  if ! scaffold=$(lab_run "$FM_ROOT/bin/fm-brief.sh" "$id" projects/e2e-proj --mode local-only 2>&1); then
-    fail "$label: real fm-brief.sh scaffold failed: $scaffold"; return 1
-  fi
-  brief="$home/data/$id/brief.md"
-  body=$(cat "$brief")
-  body=${body/'{TASK}'/"E2E fixture: $label."}
-  body=${body/'{FIRSTMATE_SPEC}'/$spec}
-  printf '%s\n' "$body" > "$brief"
-  if ! out=$(lab_run ${LAB_TMO[@]+"${LAB_TMO[@]}"} "$FM_ROOT/bin/fm-spawn.sh" "$id" projects/e2e-proj \
-      --mode local-only --yolo off --harness omp --model "$OPUS" --effort high 2>&1); then
-    fail "$label: real fm-spawn failed: $out"; return 1
-  fi
-  meta=$(cat "$home/state/$id.meta" 2>/dev/null)
-  wt=$(field "$meta" worktree)
-  waited=0
-  while [ ! -f "$wt/worker-argv.txt" ] && [ "$waited" -lt 150 ]; do sleep 0.1; waited=$((waited + 1)); done
-  first=$(cat "$wt/worker-argv.txt" 2>/dev/null)
-  if [ -z "$first" ]; then fail "$label: the fake worker recorded no first input"; return 1; fi
-  LAST_FIRST=$first
+  view=$("$W" next "$wf" "$state") || { fail "$label: cannot inspect assignment"; return 1; }
+  round=$(jq -r .assignment.round <<< "$view")
+  action=$(jq -r .assignment.next <<< "$view")
+  commits=$(jq -r .assignment.commits <<< "$view")
+  head=$(jq -r '"Workflow step: \(.workflow) v\(.version), step \(.step), run #\(.iteration)"' <<< "$view")
+  case $action in
+    launch)
+      N=$((N + 1))
+      id="fm-wf-e2e-$RUN-$N"
+      if [ "$commits" = false ]; then brief_flags=(--scout); spawn_flags=(--scout); fi
+      view=$("$W" next "$wf" "$state" --worker "$id" --round "$round") || return 1
+      check "$label: claim authorizes a single launch" "$(jq -r .assignment.next <<< "$view")" launch
+      spec=$(jq -r .spec <<< "$view")
+      if ! scaffold=$(lab_run "$FM_ROOT/bin/fm-brief.sh" "$id" projects/e2e-proj \
+          "${brief_flags[@]}" 2>&1); then
+        fail "$label: real fm-brief.sh scaffold failed: $scaffold"; return 1
+      fi
+      brief="$home/data/$id/brief.md"
+      body=$(cat "$brief")
+      if [ "$commits" = true ]; then
+        ship_setup=$(jq -er .shipSetup <<< "$view") || { fail "$label: engine supplied no ship Setup line"; return 1; }
+        body=$(awk -v setup="$ship_setup" '
+          /^# Setup$/ {in_setup=1; print; next}
+          /^# / {in_setup=0}
+          in_setup && /^1\. First action: create your branch:/ {$0=setup; replaced++}
+          {print}
+          END {if (replaced != 1) exit 1}
+        ' <<< "$body") || { fail "$label: expected one ship branch creation line in the official Setup"; return 1; }
+      else
+        body=$(awk '
+          /^The worktree is your laboratory - / {
+            print "Keep the worktree clean; put round scratch in a new directory under your task data folder."
+            lab++; next
+          }
+          /^2\. Stay inside this worktree; outside it, write only the report and status file below, except / {
+            sub(/report and status file below,/, "report and status file below and the round-specific scratch directory under your task data folder,")
+            rule++
+          }
+          {print}
+          END {if (lab != 1 || rule != 1) exit 1}
+        ' <<< "$body") || { fail "$label: expected the official scout scratch rules in the brief"; return 1; }
+      fi
+      body=${body/'{TASK}'/"E2E fixture: $label."}
+      body=${body/'{FIRSTMATE_SPEC}'/$spec}
+      printf '%s\n' "$body" > "$brief"
+      if ! out=$(lab_run ${LAB_TMO[@]+"${LAB_TMO[@]}"} "$FM_ROOT/bin/fm-spawn.sh" "$id" projects/e2e-proj \
+          "${spawn_flags[@]}" --harness omp --model "$OPUS" --effort high 2>&1); then
+        fail "$label: real fm-spawn failed: $out"; return 1
+      fi
+      meta=$(cat "$home/state/$id.meta")
+      wt=$(field "$meta" worktree)
+      generation=$(field "$meta" spawn_gen)
+      "$W" next "$wf" "$state" --worker "$id" --round "$round" --session "$generation" >/dev/null || return 1
+      waited=0
+      while [ ! -f "$wt/worker-argv.txt" ] && [ "$waited" -lt 150 ]; do sleep 0.1; waited=$((waited + 1)); done
+      first=$(cat "$wt/worker-argv.txt" 2>/dev/null)
+      check "$label: the delivered spec starts with the header" "$(printf '%s\n' "$first" | awk '/^## Firstmate spec$/ {getline; print; exit}')" "$head"
+      if [ "$commits" = true ]; then
+        check_ship_setup "$label" "$first" "$ship_setup" "$wt" "$TMP/git-$id" "$(jq -r '.change.head // ""' <<< "$view")"
+      else
+        has "$label: scout may keep round scratch under its task data folder" "$first" 'round-specific scratch directory under your task data folder'
+        lacks "$label: scout brief no longer permits scratch in the worktree" "$first" 'The worktree is your laboratory'
+      fi
+      ;;
+    send)
+      id=$(jq -r .assignment.worker <<< "$view")
+      generation=$(jq -r .assignment.session <<< "$view")
+      view=$("$W" next "$wf" "$state" --worker "$id" --round "$round" --session "$generation") || return 1
+      check "$label: claim authorizes sending to the original task" "$(jq -r .assignment.next <<< "$view")" send
+      spec=$(jq -r .spec <<< "$view")
+      if [ "$SENDS" -eq 0 ]; then
+        out=$(lab_run env FM_SEND_EXPECTED_SPAWN_GEN=changed "$FM_ROOT/bin/fm-send.sh" "$id" "$spec" 2>&1)
+        check "$label: official send refuses a mismatched generation" "$?" 1
+        has "$label: the refusal explains that the endpoint changed" "$out" 'changed endpoint'
+        check "$label: the mismatched send left no round message" "$(find "$home/state" -path "$home/state/$id.inbox/*.msg" | wc -l | tr -d ' ')" 0
+      fi
+      wt=$(field "$(cat "$home/state/$id.meta")" worktree)
+      bell_count=$(grep -c 'Firstmate instruction waiting' "$wt/worker-doorbell.txt")
+      if ! out=$(lab_run env FM_SEND_EXPECTED_SPAWN_GEN="$generation" "$FM_ROOT/bin/fm-send.sh" "$id" "$spec" 2>&1); then
+        fail "$label: real fm-send failed: $out"; return 1
+      fi
+      lacks "$label: send does not report a dead endpoint" "$out" 'has exited'
+      if [ "$(grep -c 'Firstmate instruction waiting' "$wt/worker-doorbell.txt")" -gt "$bell_count" ]; then
+        pass "$label: the original pane reader received a new doorbell"
+      else
+        fail "$label: no new doorbell reached the original pane reader: $out"
+      fi
+      record=$(printf '%s\n' "$home/state/$id.inbox/"*.msg | sort | tail -1)
+      first=$(lab_run /bin/bash -c '. "$1"; fm_task_inbox_body "$2"' _ "$FM_ROOT/bin/fm-task-inbox-lib.sh" "$record")
+      check "$label: complete continuation arrives in the same task inbox" "$first" "$spec"
+      check "$label: the next process sees await, not another send" "$("$W" next "$wf" "$state" | jq -r .assignment.next)" await
+      SENDS=$((SENDS + 1))
+      ;;
+    *) fail "$label: unexpected assignment action $action"; return 1 ;;
+  esac
+  [ -n "$first" ] || { fail "$label: no worker input"; return 1; }
+  LAST_FIRST=$first LAST_ID=$id LAST_ROUND=$round LAST_GEN=$generation
   has "$label: first input carries the role handoff of $role, verbatim" "$first" "$("$HANDOFF" "$role")"
   got=$(printf '%s\n' "$first" | grep -o "$FM_SKILLS_ROOT/[A-Za-z0-9_-]*/SKILL.md" | sed "s#^$FM_SKILLS_ROOT/\(.*\)/SKILL.md#\1#")
   check "$label: its skill paths are exactly $role's autoloadSkills" "$got" "$("$HANDOFF" --skills "$role")"
@@ -123,7 +226,6 @@ launch() {
   has "$label: the Assigned role is $role" "$first" "Assigned role: $role"
   check "$label: the engine's spec starts with the header built from the state file" "$(printf '%s\n' "$spec" | sed -n 1p)" "$head"
   has "$label: the COMPLETE next --spec output travels unchanged, first line to last" "$first" "$spec"
-  check "$label: the delivered spec starts with the header" "$(printf '%s\n' "$first" | awk '/^## Firstmate spec$/ {getline; print; exit}')" "$head"
   check "$label: the chat-only Workflow: trace line is not in the brief" "$(printf '%s\n' "$first" | grep -c 'Workflow:')" 0
   has "$label: the task text travels" "$first" "$TASK_TEXT"
   if [ "$want_fb" = none ]; then
@@ -137,6 +239,12 @@ launch() {
   for pair in "$@"; do has "$label: input ${pair%%:*} is ${pair#*:}" "$first" "- ${pair%%:*}: ${pair#*:}"; done
   return 0
 }
+record_work() {
+  local wf=$1 state=$2
+  shift 2
+  "$W" next "$wf" "$state" --worker "$LAST_ID" --round "$LAST_ROUND" --session "$LAST_GEN" "$@" >/dev/null \
+    || fail "$LAST_ROUND: engine refused the assigned worker's report"
+}
 # the blocking items (BLOCKER, IMPORTANT) of a verdict file: what the engine hands on after a fail
 fbj() { "$W" verdict "$1" | jq -c '.feedback | map(select(.severity == "BLOCKER" or .severity == "IMPORTANT"))'; }
 
@@ -148,52 +256,58 @@ B0=1111111; H1=a111111; H2=a222222; H3=a333333
 result_report "$TMP/impl1.md" $B0 $H1
 risk_report "$TMP/risk1.md" $H1
 report "$TMP/qa1.md" FAIL $H1 'QA-1:BLOCKER:--json prints tabs, not JSON' 'QA-2:IMPORTANT:exit code is 0 on a bad flag'
-result_report "$TMP/impl2.md" $B0 $H2 QA-1 QA-2
+result_report "$TMP/impl2.md" $H1 $H2 QA-1 QA-2
 risk_report "$TMP/risk2.md" $H2
 report "$TMP/qa2.md" PASS $H2
 report "$TMP/rev1.md" FAIL $H2 'REV-1:IMPORTANT:the retry swallows the error' 'REV-2:OPTIONAL:rename x'
 report "$TMP/ver1.md" FAIL $H2 'REV-1:IMPORTANT:confirmed by running it: the retry swallows the error'
-result_report "$TMP/impl3.md" $B0 $H3 REV-1
+result_report "$TMP/impl3.md" $H2 $H3 REV-1
 risk_report "$TMP/risk3.md" $H3
 report "$TMP/qa3.md" PASS $H3
 report "$TMP/rev2.md" PASS $H3
 report "$TMP/ship.md" PASS $H3
 "$W" next "$WFA" "$SA" --task "$TASK_TEXT" >/dev/null
-launch 'A1 implement' "$WFA" "$SA" senior-fullstack none 'task:'"$TASK_TEXT"
-"$W" next "$WFA" "$SA" --report "$TMP/impl1.md" >/dev/null
-launch 'A2 classify' "$WFA" "$SA" risk-classifier none "change:$B0..$H1"
-"$W" next "$WFA" "$SA" --report "$TMP/risk1.md" >/dev/null
+dispatch 'A1 implement' "$WFA" "$SA" senior-fullstack none 'task:'"$TASK_TEXT"
+record_work "$WFA" "$SA" --report "$TMP/impl1.md"
+dispatch 'A2 classify' "$WFA" "$SA" risk-classifier none "change:$B0..$H1"
+record_work "$WFA" "$SA" --report "$TMP/risk1.md"
 check 'A: the classifier outcome recorded is the tier word' "$(jq -r '.history[-1] | "\(.step):\(.outcome)"' "$SA")" classify:medium
-launch 'A3 qa' "$WFA" "$SA" qa none "change:$B0..$H1" 'risk:tier medium, security review not-required'
-"$W" next "$WFA" "$SA" --report "$TMP/qa1.md" >/dev/null
+dispatch 'A3 qa' "$WFA" "$SA" qa none "change:$B0..$H1" 'risk:tier medium, security review not-required'
+record_work "$WFA" "$SA" --report "$TMP/qa1.md"
 want=$(fbj "$TMP/qa1.md")
-launch 'A4 implement (fix of QA feedback, straight from QA)' "$WFA" "$SA" senior-fullstack "$want" "change:$B0..$H1"
-"$W" next "$WFA" "$SA" --report "$TMP/impl2.md" >/dev/null
-launch 'A5 classify (every fix is classified again)' "$WFA" "$SA" risk-classifier none "change:$B0..$H2"
-"$W" next "$WFA" "$SA" --report "$TMP/risk2.md" >/dev/null
-launch 'A6 qa (re-evaluates against its feedback, on the delta)' "$WFA" "$SA" qa "$want" "change:$B0..$H2" "delta:$H1..$H2"
-"$W" next "$WFA" "$SA" --report "$TMP/qa2.md" >/dev/null
-launch 'A7 review' "$WFA" "$SA" code-reviewer none "change:$B0..$H2" 'risk:tier medium, security review not-required'
-"$W" next "$WFA" "$SA" --report "$TMP/rev1.md" >/dev/null
+dispatch 'A4 implement (fix of QA feedback, straight from QA)' "$WFA" "$SA" senior-fullstack "$want" "change:$B0..$H1"
+record_work "$WFA" "$SA" --report "$TMP/impl2.md"
+dispatch 'A5 classify (every fix is classified again)' "$WFA" "$SA" risk-classifier none "change:$B0..$H2"
+record_work "$WFA" "$SA" --report "$TMP/risk2.md"
+dispatch 'A6 qa (re-evaluates against its feedback, on the delta)' "$WFA" "$SA" qa "$want" "change:$B0..$H2" "delta:$H1..$H2"
+record_work "$WFA" "$SA" --report "$TMP/qa2.md"
+dispatch 'A7 review' "$WFA" "$SA" code-reviewer none "change:$B0..$H2" 'risk:tier medium, security review not-required'
+record_work "$WFA" "$SA" --report "$TMP/rev1.md"
 wantr=$(fbj "$TMP/rev1.md")
-launch 'A8 verify-review (receives the reviewer blocking list)' "$WFA" "$SA" finding-verifier "$wantr" "change:$B0..$H2"
-"$W" next "$WFA" "$SA" --report "$TMP/ver1.md" >/dev/null
+dispatch 'A8 verify-review (receives the reviewer blocking list)' "$WFA" "$SA" finding-verifier "$wantr" "change:$B0..$H2"
+record_work "$WFA" "$SA" --report "$TMP/ver1.md"
 wantv=$(fbj "$TMP/ver1.md")
-launch 'A9 implement (fix of the verifier confirmed list)' "$WFA" "$SA" senior-fullstack "$wantv" "change:$B0..$H2"
+dispatch 'A9 implement (fix of the verifier confirmed list)' "$WFA" "$SA" senior-fullstack "$wantv" "change:$B0..$H2"
 lacks 'A9: the implementer never sees the reviewer raw wording' "$LAST_FIRST" '"what":"the retry swallows the error"'
-"$W" next "$WFA" "$SA" --report "$TMP/impl3.md" >/dev/null
-launch 'A10 classify (again after the review fix)' "$WFA" "$SA" risk-classifier none "change:$B0..$H3"
-"$W" next "$WFA" "$SA" --report "$TMP/risk3.md" >/dev/null
-launch 'A11 qa (after review feedback; the confirmed list is still open)' "$WFA" "$SA" qa "$wantv" "change:$B0..$H3" "delta:$H2..$H3"
-"$W" next "$WFA" "$SA" --report "$TMP/qa3.md" >/dev/null
-launch 'A12 review (the delta, with the confirmed findings)' "$WFA" "$SA" code-reviewer "$wantv" "change:$B0..$H3" "delta:$H2..$H3"
-"$W" next "$WFA" "$SA" --report "$TMP/rev2.md" >/dev/null
-launch 'A13 ship (carries the non-blocking notes)' "$WFA" "$SA" release-engineer none "change:$B0..$H3" 'risk:tier medium, security review not-required' 'notes:non-blocking notes'
-"$W" next "$WFA" "$SA" --report "$TMP/ship.md" >/dev/null
+record_work "$WFA" "$SA" --report "$TMP/impl3.md"
+dispatch 'A10 classify (again after the review fix)' "$WFA" "$SA" risk-classifier none "change:$B0..$H3"
+record_work "$WFA" "$SA" --report "$TMP/risk3.md"
+dispatch 'A11 qa (after review feedback; the confirmed list is still open)' "$WFA" "$SA" qa "$wantv" "change:$B0..$H3" "delta:$H2..$H3"
+record_work "$WFA" "$SA" --report "$TMP/qa3.md"
+dispatch 'A12 review (the delta, with the confirmed findings)' "$WFA" "$SA" code-reviewer "$wantv" "change:$B0..$H3" "delta:$H2..$H3"
+record_work "$WFA" "$SA" --report "$TMP/rev2.md"
+dispatch 'A13 ship (carries the non-blocking notes)' "$WFA" "$SA" release-engineer none "change:$B0..$H3" 'risk:tier medium, security review not-required' 'notes:non-blocking notes'
+record_work "$WFA" "$SA" --report "$TMP/ship.md"
 check 'A: ship passed, so the next step is delivery by Firstmate (no worker, no role)' "$("$W" next "$WFA" "$SA" | jq -r '"\(.step) \(.kind) \(.role)"')" 'deliver deliver null'
 "$W" next "$WFA" "$SA" --outcome done >/dev/null
 check 'A: the workflow is complete' "$("$W" next "$WFA" "$SA" | jq -r .status)" complete
-check 'A: thirteen workers were launched for the scripted path' "$N" 13
+check 'A: six tasks were launched for thirteen work rounds' "$N" 6
+check 'A: seven repeat rounds used the real inbox send path' "$SENDS" 7
+check 'A: each work alias has exactly one task and session in history' "$(jq -r '
+  . as $st | [.history[] | select(.worker != null)
+  | [$st.definition.steps[.step].role,.worker,.session]]
+  | group_by(.[0]) | map(unique | length) | join(",")
+' "$SA")" '1,1,1,1,1,1'
 check 'A: the engine path is the scripted one' "$(jq -r '[.history[] | "\(.step):\(.outcome)"] | join(" ")' "$SA")" \
   'implement:done classify:medium qa:fail implement:done classify:medium qa:pass review:fail verify-review:fail implement:done classify:medium qa:pass review:pass ship:pass deliver:done'
 check 'A: the state file sits in the task data folder and nowhere in the repository' "$(git -C "$CONFIG_ROOT" status --porcelain | grep -c workflow.json)" 0
@@ -203,8 +317,7 @@ WFB=plan-build-test-review
 SB="$home/data/fm-wf-e2e-$RUN-wfB/workflow.json"
 TASK_TEXT='Make the report page export CSV (e2e task B)'
 printf '# Plan\nAssumptions: comma separated.\n' > "$home/data/plan-b.md"
-PLANB="$(cd "$home/data" && pwd -P)/plan-b.md"   # the engine records report paths canonically
-PLAN_IN="plan:the report of step plan, at $PLANB"
+PLANB="$home/data/plan-b.md"
 result_report "$TMP/bimpl.md" b000001 b000002
 risk_report "$TMP/brisk.md" b000002
 report "$TMP/bqa.md" PASS b000002
@@ -212,20 +325,38 @@ report "$TMP/brev.md" PASS b000002
 report "$TMP/bship.md" PASS b000002
 N0=$N
 "$W" next "$WFB" "$SB" --task "$TASK_TEXT" >/dev/null
-launch 'B1 plan' "$WFB" "$SB" planner none 'task:'"$TASK_TEXT"
-"$W" next "$WFB" "$SB" --outcome done --report "$home/data/plan-b.md" >/dev/null
-launch 'B2 implement (receives the plan)' "$WFB" "$SB" senior-fullstack none "$PLAN_IN"
-"$W" next "$WFB" "$SB" --report "$TMP/bimpl.md" >/dev/null
-launch 'B3 classify (receives the plan)' "$WFB" "$SB" risk-classifier none "$PLAN_IN" 'change:b000001..b000002'
-"$W" next "$WFB" "$SB" --report "$TMP/brisk.md" >/dev/null
-launch 'B4 qa (receives the plan)' "$WFB" "$SB" qa none "$PLAN_IN" 'change:b000001..b000002'
-"$W" next "$WFB" "$SB" --report "$TMP/bqa.md" >/dev/null
-launch 'B5 review (receives the plan)' "$WFB" "$SB" code-reviewer none "$PLAN_IN" 'change:b000001..b000002'
-"$W" next "$WFB" "$SB" --report "$TMP/brev.md" >/dev/null
-launch 'B6 ship (receives the plan)' "$WFB" "$SB" release-engineer none "$PLAN_IN" 'change:b000001..b000002'
-"$W" next "$WFB" "$SB" --report "$TMP/bship.md" >/dev/null
+dispatch 'B1 plan' "$WFB" "$SB" planner none 'task:'"$TASK_TEXT"
+record_work "$WFB" "$SB" --outcome done --report "$PLANB"
+PLAN_IN="plan:the report of step plan, at $(jq -r '.history[0].report' "$SB")"
+dispatch 'B2 implement (receives the plan)' "$WFB" "$SB" senior-fullstack none "$PLAN_IN"
+record_work "$WFB" "$SB" --report "$TMP/bimpl.md"
+dispatch 'B3 classify (receives the plan)' "$WFB" "$SB" risk-classifier none "$PLAN_IN" 'change:b000001..b000002'
+record_work "$WFB" "$SB" --report "$TMP/brisk.md"
+dispatch 'B4 qa (receives the plan)' "$WFB" "$SB" qa none "$PLAN_IN" 'change:b000001..b000002'
+record_work "$WFB" "$SB" --report "$TMP/bqa.md"
+dispatch 'B5 review (receives the plan)' "$WFB" "$SB" code-reviewer none "$PLAN_IN" 'change:b000001..b000002'
+record_work "$WFB" "$SB" --report "$TMP/brev.md"
+dispatch 'B6 ship (receives the plan)' "$WFB" "$SB" release-engineer none "$PLAN_IN" 'change:b000001..b000002'
+record_work "$WFB" "$SB" --report "$TMP/bship.md"
 "$W" next "$WFB" "$SB" --outcome done >/dev/null
 check 'B: the plan workflow completes' "$("$W" next "$WFB" "$SB" | jq -r .status)" complete
 check 'B: six workers were launched' "$((N - N0))" 6
+
+# --- C. A fresh fixing slot carries the tester's commit, not the new default tip -------
+WFC=bug-fix
+SC="$home/data/fm-wf-e2e-$RUN-wfC/workflow.json"
+TASK_TEXT='Keep the regression-test commit on the fixing branch (e2e task C)'
+fixture_base=$(git -C "$proj" rev-parse HEAD)
+fixture_tester=$(git -C "$proj" -c user.name=Fixture -c user.email=fixture@example.invalid \
+  commit-tree "$fixture_base^{tree}" -p "$fixture_base" -m 'fixture tester') || exit 1
+git -C "$proj" branch e2e-tester "$fixture_tester" \
+  && git -C "$proj" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m 'upstream advances independently' || exit 1
+result_report "$TMP/tester.md" "$fixture_base" "$fixture_tester"
+"$W" next "$WFC" "$SC" --task "$TASK_TEXT" >/dev/null
+dispatch 'C1 diagnose' "$WFC" "$SC" debugger none 'task:'"$TASK_TEXT"
+record_work "$WFC" "$SC" --outcome done
+dispatch 'C2 tester (no carried commit)' "$WFC" "$SC" test-engineer none 'task:'"$TASK_TEXT"
+record_work "$WFC" "$SC" --report "$TMP/tester.md"
+dispatch 'C3 fix (carried tester commit)' "$WFC" "$SC" senior-fullstack none "change:$fixture_base..$fixture_tester"
 
 lab_finish WORKFLOWS
