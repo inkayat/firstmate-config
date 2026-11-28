@@ -564,7 +564,7 @@ def nonblocking: select(.severity == "OPTIONAL" or .severity == "PRE-EXISTING");
     # --- a recorded outcome: attributes, change, feedback, notes, direction
     ( if $p != null and $p.kind == "risk" and $p.valid and $p.tier != "blocked" then
         .attrs = {tier: $p.tier, security: $p.security, sensitive: $p.sensitive, checklist: $p.checklist, reasons: $p.reasons, commit: $p.commit,
-                  approvals: (if $p.tier == "high" then 2 elif $p.tier == "medium" then 1 else 0 end)}
+                  approvals: (if $p.tier == "low" then 0 else 1 end)}
       else . end )
     | ( if $p != null and $p.kind == "result" and $p.valid and $p.commit != null then
           (if $st.change == null then .change = {base: $p.base, head: $p.commit} else .change.head = $p.commit end)

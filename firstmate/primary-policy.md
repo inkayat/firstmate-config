@@ -867,13 +867,13 @@ applies to everything that runs no workflow.
 - Risk tiers are set by the change, not the author. `classify` sets low,
   medium or high, whether a security review is required (a sensitive surface or
   a high tier requires it) and the matched diff-triggered checklist items. A
-  required security review blocks like any gate. The human approvals required
-  follow the tier (0, 1, 2) and are printed by the delivery step as the
-  captain's to give: official merge authority (the captain's approval, or
-  `yolo` for green in-scope work) still governs the merge, and a high tier is a
-  security-sensitive merge that escalates to the captain even under `yolo`. An
-  agent's verdict - QA, review, security, release or the Captain's own - never
-  replaces a human's required approval, and the workflow never merges.
+  required security review blocks like any gate. The delivery step prints the
+  required human approvals: low needs none, medium and high need one each.
+  Official merge authority (the captain's approval, or `yolo` for green
+  in-scope work) still governs the merge. A high tier requires explicit human
+  approval to merge and escalates to the captain even under `yolo`. An agent's
+  verdict - QA, review, security, release or the Captain's own - never replaces
+  a human's required approval, and the workflow never merges.
 - Change of direction. A worker, reviewer or plan that finds the approach
   wrong ends with change-direction as soon as it is established, never as a
   blocking comment on finished work. The `redirect` decision then reshapes (a
