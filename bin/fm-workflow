@@ -686,9 +686,9 @@ def stamp_text($st):
   + (stamp_lines($st) | if length == 0 then "- none: no gate recorded a result in this workflow" else join("\n") end);
 def checkout_text($head; $ship; $first):
   "After verifying isolation, run the following shell command in the task worktree. "
-  + (if $ship then "Run it with `bash -c`, using `_` for `$0` and the task branch named in Setup for `$1`. "
+  + (if $ship then "Run it with `bash -c`, using `_` for `$0` and the name declared by `Ship branch:` for `$1`. "
      else "" end)
-  + (if $ship and $first then "This is the initial branch creation from Setup; do not create the branch separately at the spawn checkout. "
+  + (if $ship and $first then "Setup delegates initial branch creation to this command; run it once instead of creating a branch separately. "
      else "" end)
   + "If any part fails, report blocked. Do not clean, stash, reset, or discard work to continue."
   + "\nRound checkout: `status=$(git status --porcelain=v1 --untracked-files=all --ignore-submodules=none) && test -z \"$status\""
@@ -704,6 +704,7 @@ def checkout_text($head; $ship; $first):
 | .definition as $d
 | $d.steps[$st.current] as $step
 | ($st | assignment) as $assignment
+| ($assignment.commits == true and all($st.history[]; .worker == null or .worker != $assignment.worker)) as $first_ship
 | ($schema[0]["x-outcomes"]) as $oc
 | (if $st.status == "running" then resolve_inputs($st; $step) else [] end) as $inputs
 | (if $step.kind == "work" then $oc[$step.output] elif $step.kind == "deliver" then $oc.deliver else ($step.on | keys_unsorted) end) as $outcomes
@@ -729,8 +730,7 @@ def checkout_text($head; $ship; $first):
      "Workflow step: \($st.workflow) v\($st.version), step \($st.current), run #\($st.runs[$st.current])\n\nStep \($st.current), role \($step.role) -> \($roleName). "
      + (if $assignment == null then "A fresh worker with this role handoff; everything it needs is in this step."
         else "Workflow assignment: \($assignment.role), task \($assignment.worker // "not yet claimed"). Act on this round's inputs, not prior conversation or verdicts. Re-run the required checks and bind the report to this round's exact commit."
-          + "\n" + checkout_text($st.change.head; $assignment.commits;
-              (all($st.history[]; .worker == null or .worker != $assignment.worker)))
+          + "\n" + checkout_text($st.change.head; $assignment.commits; $first_ship)
           + "\nSave this round's report, append a paused line to your task status file with round \($assignment.round) and the report path, and await the next inbox instruction in this same session. A round result is not task done: do not announce task done, publish, or start delivery until explicitly instructed."
         end)
      + "\n\nStep instruction: \($step.instruction)"
@@ -761,6 +761,7 @@ def checkout_text($head; $ship; $first):
     gates: ($last.gates // []),
     trace: $trace, escalation: $st.escalation, spec: $spec,
     assignment: (if $action == "" then $assignment else $assignment + {next: $action} end),
+    shipSetup: (if $first_ship then "1. First action: use Round checkout in Firstmate spec to create the task branch; do not create it separately." else null end),
     slots: $st.slots, branchOwner: $st.branchOwner
   }
 JQ

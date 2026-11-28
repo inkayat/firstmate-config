@@ -8,6 +8,7 @@
 # end: implement -> classify -> qa FAIL -> implement -> classify -> qa PASS -> review FAIL ->
 # verify-review (confirms) -> implement -> classify -> qa -> review PASS -> ship -> deliver,
 # and plan -> implement -> classify -> qa -> review -> ship -> deliver.
+# The ship setup fixture also runs a first fix at its carried tester commit.
 #
 # Per launched worker this asserts: the role handoff is bin/fm-role-handoff's, verbatim,
 # for the role the step binds; the role's autoloadSkills paths and no other skill path;
@@ -85,10 +86,40 @@ risk_report() {
 # the feedback block of a first input: the fenced json after the "- feedback:" line
 feedback_block() { awk '/^- feedback:/ {f = 1; next} f && /^```json$/ {b = 1; next} f && b && /^```$/ {exit} f && b {print}' <<<"$1"; }
 
+# Exercise the delivered Setup and Round checkout together on a clean copy.
+# The real launch's worktree has the fake worker's argv files in it.
+check_ship_setup() {
+  local label=$1 first=$2 replacement=$3 wt=$4 copy=$5 carried=$6 branch setup code start
+  branch=$(printf '%s\n' "$first" | sed -n 's/^Ship branch: //p')
+  setup=$(printf '%s\n' "$first" | awk '/^# Setup$/ {in_setup=1; next} /^# / {in_setup=0} in_setup && /^1\. First action:/')
+  check "$label: delivered Setup delegates branch creation only to Round checkout" "$setup" "$replacement"
+  code=$(printf '%s\n' "$first" | sed -n 's/^Round checkout: `\(.*\)`$/\1/p')
+  if [ -z "$branch" ] || [ -z "$code" ]; then fail "$label: missing branch declaration or round checkout"; return 1; fi
+  start=$(git -C "$wt" rev-parse HEAD) || return 1
+  git clone -q --shared --no-checkout "$wt" "$copy" && git -C "$copy" checkout -q --detach "$start" \
+    || { fail "$label: cannot prepare the isolated Git fixture"; return 1; }
+  if [ -n "$carried" ]; then
+    check "$label: the spawn checkout cannot fast-forward to the carried commit" \
+      "$(git -C "$copy" merge-base --is-ancestor "$start" "$carried"; echo "$?")" 1
+  fi
+  printf 'untracked carryover\n' > "$copy/round-note"
+  (cd "$copy" && /bin/bash -c "$code" _ "$branch") >/dev/null 2>&1
+  check "$label: dirty first-round setup refuses before creating the branch" "$?" 1
+  check "$label: refusal leaves the checkout and untracked file intact" \
+    "$(git -C "$copy" rev-parse HEAD) $(cat "$copy/round-note")" "$start untracked carryover"
+  check "$label: no task branch was created on refusal" \
+    "$(git -C "$copy" show-ref --verify --quiet "refs/heads/$branch"; echo "$?")" 1
+  mv "$copy/round-note" "$copy.git-fixture-note"
+  (cd "$copy" && /bin/bash -c "$code" _ "$branch") >/dev/null 2>&1
+  check "$label: combined Setup and Round checkout succeeds" "$?" 0
+  check "$label: the task branch is created at the exact starting commit" \
+    "$(git -C "$copy" symbolic-ref --short HEAD) $(git -C "$copy" rev-parse HEAD)" "$branch ${carried:-$start}"
+}
+
 # dispatch <label> <workflow> <state> <role> <feedback|none> <input-name:value>...
 dispatch() {
   local label=$1 wf=$2 state=$3 role=$4 want_fb=$5 first spec id brief body meta wt waited got head scaffold out
-  local view action commits round generation record bell_count
+  local view action commits round generation record bell_count ship_setup
   local brief_flags=(--mode local-only) spawn_flags=(--mode local-only --yolo off)
   shift 5
   view=$("$W" next "$wf" "$state") || { fail "$label: cannot inspect assignment"; return 1; }
@@ -110,6 +141,16 @@ dispatch() {
       fi
       brief="$home/data/$id/brief.md"
       body=$(cat "$brief")
+      if [ "$commits" = true ]; then
+        ship_setup=$(jq -er .shipSetup <<< "$view") || { fail "$label: engine supplied no ship Setup line"; return 1; }
+        body=$(awk -v setup="$ship_setup" '
+          /^# Setup$/ {in_setup=1; print; next}
+          /^# / {in_setup=0}
+          in_setup && /^1\. First action: create your branch:/ {$0=setup; replaced++}
+          {print}
+          END {if (replaced != 1) exit 1}
+        ' <<< "$body") || { fail "$label: expected one ship branch creation line in the official Setup"; return 1; }
+      fi
       body=${body/'{TASK}'/"E2E fixture: $label."}
       body=${body/'{FIRSTMATE_SPEC}'/$spec}
       printf '%s\n' "$body" > "$brief"
@@ -125,6 +166,9 @@ dispatch() {
       while [ ! -f "$wt/worker-argv.txt" ] && [ "$waited" -lt 150 ]; do sleep 0.1; waited=$((waited + 1)); done
       first=$(cat "$wt/worker-argv.txt" 2>/dev/null)
       check "$label: the delivered spec starts with the header" "$(printf '%s\n' "$first" | awk '/^## Firstmate spec$/ {getline; print; exit}')" "$head"
+      if [ "$commits" = true ]; then
+        check_ship_setup "$label" "$first" "$ship_setup" "$wt" "$TMP/git-$id" "$(jq -r '.change.head // ""' <<< "$view")"
+      fi
       ;;
     send)
       id=$(jq -r .assignment.worker <<< "$view")
@@ -281,5 +325,22 @@ record_work "$WFB" "$SB" --report "$TMP/bship.md"
 "$W" next "$WFB" "$SB" --outcome done >/dev/null
 check 'B: the plan workflow completes' "$("$W" next "$WFB" "$SB" | jq -r .status)" complete
 check 'B: six workers were launched' "$((N - N0))" 6
+
+# --- C. A fresh fixing slot carries the tester's commit, not the new default tip -------
+WFC=bug-fix
+SC="$home/data/fm-wf-e2e-$RUN-wfC/workflow.json"
+TASK_TEXT='Keep the regression-test commit on the fixing branch (e2e task C)'
+fixture_base=$(git -C "$proj" rev-parse HEAD)
+fixture_tester=$(git -C "$proj" -c user.name=Fixture -c user.email=fixture@example.invalid \
+  commit-tree "$fixture_base^{tree}" -p "$fixture_base" -m 'fixture tester') || exit 1
+git -C "$proj" branch e2e-tester "$fixture_tester" \
+  && git -C "$proj" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m 'upstream advances independently' || exit 1
+result_report "$TMP/tester.md" "$fixture_base" "$fixture_tester"
+"$W" next "$WFC" "$SC" --task "$TASK_TEXT" >/dev/null
+dispatch 'C1 diagnose' "$WFC" "$SC" debugger none 'task:'"$TASK_TEXT"
+record_work "$WFC" "$SC" --outcome done
+dispatch 'C2 tester (no carried commit)' "$WFC" "$SC" test-engineer none 'task:'"$TASK_TEXT"
+record_work "$WFC" "$SC" --report "$TMP/tester.md"
+dispatch 'C3 fix (carried tester commit)' "$WFC" "$SC" senior-fullstack none "change:$fixture_base..$fixture_tester"
 
 lab_finish WORKFLOWS

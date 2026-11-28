@@ -138,6 +138,7 @@ checkout_cases() {
   adv "$wf" "$st" --outcome done
   st_impl "$wf" "$st" "$base" "$tester"
   adv "$wf" "$st" --worker author --round 'fix#1'
+  has 'checkout: a carried first ship publishes the Setup replacement' "$(o .shipSetup)" 'Round checkout'
   has 'checkout: the fresh ship spec names the pinned source and creates a new branch' "$(o .spec)" "git checkout -b \"\$1\" $tester"
   has 'checkout: the worker reports a pause for the exact round' "$(o .spec)" 'paused line to your task status file with round fix#1'
   has 'checkout: the round result is not task completion' "$(o .spec)" 'A round result is not task done'
@@ -150,6 +151,7 @@ checkout_cases() {
   local f="$T/lineage-result.md"
   rres "$f" done "$tester" "$tester"
   adv "$wf" "$st" --worker author --round 'fix#1' --session original --report "$f"
+  check 'checkout: a scout does not replace ship Setup' "$(o .shipSetup)" null
   has 'checkout: the judge is told to detach at the exact head' "$(o .spec)" "git checkout --detach $tester"
   git -C "$repo" checkout -q --detach "$upstream"
   printf 'untracked\n' > "$repo/round-note.txt"
@@ -163,6 +165,7 @@ checkout_cases() {
 
   st_risk "$wf" "$st" medium not-required "$tester"
   st_vd "$wf" "$st" FAIL "$tester" 'QA-1:BLOCKER:fix required'
+  check 'checkout: a reused ship does not replace ship Setup' "$(o .shipSetup)" null
   has 'checkout: a reused ship is told to fast-forward its existing branch' "$(o .spec)" "git merge --ff-only $tester"
   git -C "$repo" checkout -q fm/author
   round_checkout "$repo" fm/author > "$T/round-head" 2>/dev/null
@@ -172,6 +175,9 @@ checkout_cases() {
   round_checkout "$repo" fm/author >/dev/null 2>&1
   check 'checkout: reused ship refuses tracked carryover' "$?" 1
   check 'checkout: reused ship preserves the branch and tracked edit' "$(git -C "$repo" symbolic-ref --short HEAD) $(tail -1 "$repo/source.txt")" 'fm/author tracked carryover'
+  adv delegated-build "$S/no-carried-head.json" --task 'first ship checkout fixture'
+  adv delegated-build "$S/no-carried-head.json" --worker fresh --round 'implement#1'
+  has 'checkout: a first ship without a carried commit also publishes the Setup replacement' "$(o .shipSetup)" 'Round checkout'
 }
 
 assignment_policy_cases() {
@@ -181,7 +187,7 @@ assignment_policy_cases() {
   has 'policy: repeat rounds use the original generation in the official inbox' "$policy" 'FM_SEND_EXPECTED_SPAWN_GEN'
   has 'policy: no replacement if the original session is unavailable' "$policy" 'A relaunch is a replacement, not reuse.'
   has 'policy: separate workflow runs use their own workers' "$policy" 'A separate workflow run starts with its own workers'
-  has 'policy: fresh committing slots create the branch at the carried head' "$policy" 'create the new task branch at the exact carried'
+  has 'policy: first ship slots preserve the carried starting point' "$policy" 'task branch at the exact carried head'
   has 'policy: dirty copies are preserved, not cleaned up' "$policy" 'refuse dirty worktrees without cleanup'
   has 'policy: pause is not task completion' "$policy" 'This is not task `done`'
   has 'policy: retain slots until terminal' "$policy" 'Keep all assigned tasks until the run is terminal'

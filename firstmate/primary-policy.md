@@ -779,12 +779,17 @@ applies to everything that runs no workflow.
    - `launch`: launch that id once. Use the returned `spec` for its brief.
      The assignment is a ship task if `assignment.commits` is true; otherwise
      use `--scout` for both `fm-brief.sh` and `fm-spawn.sh`.
+     For **every first ship launch**, replace the scaffold's `1. First action:
+     create your branch:` line in `# Setup` with the engine's `shipSetup` line
+     verbatim, whether or not a commit is carried. Keep the isolation check
+     and the `Ship branch:` declaration unchanged. The spec's Round checkout
+     is the sole branch creator; do not retain the generic checkout command.
      When a first ship launch carries a change, verify that `branchOwner`'s
      recorded branch tip is the change head and make that commit available in
      the selected project. Keep the delivery base unchanged; do not pass the
-     source branch as `--base-branch`. Align the brief's initial branch setup
-     with the spec: create the new task branch at the exact carried head,
-     not at the spawn checkout's default tip. Do not reset an existing branch.
+     source branch as `--base-branch`. The Round checkout must create the new
+     task branch at the exact carried head, not at the spawn checkout's
+     default tip. Do not reset an existing branch.
      Route the first assignment by section 3: use IMPLEMENT or
      IMPLEMENT-LARGE for implementation, REVIEW for classify, qa,
      ui-verify, review, verify-*, security and ship, TENTH-MAN for challenge,
