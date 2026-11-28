@@ -36,10 +36,10 @@
 # harness that does not fire EXIT traps.
 #
 # SKIPs (never PASS) without tmux, treehouse, jq, or an official FirstMate checkout at
-# $FIRSTMATE_ROOT (default ~/Developer/tools/firstmate). FIRSTMATE_ROOT also lets a
-# deliberately broken launch be fed in: tests/e2e-lib/broken-firstmate.sh builds a
-# FirstMate whose launch drops the role handoff, alters the feedback, trims the spec,
-# pastes a trace line, or leaves the lab; the suite must FAIL on each.
+# $FIRSTMATE_ROOT (default ~/Developer/tools/firstmate). The negative controls
+# in tests/e2e-lib/broken-firstmate.sh corrupt a launch or a continuation, or
+# leave the lab. Each broken mode must FAIL; leak-review-wording injects the
+# raw reviewer text into the implementer's repeat inbox handoff.
 set -u
 
 CONFIG_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

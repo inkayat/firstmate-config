@@ -82,7 +82,8 @@ st_to_qa() { st_start "$1" "$2" "${5:-TASK}"; st_impl "$1" "$2" aaaaaaa bbbbbbb;
 
 # Re-run the CLI for every operation: no Captain process memory survives a round.
 assignment_cases() {
-  local wf=build-test-review st="$S/assignment/workflow.json" f="$T/assignment.md" before
+  local wf="$T/fx/build-test-review.json" st="$S/assignment/workflow.json" f="$T/assignment.md" before
+  jq '.loops["qa-fix"].maxIterations = 1' "$WF/build-test-review.json" > "$wf" || { bad 'cannot shorten the assignment fixture loop'; return; }
   adv "$wf" "$st" --task 'stable sessions' --role implementer=lead
   check 'assignment: a new run offers one launch for the unassigned implementer' "$(o '.assignment.next')" launch
   rres "$f" done aaaaaaa bbbbbbb
@@ -115,8 +116,9 @@ assignment_cases() {
   adv "$wf" "$st" --worker qa --round 'qa#1' --session qa-session --report "$f"
   check 'assignment: QA failure offers a send to the same implementer' "$(o '[.assignment.next,.assignment.worker,.assignment.session,.assignment.round] | join(" ")')" 'send impl impl-session implement#2'
   before=$(cat "$st")
-  adv "$wf" "$st" --worker replacement --round 'implement#2'
-  check 'assignment: a different task cannot take over the slot' "$RC" 1
+  adv "$wf" "$st" --worker replacement --round 'implement#2' --session impl-session
+  check 'assignment: a different task with the original generation cannot take over the slot' "$RC" 1
+  has 'assignment: the refusal names the slot and its assigned task' "$OUT" 'slot implementer is bound to task impl'
   adv "$wf" "$st" --worker impl --round 'implement#2'
   has 'assignment: absent session must be surfaced, not relaunched' "$OUT" 'original session'
   adv "$wf" "$st" --worker impl --round 'implement#2' --session newly-launched
@@ -128,10 +130,26 @@ assignment_cases() {
   adv "$wf" "$st" --worker impl --round 'implement#2' --session impl-session
   check 'assignment: claiming twice after restart does not issue a second send' "$(o '.assignment.next')" await
   rres "$f" done bbbbbbb ccccccc '[{"id":"QA-1","status":"fixed","evidence":"fixture passes"}]'
+  before=$(cat "$st")
   adv "$wf" "$st" --worker impl --round 'implement#1' --session impl-session --report "$f"
   check 'assignment: a delayed result for the old round cannot advance the new one' "$RC" 1
+  adv "$wf" "$st" --worker impl --round 'implement#2' --session newly-launched --report "$f"
+  check 'assignment: an otherwise valid result from the wrong generation is refused' "$RC" 1
+  check 'assignment: refused results leave the dispatched round intact' "$(cat "$st")" "$before"
   adv "$wf" "$st" --worker impl --round 'implement#2' --session impl-session --report "$f"
   check 'assignment: the new commit is handed to the same classifier' "$(o '[.change.head,.assignment.next,.assignment.worker] | join(" ")')" 'ccccccc send classifier'
+
+  adv "$wf" "$st" --worker classifier --round 'classify#2' --session classifier-session
+  krisk "$f" medium not-required ccccccc
+  adv "$wf" "$st" --worker classifier --round 'classify#2' --session classifier-session --report "$f"
+  adv "$wf" "$st" --worker qa --round 'qa#2' --session qa-session
+  vreport "$f" FAIL ccccccc 'CAP-1:BLOCKER:second failed check'
+  adv "$wf" "$st" --worker qa --round 'qa#2' --session qa-session --report "$f"
+  adv "$wf" "$st" --worker impl --round 'step-back#1' --session impl-session
+  rres "$f" done ccccccc ddddddd
+  adv "$wf" "$st" --worker impl --round 'step-back#1' --session impl-session --report "$f"
+  check 'assignment: the non-committing step-back result was recorded as done' "$(jq -r '.history[-1] | "\(.step):\(.outcome)"' "$st")" step-back:done
+  check 'assignment: even a valid step-back result naming a new commit cannot change the head' "$(o .change.head)" ccccccc
 }
 
 legacy_assignment_case() {

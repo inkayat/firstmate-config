@@ -4,8 +4,8 @@
 #   bash tests/e2e-lib/broken-firstmate.sh <mode> <dest-dir>    prints <dest-dir>, a FirstMate root to feed in:
 #   FIRSTMATE_ROOT=$(bash tests/e2e-lib/broken-firstmate.sh <mode> "$(mktemp -d)") bash tests/workflows-e2e.sh
 #
-# <dest-dir> mirrors the official checkout; its bin/fm-spawn.sh breaks ONE contract in the brief the Captain
-# filled, then runs the official fm-spawn.sh on it: a launch the suite must FAIL on.
+# <dest-dir> mirrors the official checkout. A wrapper around fm-spawn.sh or fm-send.sh
+# breaks ONE contract before calling the official script; the suite must detect it.
 #   pass                 breaks nothing: the baseline, the suite must PASS (the mirror is faithful)
 #   drop-handoff         the whole role handoff (Assigned role ... skill requirements) is missing from the first input
 #   drop-skills          the Role skill entries of the handoff are missing (the Assigned role and ROLE.md stay)
@@ -13,7 +13,7 @@
 #   extra-skill          a Selected shared worker skill the role does not autoload is added
 #   drop-feedback        the feedback input of a step that has one is missing
 #   wrong-feedback       the feedback ids are not the ones the previous step produced
-#   leak-review-wording  the reviewer's raw wording reaches the implementer next to the verified list
+#   leak-review-wording  the repeat implementer inbox receives raw wording alongside verified feedback
 #   drop-spec-header     the Workflow step header, the first line of the spec, is missing
 #   trim-spec            a line of the spec is missing (the spec is not pasted whole)
 #   trace-line           the chat-only Workflow: trace line is pasted into the brief
@@ -40,9 +40,8 @@ if [ "$mode" = leak-fleet-tool ] && [ -z "$tool" ]; then
   echo 'broken-firstmate: no fleet tool installed, this control cannot run here' >&2; exit 1
 fi
 
-# A mirror of the official checkout: its bin/ is a copy (so the official scripts derive the SAME root, this
-# directory, that the suites compare against), everything else a symlink. fm-spawn.sh is the wrapper and the
-# official one sits beside it; .git is not mirrored.
+# Copy bin/ so the official scripts derive this mirror as their root. Symlink
+# everything else except .git. Mutations affect only the fixture's copy.
 mkdir -p "$dest"
 [ "$(cd "$dest" && pwd -P)" != "$(cd "$real" && pwd -P)" ] || { echo 'broken-firstmate: the destination is the official checkout itself' >&2; exit 2; }
 for e in "$real"/* "$real"/.[!.]*; do
@@ -66,7 +65,6 @@ case $MODE in
   extra-skill) mut awk -v p="$FM_SKILLS_ROOT/extra-skill/SKILL.md" '/^# Herdr lifecycle/ {print "Selected shared worker skill:"; print "  " p; print ""} {print}' ;;
   drop-feedback) mut awk '/^- feedback:/ {skip = 1; next} skip && /^```json$/ {blk = 1; next} skip && blk && /^```$/ {skip = 0; blk = 0; next} !skip' ;;
   wrong-feedback) mut sed 's/"id":"QA-1"/"id":"QA-9"/; s/"id":"REV-1"/"id":"REV-9"/' ;;
-  leak-review-wording) ! grep -q '^- feedback:' "$brief" || printf '%s\n' '- raw review: {"id":"REV-1","severity":"IMPORTANT","what":"the retry swallows the error"}' >> "$brief" ;;
   drop-spec-header) mut awk '!d && /^Workflow step: / {d = 1; next} {print}' ;;
   trim-spec) mut awk '!d && /^Output: / {d = 1; next} {print}' ;;
   trace-line) mut awk '{print} !d && /^Workflow step: / {d = 1; print "Workflow: x v1 | step y #1 | loops none | running"}' ;;
@@ -78,4 +76,19 @@ exec "$(dirname "$0")/fm-spawn-official.sh" "$@"
 SH
 } > "$dest/bin/fm-spawn.sh"
 chmod +x "$dest/bin/fm-brief.sh" "$dest/bin/fm-spawn.sh"
+if [ "$mode" = leak-review-wording ]; then
+  mv "$dest/bin/fm-send.sh" "$dest/bin/fm-send-official.sh"
+  cat > "$dest/bin/fm-send.sh" <<'SH'
+#!/usr/bin/env bash
+set -u
+if [ "$#" -eq 2 ]; then
+  case $2 in
+    "Workflow step: "*", step implement, run #"*'"what":"confirmed by running it: the retry swallows the error"'*)
+      set -- "$1" "$2"$'\n''- raw review: {"id":"REV-1","severity":"IMPORTANT","what":"the retry swallows the error"}' ;;
+  esac
+fi
+exec "$(dirname "$0")/fm-send-official.sh" "$@"
+SH
+  chmod +x "$dest/bin/fm-send.sh"
+fi
 printf '%s\n' "$dest"
