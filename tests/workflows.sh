@@ -135,7 +135,8 @@ checkout_cases() {
   upstream=$(git -C "$repo" rev-parse HEAD)
 
   mkdir "$T/wfroot-lineage" &&
-    jq '.gates.answers = "enforce" | .gates.evidence = "enforce"' "$WF/$wf.json" > "$T/wfroot-lineage/$wf.json" \
+    jq '.gates.answers = "enforce" | .gates.evidence = "enforce" | .loops["qa-fix"].maxIterations = 1' \
+      "$WF/$wf.json" > "$T/wfroot-lineage/$wf.json" \
     || { bad 'cannot configure local enforce-mode fixture'; return; }
   FM_WORKFLOWS_ROOT="$T/wfroot-lineage" adv "$wf" "$st" --task 'checkout fixture'
   adv "$wf" "$st" --outcome done
@@ -238,6 +239,31 @@ checkout_cases() {
   adv "$wf" "$st" --worker author --round 'fix#4' --session original --report "$f"
   check 'checkout: only the gate-accepted correction passes the real fix commit to the next judge' \
     "$(o '[.step,.change.head] | join(" ")')" "classify $ahead"
+
+  st_risk "$wf" "$st" medium not-required "$ahead"
+  st_vd "$wf" "$st" FAIL "$ahead" 'QA-2:BLOCKER:round cap reached'
+  adv "$wf" "$st" --worker author --round 'step-back#1' --session original
+  printf 'Assessment without a result block.\n' > "$f"
+  adv "$wf" "$st" --worker author --round 'step-back#1' --session original --report "$f"
+  check 'checkout: step-back redo offers the same ship session at the accepted head' \
+    "$(o '[.assignment.next,.assignment.worker,.assignment.session,.assignment.round,.change.head] | join(" ")')" \
+    "send author original step-back#2 $ahead"
+  adv "$wf" "$st" --worker author --round 'step-back#2' --session original
+  has 'checkout: non-committing redo keeps the original step-back instruction' \
+    "$(o .spec)" 'If you cannot decide, end with status blocked.'
+  round_checkout "$repo" fm/author > "$T/round-head" 2>/dev/null
+  check 'checkout: step-back redo accepts the clean assigned branch at the exact head' "$?" 0
+  check 'checkout: step-back redo verifies the accepted head' "$(tail -1 "$T/round-head")" "$ahead"
+  git -C "$repo" commit -q --allow-empty -m 'unaccepted commit after the last approved fix' \
+    || { bad 'cannot create clean descendant fixture'; return; }
+  local descendant
+  descendant=$(git -C "$repo" rev-parse HEAD)
+  round_checkout "$repo" fm/author >/dev/null 2>&1
+  check 'checkout: step-back redo refuses a clean descendant on the assigned branch' "$?" 1
+  check 'checkout: step-back redo refusal preserves the named branch and its tip' \
+    "$(git -C "$repo" symbolic-ref --short HEAD) $(git -C "$repo" rev-parse refs/heads/fm/author)" \
+    "fm/author $descendant"
+  check 'checkout: step-back redo leaves the accepted head unchanged' "$(jq -r .change.head "$st")" "$ahead"
 
   adv delegated-build "$S/no-carried-head.json" --task 'first ship checkout fixture'
   adv delegated-build "$S/no-carried-head.json" --worker fresh --round 'implement#1'

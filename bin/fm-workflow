@@ -714,7 +714,7 @@ def checkout_text($head; $ship; $first; $report_retry):
 | (if $step.kind == "work" then $oc[$step.output] elif $step.kind == "deliver" then $oc.deliver else ($step.on | keys_unsorted) end) as $outcomes
 | trace($st) as $trace
 | ($st.history | .[-1]) as $last
-| ($assignment.commits == true and $last.outcome == "redo"
+| ($assignment != null and $step.commits == true and $last.outcome == "redo"
    and $last.step == $st.current and $last.run == ($st.runs[$st.current] - 1)
    and $last.worker == $assignment.worker and $last.session == $assignment.session) as $report_retry
 | (if $last != null and (($last.gates // []) | length) > 0 then
