@@ -311,10 +311,11 @@ OPTIONAL (a nit) and PRE-EXISTING (never the author's fault); every finding is
 answered fixed or rejected with a reason and the class of bug is flagged;
 re-reviews read only the delta; rounds cap at 3 and then the author steps back;
 a security review blocks when the change touches a sensitive surface; required
-human approvals before merge scale with the tier and are the captain's to give (official
-merge authority, including `yolo`, still governs the merge, and a high tier
-escalates even under `yolo`); no agent verdict replaces one; a pass is
-valid only for the commit it ran on; gates start in observe mode; and any step
+human approvals before merge are set by the tier (see [policy §8](firstmate/primary-policy.md#convergence-risk-and-direction)).
+Official merge authority still governs: high risk requires explicit human
+approval from the captain before merging, even under `yolo`, and no agent
+verdict replaces a required human approval.
+A pass is valid only for the commit it ran on; gates start in observe mode; any step
 can end with an early `change-direction` (reshape, close or escalate) instead of
 grinding on.
 

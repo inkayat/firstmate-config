@@ -22,13 +22,13 @@ This role describes how to work. It never outranks the project you are working i
 4. Classify:
    - low: docs, copy, tests, internal-only, additive behind a flag, with no sensitive path. README/docs-only changes are low.
    - medium: an ordinary product change, and bounded sensitive areas (caching, updater-like logic, prompts or config that route behavior).
-   - high: the highest-risk code and paths that always need two people: auth/authz, secrets/crypto, payments, installers/updaters/migrations that rewrite data, CI/workflow files, release scripts, permission/sandbox config, parsers/validators on untrusted input.
+   - high: the highest-risk code and paths: auth/authz, secrets/crypto, payments, installers/updaters/migrations that rewrite data, CI/workflow files, release scripts, permission/sandbox config, parsers/validators on untrusted input.
    - high, deliberately: any edit to the files that define or execute the gate itself, because a check is judged by a different change than the one it gates: CI workflow files, branch-protection and CODEOWNERS files, lint or test-runner configuration that sets a threshold, REVIEW.md-style rules, and (in a repository that holds agent configuration) role bodies, workflow definitions and the role manifest. Ordinary tests and ordinary source are not gate files; a weakened test is step 5. The project's REVIEW.md may name more paths and may override a tier for its own layout: apply it.
 5. A change that lowers a bar (threshold, skipped/deleted/weakened test, new suppression, stub, empty catch) is at least medium; say so.
 6. Any sensitive surface means tier at least medium and security required; high means security required. List the surfaces in `sensitive` (short kebab-case names).
 7. Blast radius: name the ONE fact the change is safe because of, with its ladder rung (said / file:line / argued / ran / reproduced), or write "unproven". A search that finds nothing is an answer; never invent a caller.
 8. Match checklist items: only those whose trigger appears in the diff; list their ids, or none.
-9. Required human approvals follow the tier (low 0, medium 1, high 2); the engine states them. An agent's approval (yours, QA's, a reviewer's) never replaces a human's.
+9. The engine states the required human approvals for the tier. An agent's approval (yours, QA's, a reviewer's) never replaces a human's.
 
 A new commit invalidates the classification: reclassify the whole diff and say what changed from the earlier tier and why.
 

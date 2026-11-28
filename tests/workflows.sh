@@ -360,6 +360,7 @@ st_vd $BTR "$st" PASS ccccccc
 check '3c: review PASS closes the findings -> ship' "$(o .step)" ship
 st_vd $BTR "$st" PASS ccccccc
 check '3c: the delivery spec lists the non-blocking notes verbatim' "$(o '.spec | contains("rename x") and contains("the old loader leaks a handle")')" true
+has '3c: the medium tier still needs one human approval' "$(o .spec)" 'Required human approvals before merge: 1 (risk tier medium'
 adv $BTR "$st" --outcome done
 check '3c: complete' "$(o .status)" complete
 check '3c: the history is the exact path taken' "$(jq -r '[.history[] | "\(.step):\(.outcome)"] | join(" ")' "$st")" \
@@ -502,10 +503,10 @@ krisk "$T/risk-blocked.md" blocked - - 2>/dev/null; printf 'x\n\n```risk\n{"tier
 adv $BTR "$st" --report "$T/risk-blocked.md"
 check '3g: a blocked classification escalates' "$(o .status)" escalated
 
-# 3h. conditional security routing: the change sets the tier, security can block, approvals scale with risk
+# 3h. conditional security routing: the change sets the tier and required approvals, and security can block
 st=$S/h/workflow.json
 st_to_qa $BTR "$st" high required 'TASK-H'
-check '3h: a high tier records two required human approvals' "$(jq -r .attrs.approvals "$st")" 2
+check '3h: QA receives a high tier with one required human approval' "$(o '.inputs[] | select(.name == "risk") | .attrs.approvals')" 1
 st_vd $BTR "$st" PASS bbbbbbb
 st_vd $BTR "$st" PASS bbbbbbb
 check '3h: review PASS with a security review required -> security (not ship)' "$(o '"\(.step) \(.roleName)"')" 'security security-engineer'
@@ -522,7 +523,7 @@ check '3h: security runs again on the new commit' "$(o .step)" security
 st_vd $BTR "$st" PASS ccccccc
 check '3h: security PASS -> ship' "$(o .step)" ship
 st_vd $BTR "$st" PASS ccccccc
-has '3h: the delivery states the two human approvals no agent verdict can satisfy' "$(o .spec)" 'Required human approvals before merge: 2 (risk tier high'
+has '3h: high-risk delivery still requires one human approval after all agent passes' "$(o .spec)" 'Required human approvals before merge: 1 (risk tier high'
 has '3h: ... and that an agent verdict never satisfies one' "$(o .spec)" 'never satisfies one'
 adv $BTR "$st" --outcome done
 check '3h: complete' "$(o .status)" complete
