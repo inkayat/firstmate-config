@@ -779,6 +779,11 @@ applies to everything that runs no workflow.
    - `launch`: launch that id once. Use the returned `spec` for its brief.
      The assignment is a ship task if `assignment.commits` is true; otherwise
      use `--scout` for both `fm-brief.sh` and `fm-spawn.sh`.
+     For workflow scouts, replace the scaffold's worktree-as-laboratory line
+     with the instruction to keep the worktree clean and put round scratch
+     in a new directory under the scout's task data folder. In Rules item 2
+     authorize only that additional path for round scratch; retain the
+     report, status and attestation rules. Do not change the official scaffold.
      For **every first ship launch**, replace the scaffold's `1. First action:
      create your branch:` line in `# Setup` with the engine's `shipSetup` line
      verbatim, whether or not a commit is carried. Keep the isolation check
@@ -819,11 +824,22 @@ applies to everything that runs no workflow.
    round must refuse dirty worktrees without cleanup (including tracked and
    untracked carryover). Judges check out the exact head detached. An already
    assigned ship fast-forwards only its own existing branch and verifies HEAD.
+   Only a committing step retrying its immediately preceding malformed
+   result is report-only: verify the clean assigned branch, check that its
+   HEAD contains the last accepted head when there is one, and record the
+   actual HEAD in the corrected report without switching, advancing, or
+   rewinding the branch. The accepted head does not change until recording
+   a valid result; all other rounds retain the exact-head check.
    In `bug-fix` the tester owns the regression commit until the implementer
    records the fix on its own branch.
 
-   A worker saves the round report, announces `paused` with the exact round
-   and report path, and awaits the next inbox round. This is not task `done`;
+   Keep each round's scratch outside the worktree in a new directory under
+   the worker's own task data folder, including ignored build/probe outputs.
+   Do not carry scratch forward as an input. Before reporting or pausing,
+   verify the worktree is clean; if not, report blocked with the remaining
+   paths and preserve them. A worker saves the round report, announces
+   `paused` with the exact round and report path, and awaits the next inbox round.
+   This is not task `done`;
    it does not latch a local-only completion head or authorize teardown or
    publication. Keep all assigned tasks until the run is terminal; use its
    `slots` to reconcile them through ordinary FirstMate completion/teardown,

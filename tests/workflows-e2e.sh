@@ -150,6 +150,19 @@ dispatch() {
           {print}
           END {if (replaced != 1) exit 1}
         ' <<< "$body") || { fail "$label: expected one ship branch creation line in the official Setup"; return 1; }
+      else
+        body=$(awk '
+          /^The worktree is your laboratory - / {
+            print "Keep the worktree clean; put round scratch in a new directory under your task data folder."
+            lab++; next
+          }
+          /^2\. Stay inside this worktree; outside it, write only the report and status file below, except / {
+            sub(/report and status file below,/, "report and status file below and the round-specific scratch directory under your task data folder,")
+            rule++
+          }
+          {print}
+          END {if (lab != 1 || rule != 1) exit 1}
+        ' <<< "$body") || { fail "$label: expected the official scout scratch rules in the brief"; return 1; }
       fi
       body=${body/'{TASK}'/"E2E fixture: $label."}
       body=${body/'{FIRSTMATE_SPEC}'/$spec}
@@ -168,6 +181,9 @@ dispatch() {
       check "$label: the delivered spec starts with the header" "$(printf '%s\n' "$first" | awk '/^## Firstmate spec$/ {getline; print; exit}')" "$head"
       if [ "$commits" = true ]; then
         check_ship_setup "$label" "$first" "$ship_setup" "$wt" "$TMP/git-$id" "$(jq -r '.change.head // ""' <<< "$view")"
+      else
+        has "$label: scout may keep round scratch under its task data folder" "$first" 'round-specific scratch directory under your task data folder'
+        lacks "$label: scout brief no longer permits scratch in the worktree" "$first" 'The worktree is your laboratory'
       fi
       ;;
     send)

@@ -684,20 +684,24 @@ def notes_text($st):
 def stamp_text($st):
   "Verification stamp (derived from the recorded results; put it in the delivery, and say so when it is none):\n"
   + (stamp_lines($st) | if length == 0 then "- none: no gate recorded a result in this workflow" else join("\n") end);
-def checkout_text($head; $ship; $first):
+def checkout_text($head; $ship; $first; $format_retry):
   "After verifying isolation, run the following shell command in the task worktree. "
   + (if $ship then "Run it with `bash -c`, using `_` for `$0` and the name declared by `Ship branch:` for `$1`. "
      else "" end)
   + (if $ship and $first then "Setup delegates initial branch creation to this command; run it once instead of creating a branch separately. "
+     elif $format_retry then "Correct only the report for the commits already on the assigned branch; do not edit or create commits. Show the current HEAD and verify the reported base and commit from that branch. "
      else "" end)
   + "If any part fails, report blocked. Do not clean, stash, reset, or discard work to continue."
   + "\nRound checkout: `status=$(git status --porcelain=v1 --untracked-files=all --ignore-submodules=none) && test -z \"$status\""
   + (if $ship and $first then " && git checkout -b \"$1\"" + (if $head == null then "" else " \($head)" end) + " --"
      elif $ship then " && test \"$(git symbolic-ref --quiet --short HEAD)\" = \"$1\""
-       + (if $head == null then "" else " && git merge --ff-only \($head)" end)
+       + (if $head == null then ""
+          elif $format_retry then " && git merge-base --is-ancestor \($head) HEAD"
+          else " && git merge --ff-only \($head)" end)
      elif $head != null then " && git checkout --detach \($head)"
      else "" end)
-  + (if $head == null then ""
+  + (if $format_retry then " && git rev-parse HEAD"
+     elif $head == null then ""
      else " && test \"$(git rev-parse HEAD)\" = \"$(git rev-parse --verify \($head)^{commit})\" && git rev-parse HEAD" end)
   + "`";
 . as $st
@@ -710,6 +714,9 @@ def checkout_text($head; $ship; $first):
 | (if $step.kind == "work" then $oc[$step.output] elif $step.kind == "deliver" then $oc.deliver else ($step.on | keys_unsorted) end) as $outcomes
 | trace($st) as $trace
 | ($st.history | .[-1]) as $last
+| ($step.commits == true and $last.outcome == "redo" and $last.valid == false
+   and $last.step == $st.current and $last.run == ($st.runs[$st.current] - 1)
+   and $last.worker == $assignment.worker and $last.session == $assignment.session) as $format_retry
 | (if $last != null and (($last.gates // []) | length) > 0 then
      "\n\nGate observations on the last recorded result (observe = logged, not blocking; blocked = the step was sent back; escaped = let through after two blocks):\n" + ([$last.gates[] | "- \(.gate) (\(.mode), \(.status)): \(.problems | join("; "))"] | join("\n"))
    else "" end) as $gatenote
@@ -730,7 +737,9 @@ def checkout_text($head; $ship; $first):
      "Workflow step: \($st.workflow) v\($st.version), step \($st.current), run #\($st.runs[$st.current])\n\nStep \($st.current), role \($step.role) -> \($roleName). "
      + (if $assignment == null then "A fresh worker with this role handoff; everything it needs is in this step."
         else "Workflow assignment: \($assignment.role), task \($assignment.worker // "not yet claimed"). Act on this round's inputs, not prior conversation or verdicts. Re-run the required checks and bind the report to this round's exact commit."
-          + "\n" + checkout_text($st.change.head; $assignment.commits; $first_ship)
+          + "\n" + checkout_text($st.change.head; $assignment.commits; $first_ship; $format_retry)
+          + "\nUse a new scratch directory under your task data directory, outside the worktree for this round. Keep probe files, build outputs and other scratch there, including files Git would ignore; do not use an earlier round's scratch as input."
+          + "\nBefore reporting or pausing, repeat the clean-copy check. If it fails, report blocked, name the remaining files, and preserve them."
           + "\nSave this round's report, append a paused line to your task status file with round \($assignment.round) and the report path, and await the next inbox instruction in this same session. A round result is not task done: do not announce task done, publish, or start delivery until explicitly instructed."
         end)
      + "\n\nStep instruction: \($step.instruction)"

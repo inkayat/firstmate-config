@@ -120,7 +120,7 @@ round_checkout() { # Execute the engine's round setup in an isolated Git fixture
 }
 
 checkout_cases() {
-  local repo="$T/lineage" wf=bug-fix st="$S/lineage/workflow.json" base tester upstream
+  local repo="$T/lineage" wf=bug-fix st="$S/lineage/workflow.json" base tester upstream fix f="$T/lineage-result.md"
   git init -q "$repo" && git -C "$repo" symbolic-ref HEAD refs/heads/upstream \
     && printf 'base\n' > "$repo/source.txt" && git -C "$repo" add source.txt \
     && git -C "$repo" commit -qm base || { bad 'cannot create checkout fixture'; return; }
@@ -148,11 +148,32 @@ checkout_cases() {
   check 'checkout: the upstream ref was left intact' "$(git -C "$repo" rev-parse refs/heads/upstream)" "$upstream"
 
   adv "$wf" "$st" --worker author --round 'fix#1' --session original
-  local f="$T/lineage-result.md"
-  rres "$f" done "$tester" "$tester"
+  printf 'fixed\n' >> "$repo/source.txt"
+  git -C "$repo" commit -qam fix || { bad 'cannot create fix fixture commit'; return; }
+  fix=$(git -C "$repo" rev-parse HEAD)
+  rres "$f" done "$tester" "$fix" '[{"id":"TEST-1","status":"unanswered"}]'
   adv "$wf" "$st" --worker author --round 'fix#1' --session original --report "$f"
+  check 'checkout: format redo offers the same worker without advancing the accepted head' \
+    "$(o '[.assignment.next,.assignment.worker,.iteration,.change.head] | join(" ")')" "send author 2 $tester"
+  adv "$wf" "$st" --worker author --round 'fix#2' --session original
+  has 'checkout: format retry asks for report correction only' "$(o .spec)" 'Correct only the report'
+  round_checkout "$repo" fm/author > "$T/round-head" 2>/dev/null
+  check 'checkout: format redo accepts the existing fix on the assigned branch' "$?" 0
+  check 'checkout: format redo reports the current fix commit without moving the branch' \
+    "$(tail -1 "$T/round-head") $(git -C "$repo" rev-parse refs/heads/fm/author)" "$fix $fix"
+  if [ "$(git -C "$repo" rev-parse HEAD)" != "$fix" ]; then bad 'fixture lost the fix commit'; return; fi
+  git -C "$repo" checkout -q upstream
+  round_checkout "$repo" upstream >/dev/null 2>&1
+  check 'checkout: format redo refuses a branch unrelated to the accepted head' "$?" 1
+  git -C "$repo" checkout -q fm/author
+  rres "$f" done "$tester" "$fix"
+  adv "$wf" "$st" --worker author --round 'fix#2' --session original --report "$f"
+  check 'checkout: only the corrected report advances the accepted head' "$(o .change.head)" "$fix"
   check 'checkout: a scout does not replace ship Setup' "$(o .shipSetup)" null
-  has 'checkout: the judge is told to detach at the exact head' "$(o .spec)" "git checkout --detach $tester"
+  has 'checkout: the judge is told to detach at the exact head' "$(o .spec)" "git checkout --detach $fix"
+  has 'checkout: scout scratch lives outside the worktree, scoped to this round' \
+    "$(o .spec)" 'outside the worktree for this round'
+  has 'checkout: workers must verify cleanliness before pausing' "$(o .spec)" 'Before reporting or pausing, repeat the clean-copy check'
   git -C "$repo" checkout -q --detach "$upstream"
   printf 'untracked\n' > "$repo/round-note.txt"
   round_checkout "$repo" unused >/dev/null 2>&1
@@ -160,21 +181,38 @@ checkout_cases() {
   check 'checkout: the refusal preserves HEAD and the untracked file' "$(git -C "$repo" rev-parse HEAD) $(cat "$repo/round-note.txt")" "$upstream untracked"
   mv "$repo/round-note.txt" "$T/round-note.txt"
   round_checkout "$repo" unused > "$T/round-head" 2>/dev/null
-  check 'checkout: the clean judge reports the exact head it checked out' "$(cat "$T/round-head")" "$tester"
+  check 'checkout: the clean judge reports the exact head it checked out' "$(cat "$T/round-head")" "$fix"
   check 'checkout: the clean judge is detached' "$(git -C "$repo" symbolic-ref -q HEAD || true)" ''
 
-  st_risk "$wf" "$st" medium not-required "$tester"
-  st_vd "$wf" "$st" FAIL "$tester" 'QA-1:BLOCKER:fix required'
+  st_risk "$wf" "$st" medium not-required "$fix"
+  st_vd "$wf" "$st" FAIL "$fix" 'QA-1:BLOCKER:fix required'
   check 'checkout: a reused ship does not replace ship Setup' "$(o .shipSetup)" null
-  has 'checkout: a reused ship is told to fast-forward its existing branch' "$(o .spec)" "git merge --ff-only $tester"
+  has 'checkout: a normal reused ship still fast-forwards to the accepted head' "$(o .spec)" "git merge --ff-only $fix"
+  git -C "$repo" checkout -qb other "$fix"
+  round_checkout "$repo" fm/author >/dev/null 2>&1
+  check 'checkout: reused ship refuses a clean wrong branch at the exact head' "$?" 1
+  check 'checkout: the wrong branch and both refs remain unchanged' \
+    "$(git -C "$repo" symbolic-ref --short HEAD) $(git -C "$repo" rev-parse other refs/heads/fm/author | paste -sd ' ' -)" "other $fix $fix"
+  git -C "$repo" checkout -q --detach "$fix"
+  round_checkout "$repo" fm/author >/dev/null 2>&1
+  check 'checkout: reused ship refuses a clean detached HEAD at the exact commit' "$?" 1
+  check 'checkout: the refusal preserves detached HEAD' "$(git -C "$repo" symbolic-ref -q HEAD) $(git -C "$repo" rev-parse HEAD)" " $fix"
   git -C "$repo" checkout -q fm/author
   round_checkout "$repo" fm/author > "$T/round-head" 2>/dev/null
   check 'checkout: the clean reused ship setup succeeds' "$?" 0
-  check 'checkout: the clean reused ship verifies the carried head' "$(tail -1 "$T/round-head")" "$tester"
+  check 'checkout: the clean reused ship verifies the carried head' "$(tail -1 "$T/round-head")" "$fix"
+  has 'checkout: the ship must also keep scratch outside the worktree' "$(o .spec)" 'outside the worktree for this round'
   printf 'tracked carryover\n' >> "$repo/source.txt"
   round_checkout "$repo" fm/author >/dev/null 2>&1
   check 'checkout: reused ship refuses tracked carryover' "$?" 1
   check 'checkout: reused ship preserves the branch and tracked edit' "$(git -C "$repo" symbolic-ref --short HEAD) $(tail -1 "$repo/source.txt")" 'fm/author tracked carryover'
+  git -C "$repo" commit -qam 'branch ahead of the accepted head' \
+    || { bad 'cannot create ahead-of-head fixture'; return; }
+  local ahead
+  ahead=$(git -C "$repo" rev-parse HEAD)
+  round_checkout "$repo" fm/author >/dev/null 2>&1
+  check 'checkout: a normal round refuses a branch ahead of the accepted head' "$?" 1
+  check 'checkout: the ahead commit was preserved on the assigned branch' "$(git -C "$repo" rev-parse refs/heads/fm/author)" "$ahead"
   adv delegated-build "$S/no-carried-head.json" --task 'first ship checkout fixture'
   adv delegated-build "$S/no-carried-head.json" --worker fresh --round 'implement#1'
   has 'checkout: a first ship without a carried commit also publishes the Setup replacement' "$(o .shipSetup)" 'Round checkout'
