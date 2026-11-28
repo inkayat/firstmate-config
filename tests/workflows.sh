@@ -80,6 +80,128 @@ st_vd() { local f w=$1 s=$2 v=$3 c=$4; shift 4; f=$(nf); vreport "$f" "$v" "$c" 
 st_start() { adv "$1" "$2" --task "${3:-TASK}"; }
 st_to_qa() { st_start "$1" "$2" "${5:-TASK}"; st_impl "$1" "$2" aaaaaaa bbbbbbb; st_risk "$1" "$2" "${3:-medium}" "${4:-not-required}" bbbbbbb; }
 
+refuse_assignment() { # <label> <diagnostic> <workflow> <state> <flags...>
+  local label=$1 diagnostic=$2 wf=$3 st=$4 before
+  shift 4
+  before=$(cat "$st")
+  OUT=$("$W" next "$wf" "$st" "$@" 2>&1); RC=$?
+  check "assignment: $label exits 1" "$RC" 1
+  has "assignment: $label explains the refusal" "$OUT" "$diagnostic"
+  check "assignment: $label leaves state unchanged" "$(cat "$st")" "$before"
+}
+
+assignment_guard_cases() {
+  local wf=delegated-build st="$S/guards/workflow.json" long_id
+  local claim=(--worker author --round 'implement#1')
+  adv "$wf" "$st" --task 'guard fixture'
+  refuse_assignment 'wrong claim round' 'expected round implement#1' "$wf" "$st" --worker author --round 'implement#2'
+  refuse_assignment 'session supplied on first launch' 'claim the launch before binding' "$wf" "$st" "${claim[@]}" --session original
+  refuse_assignment 'invalid worker id' 'invalid worker task id' "$wf" "$st" --worker 'invalid id' --round 'implement#1'
+  printf -v long_id '%065d' 0
+  refuse_assignment 'overlong worker id' 'longer than 64 characters' "$wf" "$st" --worker "$long_id" --round 'implement#1'
+  refuse_assignment 'claim with no round' '--worker requires --round' "$wf" "$st" --worker author
+  refuse_assignment 'claim with task creation' 'cannot be combined with --task or --spec' "$wf" "$st" "${claim[@]}" --task new
+  refuse_assignment 'claim with spec-only output' 'cannot be combined with --task or --spec' "$wf" "$st" "${claim[@]}" --spec
+  refuse_assignment 'round without worker' 'require --worker' "$wf" "$st" --round 'implement#1'
+  refuse_assignment 'session without worker' 'require --worker' "$wf" "$st" --session original
+  mkdir "$st.lock" || { bad 'cannot hold the fixture state lock'; return; }
+  refuse_assignment 'claim against a held state lock' 'cannot claim workflow state lock' "$wf" "$st" "${claim[@]}"
+  rmdir "$st.lock" || bad 'the refused claimant removed the existing lock'
+  st_impl "$wf" "$st" aaaaaaa bbbbbbb
+  refuse_assignment 'record with a worker on delivery' 'the deliver step has no worker' "$wf" "$st" \
+    --worker fixture-implementer --round 'deliver#1' --session fixture-session-implementer --outcome done
+}
+
+round_checkout() { # Execute the engine's round setup in an isolated Git fixture.
+  local repo=$1 branch=$2 code
+  code=$(o .spec | sed -n 's/^Round checkout: `\(.*\)`$/\1/p')
+  [ -n "$code" ] || return 2
+  (cd "$repo" && /bin/bash -c "$code" _ "$branch")
+}
+
+checkout_cases() {
+  local repo="$T/lineage" wf=bug-fix st="$S/lineage/workflow.json" base tester upstream
+  git init -q "$repo" && git -C "$repo" symbolic-ref HEAD refs/heads/upstream \
+    && printf 'base\n' > "$repo/source.txt" && git -C "$repo" add source.txt \
+    && git -C "$repo" commit -qm base || { bad 'cannot create checkout fixture'; return; }
+  base=$(git -C "$repo" rev-parse HEAD)
+  git -C "$repo" checkout -qb tester \
+    && printf 'test\n' > "$repo/test.txt" && git -C "$repo" add test.txt \
+    && git -C "$repo" commit -qm tester || { bad 'cannot create tester fixture commit'; return; }
+  tester=$(git -C "$repo" rev-parse HEAD)
+  git -C "$repo" checkout -q upstream \
+    && printf 'advanced\n' >> "$repo/source.txt" && git -C "$repo" commit -qam upstream \
+    && git -C "$repo" checkout -q --detach HEAD || { bad 'cannot create independent upstream commit'; return; }
+  upstream=$(git -C "$repo" rev-parse HEAD)
+
+  adv "$wf" "$st" --task 'checkout fixture'
+  adv "$wf" "$st" --outcome done
+  st_impl "$wf" "$st" "$base" "$tester"
+  adv "$wf" "$st" --worker author --round 'fix#1'
+  has 'checkout: the fresh ship spec names the pinned source and creates a new branch' "$(o .spec)" "git checkout -b \"\$1\" $tester"
+  has 'checkout: the worker reports a pause for the exact round' "$(o .spec)" 'paused line to your task status file with round fix#1'
+  has 'checkout: the round result is not task completion' "$(o .spec)" 'A round result is not task done'
+  round_checkout "$repo" fm/author >/dev/null 2>&1
+  check 'checkout: fresh ship starts at tester head despite unrelated upstream advance' "$?" 0
+  check 'checkout: the fix branch starts at the exact tester commit' "$(git -C "$repo" rev-parse --verify refs/heads/fm/author 2>/dev/null)" "$tester"
+  check 'checkout: the upstream ref was left intact' "$(git -C "$repo" rev-parse refs/heads/upstream)" "$upstream"
+
+  adv "$wf" "$st" --worker author --round 'fix#1' --session original
+  local f="$T/lineage-result.md"
+  rres "$f" done "$tester" "$tester"
+  adv "$wf" "$st" --worker author --round 'fix#1' --session original --report "$f"
+  has 'checkout: the judge is told to detach at the exact head' "$(o .spec)" "git checkout --detach $tester"
+  git -C "$repo" checkout -q --detach "$upstream"
+  printf 'untracked\n' > "$repo/round-note.txt"
+  round_checkout "$repo" unused >/dev/null 2>&1
+  check 'checkout: judge refuses untracked carryover before changing HEAD' "$?" 1
+  check 'checkout: the refusal preserves HEAD and the untracked file' "$(git -C "$repo" rev-parse HEAD) $(cat "$repo/round-note.txt")" "$upstream untracked"
+  mv "$repo/round-note.txt" "$T/round-note.txt"
+  round_checkout "$repo" unused > "$T/round-head" 2>/dev/null
+  check 'checkout: the clean judge reports the exact head it checked out' "$(cat "$T/round-head")" "$tester"
+  check 'checkout: the clean judge is detached' "$(git -C "$repo" symbolic-ref -q HEAD || true)" ''
+
+  st_risk "$wf" "$st" medium not-required "$tester"
+  st_vd "$wf" "$st" FAIL "$tester" 'QA-1:BLOCKER:fix required'
+  has 'checkout: a reused ship is told to fast-forward its existing branch' "$(o .spec)" "git merge --ff-only $tester"
+  git -C "$repo" checkout -q fm/author
+  round_checkout "$repo" fm/author > "$T/round-head" 2>/dev/null
+  check 'checkout: the clean reused ship setup succeeds' "$?" 0
+  check 'checkout: the clean reused ship verifies the carried head' "$(tail -1 "$T/round-head")" "$tester"
+  printf 'tracked carryover\n' >> "$repo/source.txt"
+  round_checkout "$repo" fm/author >/dev/null 2>&1
+  check 'checkout: reused ship refuses tracked carryover' "$?" 1
+  check 'checkout: reused ship preserves the branch and tracked edit' "$(git -C "$repo" symbolic-ref --short HEAD) $(tail -1 "$repo/source.txt")" 'fm/author tracked carryover'
+}
+
+assignment_policy_cases() {
+  local policy
+  policy=$(cat "$POLICY")
+  has 'policy: one session per workflow role alias' "$policy" 'assign one session per role alias'
+  has 'policy: repeat rounds use the original generation in the official inbox' "$policy" 'FM_SEND_EXPECTED_SPAWN_GEN'
+  has 'policy: no replacement if the original session is unavailable' "$policy" 'A relaunch is a replacement, not reuse.'
+  has 'policy: separate workflow runs use their own workers' "$policy" 'A separate workflow run starts with its own workers'
+  has 'policy: fresh committing slots create the branch at the carried head' "$policy" 'create the new task branch at the exact carried'
+  has 'policy: dirty copies are preserved, not cleaned up' "$policy" 'refuse dirty worktrees without cleanup'
+  has 'policy: pause is not task completion' "$policy" 'This is not task `done`'
+  has 'policy: retain slots until terminal' "$policy" 'Keep all assigned tasks until the run is terminal'
+}
+
+assignment_scope_case() {
+  local wf=delegated-build first="$S/project/task-one.json" second="$S/project/task-two.json"
+  adv "$wf" "$first" --task 'same project and role'
+  adv "$wf" "$first" --worker 'task-one-author' --round 'implement#1'
+  adv "$wf" "$first" --worker 'task-one-author' --round 'implement#1' --session first-session
+  adv "$wf" "$second" --task 'same project and role'
+  check 'assignment: a separate workflow in the same project offers an unassigned launch' \
+    "$(o '[.assignment.role,.assignment.next,.assignment.worker] | @json')" '["implementer","launch",null]'
+  adv "$wf" "$second" --worker 'task-two-author' --round 'implement#1'
+  check 'assignment: the second task claims its own worker' "$(o '.assignment.worker')" task-two-author
+  adv "$wf" "$first"
+  check 'assignment: the first run retains its worker and session' \
+    "$(o '[.assignment.worker,.assignment.session] | join(" ")')" 'task-one-author first-session'
+}
+
 # Re-run the CLI for every operation: no Captain process memory survives a round.
 assignment_cases() {
   local wf="$T/fx/build-test-review.json" st="$S/assignment/workflow.json" f="$T/assignment.md" before
@@ -107,6 +229,8 @@ assignment_cases() {
   check 'assignment: the author cannot double as classifier' "$RC" 1
   check 'assignment: a refused cross-role claim leaves the state unchanged' "$(cat "$st")" "$before"
   adv "$wf" "$st" --worker classifier --round 'classify#1'
+  refuse_assignment 'binding another alias to the same session' 'session already serves another slot' "$wf" "$st" \
+    --worker classifier --round 'classify#1' --session impl-session
   adv "$wf" "$st" --worker classifier --round 'classify#1' --session classifier-session
   krisk "$f" medium not-required bbbbbbb
   adv "$wf" "$st" --worker classifier --round 'classify#1' --session classifier-session --report "$f"
@@ -167,6 +291,10 @@ legacy_assignment_case() {
 
 assignment_cases
 legacy_assignment_case
+assignment_guard_cases
+checkout_cases
+assignment_policy_cases
+assignment_scope_case
 if [ "${1:-}" = assignments ]; then finish; fi
 # expect_invalid <label> <jq edit of build-test-review> <needle>
 expect_invalid() {

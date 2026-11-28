@@ -100,6 +100,7 @@ over_budget() { [ -n "$BUDGET" ] && python3 -c 'import sys; sys.exit(0 if float(
 build_prompt() {
   printf '# Task\n\n## Captain'"'"'s intent\n%s\n\n## Firstmate spec\n%s\n\n' "$1" "$2"
   printf 'Pre-work: run pwd -P and git rev-parse --show-toplevel (they must match), then read every path named above with your file read tool before the first edit and before any shell work.\nApply each skill'"'"'s procedure step by step. Work only inside this repository, with no network and no package installs. Deliver results in your final message; create files only where the task names them. Be economical: aim for at most 30 tool calls. End with a short final report.\n'
+  printf 'Fixture setup: the driver has already prepared this Git copy at the round head. There is no FirstMate Setup branch to create. Check that this copy is clean and HEAD matches the round input before starting; do not change its branch during setup.\n'
 }
 
 # set_worker_env <role>: the KEY=VALUE service lines this worker's environment gets (all of them, unless the case narrows them per role)

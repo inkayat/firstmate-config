@@ -768,15 +768,23 @@ applies to everything that runs no workflow.
    changes a task in flight. Beside it the engine appends `retro.jsonl` (see
    Self-improvement). New runs use engine 3. Engine-2 state files keep their
    original per-step dispatch and report flags; do not migrate them in place.
-2. Every `work` step belongs to one **role alias** for the whole run, even
-   across fix loops, format redos and a reshape. Different aliases are
-   different tasks and sessions, even if both map to the same role. Read
-   `next`'s `assignment` and `branchOwner`. Claim the exact round with
+2. Every `work` step belongs to one **role alias within this workflow run**,
+   even across fix loops, format redos and a reshape. Different aliases use
+   different tasks and sessions, even if both map to the same role.
+   A separate workflow run starts with its own workers, even for the same
+   project and role. Do not look outside this run for an assignment.
+   Read `next`'s `assignment` and `branchOwner`. Claim the exact round with
    `next ... --worker <task-id> --round '<step>#<run>'` and act only on the
    claim's returned `assignment.next`:
    - `launch`: launch that id once. Use the returned `spec` for its brief.
      The assignment is a ship task if `assignment.commits` is true; otherwise
      use `--scout` for both `fm-brief.sh` and `fm-spawn.sh`.
+     When a first ship launch carries a change, verify that `branchOwner`'s
+     recorded branch tip is the change head and make that commit available in
+     the selected project. Keep the delivery base unchanged; do not pass the
+     source branch as `--base-branch`. Align the brief's initial branch setup
+     with the spec: create the new task branch at the exact carried head,
+     not at the spawn checkout's default tip. Do not reset an existing branch.
      Route the first assignment by section 3: use IMPLEMENT or
      IMPLEMENT-LARGE for implementation, REVIEW for classify, qa,
      ui-verify, review, verify-*, security and ship, TENTH-MAN for challenge,
@@ -802,10 +810,11 @@ applies to everything that runs no workflow.
    pre-work lines before it. It carries the role handoff and round inputs;
    no chat-only `Workflow:` trace line goes into the message. Every round
    acts on these inputs, not the session's memory. Before a judge or delivery,
-   verify that `branchOwner`'s branch tip is the exact recorded head. Judges
-   use that exact commit, detached. A committing round fast-forwards its own
-   branch to the recorded head and verifies it before starting work. In
-   `bug-fix` the tester owns the regression commit until the implementer
+   verify that `branchOwner`'s branch tip is the exact recorded head. Every
+   round must refuse dirty worktrees without cleanup (including tracked and
+   untracked carryover). Judges check out the exact head detached. An already
+   assigned ship fast-forwards only its own existing branch and verifies HEAD.
+   In `bug-fix` the tester owns the regression commit until the implementer
    records the fix on its own branch.
 
    A worker saves the round report, announces `paused` with the exact round
