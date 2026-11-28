@@ -824,12 +824,13 @@ applies to everything that runs no workflow.
    round must refuse dirty worktrees without cleanup (including tracked and
    untracked carryover). Judges check out the exact head detached. An already
    assigned ship fast-forwards only its own existing branch and verifies HEAD.
-   Only a committing step retrying its immediately preceding malformed
-   result is report-only: verify the clean assigned branch, check that its
-   HEAD contains the last accepted head when there is one, and record the
-   actual HEAD in the corrected report without switching, advancing, or
-   rewinding the branch. The accepted head does not change until recording
-   a valid result; all other rounds retain the exact-head check.
+   Only a committing step retrying its immediately preceding report in the
+   same assigned session is report-only, whether the report was malformed
+   or an enforced gate returned it. Verify the clean assigned branch, check
+   that its HEAD contains the last accepted head when there is one, and
+   report actual HEAD without moving the branch. The accepted head does
+   not change until the corrected report is accepted; all other rounds
+   retain the exact-head check.
    In `bug-fix` the tester owns the regression commit until the implementer
    records the fix on its own branch.
 

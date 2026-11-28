@@ -134,7 +134,10 @@ checkout_cases() {
     && git -C "$repo" checkout -q --detach HEAD || { bad 'cannot create independent upstream commit'; return; }
   upstream=$(git -C "$repo" rev-parse HEAD)
 
-  adv "$wf" "$st" --task 'checkout fixture'
+  mkdir "$T/wfroot-lineage" &&
+    jq '.gates.answers = "enforce" | .gates.evidence = "enforce"' "$WF/$wf.json" > "$T/wfroot-lineage/$wf.json" \
+    || { bad 'cannot configure local enforce-mode fixture'; return; }
+  FM_WORKFLOWS_ROOT="$T/wfroot-lineage" adv "$wf" "$st" --task 'checkout fixture'
   adv "$wf" "$st" --outcome done
   st_impl "$wf" "$st" "$base" "$tester"
   adv "$wf" "$st" --worker author --round 'fix#1'
@@ -213,6 +216,29 @@ checkout_cases() {
   round_checkout "$repo" fm/author >/dev/null 2>&1
   check 'checkout: a normal round refuses a branch ahead of the accepted head' "$?" 1
   check 'checkout: the ahead commit was preserved on the assigned branch' "$(git -C "$repo" rev-parse refs/heads/fm/author)" "$ahead"
+
+  # The fix is committed, but its well-formed report omits QA-1 and evidence.
+  adv "$wf" "$st" --worker author --round 'fix#3' --session original
+  rres "$f" done "$fix" "$ahead" '[]' '[]'
+  adv "$wf" "$st" --worker author --round 'fix#3' --session original --report "$f"
+  check 'checkout: enforced gate redo offers the same worker without advancing the accepted head' \
+    "$(o '[.assignment.next,.assignment.worker,.assignment.session,.iteration,.change.head] | join(" ")')" "send author original 4 $fix"
+  check 'checkout: the well-formed report was refused by both enforced gates' \
+    "$(jq -c '.history[-1] | [.valid,.outcome,[.gates[] | [.gate,.status]]]' "$st")" \
+    '[true,"redo",[["evidence","blocked"],["answers","blocked"]]]'
+  has 'checkout: the refused report still requires evidence' "$(o .spec)" '"id":"GATE-evidence"'
+  has 'checkout: the refused report still requires an answer to QA-1' "$(o .spec)" 'feedback QA-1 is not answered'
+  adv "$wf" "$st" --worker author --round 'fix#4' --session original
+  has 'checkout: enforced gate retry asks for report correction only' "$(o .spec)" 'Correct only the report'
+  round_checkout "$repo" fm/author > "$T/round-head" 2>/dev/null
+  check 'checkout: enforced gate redo accepts the existing fix on the assigned branch' "$?" 0
+  check 'checkout: enforced gate redo reports HEAD without moving the assigned branch' \
+    "$(cat "$T/round-head") $(git -C "$repo" symbolic-ref --short HEAD) $(git -C "$repo" rev-parse refs/heads/fm/author)" "$ahead fm/author $ahead"
+  rres "$f" done "$fix" "$ahead" '[{"id":"QA-1","status":"fixed","evidence":"Regression passes"}]'
+  adv "$wf" "$st" --worker author --round 'fix#4' --session original --report "$f"
+  check 'checkout: only the gate-accepted correction passes the real fix commit to the next judge' \
+    "$(o '[.step,.change.head] | join(" ")')" "classify $ahead"
+
   adv delegated-build "$S/no-carried-head.json" --task 'first ship checkout fixture'
   adv delegated-build "$S/no-carried-head.json" --worker fresh --round 'implement#1'
   has 'checkout: a first ship without a carried commit also publishes the Setup replacement' "$(o .shipSetup)" 'Round checkout'
