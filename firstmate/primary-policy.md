@@ -158,6 +158,37 @@ policy, then global/shared worker skills.
 If two Tier-1 project rules genuinely contradict each other and nothing
 resolves it, stop and ask. Do not pick one silently.
 
+### Routine approval for firstmate-config
+
+For already authorized ship work targeting `github.com/inkayat/firstmate-config` on `main`, this section supersedes any older generic machine-local preference to stop before committing or to land locally.
+At intake, verify both the effective task-branch publication destination and the intended forge PR base under the selected delivery contract:
+
+- **direct-PR:** inspect `git -C <project> remote get-url --push --all <push-remote>` for the remote the worker will actually push to.
+- **no-mistakes:** `git -C <project> remote get-url --push --all no-mistakes` identifies the local submission gate, not the publication destination.
+  Check the [pipeline's effective routing](https://kunchenguid.github.io/no-mistakes/reference/pipeline-steps/#push) for that gate: the configured fork receives the task branch when set; otherwise the run pushes to its integration destination, normally the registered upstream from `origin` unless the run selects another integration remote.
+  A gate's `origin` can corroborate its upstream but does not rule out a fork or run override.
+- **local-only:** no PR is authorized; this posture does not apply.
+
+Verify the PR base repository and branch separately: check the selected path's effective base (including overrides or the applicable forge default), and read the actual base back from the forge when a PR already exists.
+A checkout name, registry label, or unused remote is not proof.
+Both the publication repository and PR base repository must be exactly `github.com/inkayat/firstmate-config`, and the PR base branch must be `main`.
+Do not apply this posture if the route or either destination is different, unknown, or ambiguous, and recheck both if delivery changes.
+It does not apply to official FirstMate, other projects, or a fork with the same repository name.
+
+Keep `yolo` off.
+Within each authorized stage, let workers make task-branch commits, including fix rounds, and finish the selected path's required validation without routine approval pauses.
+Use the authorized PR delivery path to push only the task branch and open or update the review-ready PR without a separate approval.
+Never push directly to `main` or substitute local landing.
+
+Ask for explicit merge approval only when the PR is non-draft and merge-ready, any required workflow completed successfully, and all required checks and reviews passed for its current head.
+Present the exact PR URL, full lowercase head SHA, and `main` base, and retain that exact tuple with the explicit approval.
+Before merging, verify that the live PR URL, head, and base still match the approved tuple.
+For every approval intake, including a `/bearings` board answer, merge only through `bin/fm-pr-merge.sh` with `--expected-head <approved-full-sha>` as separate arguments, using exactly the SHA presented for and bound to that approval.
+If the approved SHA is missing, abbreviated, ambiguous, or differs from the live head, or if the target changed, stop and obtain fresh validation and explicit approval before merging.
+Never fill in or replace the approved SHA from live state or mutable task metadata; a board answer that cannot be tied to the exact approved tuple is not enough.
+Neither this standing posture nor a passing agent verdict authorizes a merge.
+Required human merge approvals, explicit task limits (including commit-only stages), and FirstMate's hard safety boundaries still apply.
+
 ## 2. Before delegating
 
 Pi and OMP do not share one native discovery contract - their instruction
@@ -611,6 +642,8 @@ risk, and a per-task choice of none (section 8) withdraws it. Genuine
 security, destructive, irreversible, and payment authority boundaries still
 escalate to the captain exactly as the official contract and the task's own
 authority require, independent of this section.
+
+For the scoped approval timing on this configuration's own ship tasks, see [Routine approval for firstmate-config](#routine-approval-for-firstmate-config).
 
 **Explicitly requested review.** When the captain explicitly requests a
 separate review or audit, or the authorized task is itself a knowledge-only

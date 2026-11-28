@@ -311,7 +311,7 @@ OPTIONAL (a nit) and PRE-EXISTING (never the author's fault); every finding is
 answered fixed or rejected with a reason and the class of bug is flagged;
 re-reviews read only the delta; rounds cap at 3 and then the author steps back;
 a security review blocks when the change touches a sensitive surface; required
-human approvals scale with the tier and are the captain's to give (official
+human approvals before merge scale with the tier and are the captain's to give (official
 merge authority, including `yolo`, still governs the merge, and a high tier
 escalates even under `yolo`); no agent verdict replaces one; a pass is
 valid only for the commit it ran on; gates start in observe mode; and any step
@@ -388,6 +388,7 @@ reviewer. No workflow verdict is a trusted completion gate or replaces a
 required human approval. An explicitly requested separate review is scoped and
 read-only; no selection grants publication authority.
 See [primary policy §7](firstmate/primary-policy.md#7-completion).
+The [firstmate-config approval posture](firstmate/primary-policy.md#routine-approval-for-firstmate-config) applies only to authorized direct-PR or no-mistakes delivery with verified publication to this repository and a PR targeting its `main`; it grants no PR authority to local-only work.
 
 ## Machine-local state
 

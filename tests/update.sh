@@ -31,8 +31,13 @@ config_unchanged() { check "$1: config checkout not moved" "$(git -C "$CONFIG" r
 
 case $2 in
   happy)
+    printf '\nRequire explicit approval before committing.\n' >> "$FMHOME/data/captain.md"
+    cp "$FMHOME/data/captain.md" "$T/old-preferences"
     push_change "$OFFICIAL_REMOTE" AGENTS.md 'official firstmate v2'
     push_change "$CONFIG_REMOTE" roles/new-role/ROLE.md $'---\nname: fm-new-role\ndescription: fixture\n---'
+    policy_path=firstmate/primary-policy.md
+    { cat "$FMC/$policy_path"; printf '\nFixture policy revision.\n'; } > "$T/expected-policy"
+    push_change "$CONFIG_REMOTE" "$policy_path" "$(cat "$T/expected-policy")"
     run_update; status=$?
     check 'update succeeds' "$status" 0
     check 'official is fast-forwarded before config' "$(tr '\n' ' ' < "$T/order.log")" 'firstmate firstmate-config '
@@ -41,6 +46,18 @@ case $2 in
     check 'pulled config is reconciled in the same run' \
       "$(cd "$HOME/.omp/agent/agents" && cd -P "$(dirname "$(readlink fm-new-role.md)")" && pwd -P)" "$FMC/roles/new-role"
     has 'update reports completion' "$(cat "$T/update.out")" 'fm update complete'
+    check 'update preserves the existing pre-commit preference file' \
+      "$(cmp -s "$FMHOME/data/captain.md" "$T/old-preferences" && printf unchanged)" unchanged
+    upstream_policy=$(git -C "$CONFIG_REMOTE" rev-parse "main:$policy_path")
+    check 'fixture upstream has a new policy revision' "$upstream_policy" "$(git hash-object "$T/expected-policy")"
+    for harness in pi omp; do
+      (cd "$T" && "$HOME/.local/bin/fm" --harness "$harness" > "$T/launch.out" 2>&1)
+      check "updated $harness Captain launches in the existing home" "$?" 0
+      has "$harness received the updated Captain launch" "$(cat "$HARNESS_LOG")" "bin=$harness"
+      launch_root=$(sed -n 's/^FM_CONFIG_ROOT=//p' "$HARNESS_LOG")
+      check "updated $harness Captain can read the upstream policy from its launch root" \
+        "$(git hash-object -- "$launch_root/$policy_path")" "$upstream_policy"
+    done
     check 'update never drives herdr (no root Herdr installer)' "$(cat "$HERDR_LOG" 2>/dev/null)" ''
     run_update; status=$?
     check 'a repeated update is a clean no-op' "$status" 0
