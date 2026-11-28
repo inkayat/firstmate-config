@@ -158,6 +158,24 @@ policy, then global/shared worker skills.
 If two Tier-1 project rules genuinely contradict each other and nothing
 resolves it, stop and ask. Do not pick one silently.
 
+### Routine approval for firstmate-config
+
+For already authorized ship work targeting `github.com/inkayat/firstmate-config` on `main`, this section supersedes any older generic machine-local preference to stop before committing or to land locally.
+At intake, confirm both the effective task-branch push destination and the intended PR base under the selected delivery path.
+For Git remotes, inspect `git -C <project> remote get-url --push --all <push-remote>` and check the actual forge PR target separately; a checkout name, registry label, or unused `origin` is not proof.
+Do not apply this posture if either destination is different, unknown, or ambiguous, and recheck both if delivery changes.
+It does not apply to official FirstMate, other projects, or a fork with the same repository name.
+
+Keep `yolo` off.
+Within each authorized stage, let workers make task-branch commits, including fix rounds, and finish the selected path's required validation without routine approval pauses.
+Use the authorized PR delivery path to push only the task branch and open or update the review-ready PR without a separate approval.
+Never push directly to `main` or substitute local landing.
+
+Ask for explicit merge approval only when the PR is non-draft and merge-ready, any required workflow completed successfully, and all required checks and reviews passed for its current head.
+Present the exact PR URL, head SHA, and `main` base; a changed head or target requires fresh validation and approval.
+Neither this standing posture nor a passing agent verdict authorizes a merge.
+Required human merge approvals, explicit task limits (including commit-only stages), and FirstMate's hard safety boundaries still apply.
+
 ## 2. Before delegating
 
 Pi and OMP do not share one native discovery contract - their instruction
@@ -611,6 +629,8 @@ risk, and a per-task choice of none (section 8) withdraws it. Genuine
 security, destructive, irreversible, and payment authority boundaries still
 escalate to the captain exactly as the official contract and the task's own
 authority require, independent of this section.
+
+For the scoped approval timing on this configuration's own ship tasks, see [Routine approval for firstmate-config](#routine-approval-for-firstmate-config).
 
 **Explicitly requested review.** When the captain explicitly requests a
 separate review or audit, or the authorized task is itself a knowledge-only
