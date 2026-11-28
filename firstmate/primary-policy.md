@@ -181,7 +181,11 @@ Use the authorized PR delivery path to push only the task branch and open or upd
 Never push directly to `main` or substitute local landing.
 
 Ask for explicit merge approval only when the PR is non-draft and merge-ready, any required workflow completed successfully, and all required checks and reviews passed for its current head.
-Present the exact PR URL, head SHA, and `main` base; a changed head or target requires fresh validation and approval.
+Present the exact PR URL, full lowercase head SHA, and `main` base, and retain that exact tuple with the explicit approval.
+Before merging, verify that the live PR URL, head, and base still match the approved tuple.
+For every approval intake, including a `/bearings` board answer, merge only through `bin/fm-pr-merge.sh` with `--expected-head <approved-full-sha>` as separate arguments, using exactly the SHA presented for and bound to that approval.
+If the approved SHA is missing, abbreviated, ambiguous, or differs from the live head, or if the target changed, stop and obtain fresh validation and explicit approval before merging.
+Never fill in or replace the approved SHA from live state or mutable task metadata; a board answer that cannot be tied to the exact approved tuple is not enough.
 Neither this standing posture nor a passing agent verdict authorizes a merge.
 Required human merge approvals, explicit task limits (including commit-only stages), and FirstMate's hard safety boundaries still apply.
 
