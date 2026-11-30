@@ -5,7 +5,7 @@ Read by the risk classifier, QA and the reviewer from the BASE branch, never fro
 ## Risk tiers here
 
 This repository configures the agents that judge every other project, so its gate files are the sensitive surface.
-- high: `bin/fm-workflow`, `bin/fm-retro`, `workflows/*.json`, `roles/*` (bodies, `manifest.json`), `firstmate/primary-policy.md`, `install.sh`, `bin/fm-update`, `skills/external.lock` (they define or execute the gates, the army, or what is installed on every machine).
+- high: `bin/fm-workflow`, `bin/fm-retro`, `workflows/*.json`, `roles/*` (bodies, `manifest.json`), `firstmate/primary-policy.md`, `firstmate/policy/*.md`, `install.sh`, `bin/fm-update`, `skills/external.lock` (they define or execute the gates, the army, or what is installed on every machine).
 - medium: the other `firstmate/*` files, `tests/*`, `bin/fm`, `bin/fm-role-handoff`.
 - low: `README.md`, `AGENTS.md` and other documentation that changes no behavior.
 
@@ -17,7 +17,7 @@ This repository configures the agents that judge every other project, so its gat
 | R-2 | a `roles/*/ROLE.md` frontmatter changes `tools`, `spawns` or `autoloadSkills` | `roles/manifest.json` and the policy section 4 line match; `bin/fm-workflow check` and `tests/roles.sh` pass; a role that calls no sub-agent has no `task` tool; at most three skills | #32 (skills come only from the role); the call-graph rule |
 | R-3 | `bin/fm-workflow`, `workflows/workflow.schema.json` or a block parser changes | every workflow validates; every ROLE.md example block still parses; a new rule has a negative fixture in `tests/workflows.sh`; a changed state shape bumps the engine marker | #33 (workflow engine) |
 | R-4 | `workflows/*.json` changes steps, loops, transitions or gates | `version` bumped; every report, result and verdict step still routes change-direction; review and verification loops stay at 3 rounds; a gate moves from observe to enforce only with retro evidence cited in the PR; `delegated-build` binds no reviewer role and keeps every gate observe | primary policy section 8; official FirstMate AGENTS.md section 7 (no second reviewer on top of no-mistakes) |
-| R-5 | `firstmate/primary-policy.md` changes | the Captain docs carry no skill-selection instruction (`tests/roles.sh` section 4); the standing workflow rule near the top still says what section 8 says; the trace contract stays in section 0 near the top | AGENTS.md (a default read stops at line 300) |
+| R-5 | `firstmate/primary-policy.md` or `firstmate/policy/*.md` changes | the Captain docs carry no skill-selection instruction (`tests/roles.sh` section 4); the standing workflow rule in the entry file still says what section 8 says; every section file is in the entry file's index and every file stays under the line limit (`tests/policy.sh`); the trace contract stays in section 0, switched by the entry file's `Routing trace:` line | AGENTS.md (a default read stops at line 300) |
 | R-6 | `firstmate/crew-dispatch.json` changes | it never mentions skills; the rule count in AGENTS.md and the routing tests agree; a new role does not add a dispatch row | #32, #34 |
 | R-7 | `install.sh` or `bin/fm-update` changes | plain `install.sh` is never run from a worktree; `--verify` stays read-only; a foreign link is reported, never overwritten | AGENTS.md (install sharp edges) |
 | R-8 | a new `skills/<name>/SKILL.md` | a role autoloads it or the policy lists it as an operator skill | AGENTS.md; `tests/roles.sh` lint |

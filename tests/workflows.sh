@@ -21,7 +21,9 @@ W="$FIX_SRC/bin/fm-workflow"
 export FM_CONFIG_ROOT="$FIX_SRC" FM_SKILLS_ROOT="$T/skills-root"
 WF="$FIX_SRC/workflows"
 S="$T/state"; mkdir -p "$S" "$T/fx"
-POLICY="$FIX_SRC/firstmate/primary-policy.md"
+# The policy is the entry file plus its section files; text checks read all of it.
+POLICY="$T/primary-policy-all.md"
+cat "$FIX_SRC/firstmate/primary-policy.md" "$FIX_SRC"/firstmate/policy/*.md > "$POLICY"
 # shellcheck source=../workflows/load-definition.sh
 . "$WF/load-definition.sh"
 FEATURE_DEF="$T/build-test-review.json"

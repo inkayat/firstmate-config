@@ -14,7 +14,9 @@
 # shellcheck source=tests/fixture.sh
 . "$(dirname "${BASH_SOURCE[0]}")/fixture.sh"
 
-POLICY="$FIX_SRC/firstmate/primary-policy.md"
+# The policy is the entry file plus its section files; text checks read all of it.
+POLICY="$T/primary-policy-all.md"
+cat "$FIX_SRC/firstmate/primary-policy.md" "$FIX_SRC"/firstmate/policy/*.md > "$POLICY"
 HANDOFF="$FIX_SRC/bin/fm-role-handoff"
 MAX_SKILLS=3
 ROLES_ROOT="$FIX_SRC/roles"

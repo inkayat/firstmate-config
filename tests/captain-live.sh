@@ -42,7 +42,8 @@
 #                                    ~/Developer/tools/firstmate/AGENTS.md, else
 #                                    ~/.firstmate/projects/firstmate/AGENTS.md); it is only COPIED
 #   FM_CAPTAIN_LIVE_CONTROL=1        run the negative control instead of the real context
-#   FM_CAPTAIN_LIVE_POLICY           what-if experiment only: a policy file used INSTEAD of firstmate/primary-policy.md
+#   FM_CAPTAIN_LIVE_POLICY           what-if experiment only: a policy entry file used INSTEAD of firstmate/primary-policy.md;
+#                                    the section files under firstmate/policy/ stay as they are
 #                                    (to try a proposed wording before it is applied; results.md records it)
 # Isolation: each run gets a throwaway FIRSTMATE_ROOT (cwd; AGENTS.md copy + recording stubs in bin/),
 # FM_HOME (registry, fixture projects, data/) and FM_CONFIG_ROOT (a copy of roles/ workflows/ firstmate/
@@ -414,7 +415,12 @@ build_sandbox() {
   chmod +x "$CFG/bin/"*
   cp "$CONFIG_ROOT/firstmate/crew-dispatch.json" "$FMHOME/config/crew-dispatch.json"
   if [ "$control" = 1 ]; then
+    # the policy is the entry file plus one file per section: strip each, drop the section 8
+    # files the strip empties, and drop the entry index rows that would point at them
     strip_policy "$CONFIG_ROOT/firstmate/primary-policy.md" "$CFG/firstmate/primary-policy.md"
+    sed -i.bak '/8-workflows/d' "$CFG/firstmate/primary-policy.md" && rm -f "$CFG/firstmate/primary-policy.md.bak"
+    for f in "$CONFIG_ROOT"/firstmate/policy/*.md; do strip_policy "$f" "$CFG/firstmate/policy/$(basename "$f")"; done
+    rm -f "$CFG"/firstmate/policy/8-workflows*.md
     strip_captain "$CONFIG_ROOT/firstmate/captain.md" "$CFG/firstmate/captain.md"
   fi
   [ -z "${FM_CAPTAIN_LIVE_POLICY:-}" ] || [ "$control" = 1 ] || cp "$FM_CAPTAIN_LIVE_POLICY" "$CFG/firstmate/primary-policy.md"
@@ -950,8 +956,8 @@ SH
   rm -rf "$SCR"
   # the negative control strips the rule and nothing else it should keep
   build_sandbox 1 || fail 'selftest: control sandbox build'
-  if grep -Eq 'fm-workflow|Standing rule|MUST run a workflow|## 8\. Workflows' "$CFG/firstmate/primary-policy.md" "$CFG/firstmate/captain.md"; then fail 'selftest: the control context still names fm-workflow or the standing rule'; else pass 'selftest: the control context has no standing rule, no section 8, no fm-workflow'; fi
-  grep -q '^## 7\. Completion' "$CFG/firstmate/primary-policy.md" && grep -q 'Evidence over reassurance' "$CFG/firstmate/captain.md" && grep -q 'Role handoff' "$CFG/firstmate/primary-policy.md" && pass 'selftest: the control keeps the rest of the policy and captain.md' || fail 'selftest: the control stripped too much'
+  if grep -Eq 'fm-workflow|Standing rule|MUST run a workflow|## 8\. Workflows|8-workflows' "$CFG/firstmate/primary-policy.md" "$CFG"/firstmate/policy/*.md "$CFG/firstmate/captain.md"; then fail 'selftest: the control context still names fm-workflow or the standing rule'; else pass 'selftest: the control context has no standing rule, no section 8, no fm-workflow'; fi
+  grep -q '^## 7\. Completion' "$CFG/firstmate/policy/7-completion.md" && grep -q 'Evidence over reassurance' "$CFG/firstmate/captain.md" && grep -q 'Role handoff' "$CFG"/firstmate/policy/*.md && grep -q 'policy/7-completion.md' "$CFG/firstmate/primary-policy.md" && pass 'selftest: the control keeps the rest of the policy and captain.md' || fail 'selftest: the control stripped too much'
   grep -q 'code-changing' "$FMHOME/data/captain.md" && fail 'selftest: control digest still has the workflow paragraph' || pass 'selftest: the control digest (data/captain.md) has no workflow paragraph'
   if grep -rlF "$CONFIG_ROOT" "$SCR" 2>/dev/null | grep -q .; then fail "selftest: the sandbox still names this checkout ($CONFIG_ROOT): $(grep -rlF "$CONFIG_ROOT" "$SCR" | head -3 | tr '\n' ' ')"; else pass 'selftest: nothing in the sandbox names this checkout or its tests/ (the Captain cannot be pointed at the judge)'; fi
   rm -rf "$SCR"
