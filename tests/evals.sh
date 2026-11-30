@@ -20,6 +20,8 @@ R="$FIX_SRC/bin/fm-retro"
 W="$FIX_SRC/bin/fm-workflow"
 EV="$FIX_SRC/tests/evals"
 export FM_CONFIG_ROOT="$FIX_SRC" FM_SKILLS_ROOT="$T/skills-root"
+# shellcheck source=../workflows/load-definition.sh
+. "$FIX_SRC/workflows/load-definition.sh"
 
 # --- 1. the failure patterns ---------------------------------------------------------------
 out=$("$R" eval patterns 2>&1); rc=$?
@@ -38,7 +40,7 @@ CFG="$T/cfg"
 fresh_cfg() { rm -rf "$CFG"; mkdir -p "$CFG"; cp -R "$FIX_SRC/roles" "$FIX_SRC/workflows" "$CFG/"; mkdir -p "$CFG/tests"; cp -R "$EV" "$CFG/tests/evals"; }
 mutant() { # <label> <pattern-id> <workflow-file-or-"-"> <jq-edit>   (a workflow mutation)
   fresh_cfg
-  jq "$4" "$CFG/workflows/$3.json" > "$CFG/w" && mv "$CFG/w" "$CFG/workflows/$3.json"
+  workflow_definition "$CFG/workflows/$3.json" | jq -e "$4" > "$CFG/w" && mv "$CFG/w" "$CFG/workflows/$3.json"
   out=$("$R" eval patterns --config-root "$CFG" 2>&1); rc=$?
   check "2: a change that $1 fails the eval" "$rc" 1
   has "2: ... and names pattern $2" "$out" "FAIL - $2"
