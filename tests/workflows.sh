@@ -521,6 +521,19 @@ out=$(FM_WORKFLOWS_ROOT="$T/wfroot-missing-shared" "$W" validate build-test-revi
 check 'validate rejects a code-review workflow without the shared definition' "$rc" 1
 has 'validate names the missing shared definition' "$out" 'shared/code-review.json'
 has 'validate still accepts a standalone workflow in the same directory' "$out" 'research-decide.json (v1, 5 steps'
+# The shared file must contain one object, not a stream or an array of objects.
+shared_root="$T/wfroot-missing-shared"
+mkdir -p "$shared_root/shared"
+shared_file="$shared_root/shared/code-review.json"
+for shape in 'two objects' 'an array'; do
+  case $shape in
+    'two objects') { cat "$WF/shared/code-review.json"; printf '%s\n' '{"gates":{"commit":"enforce"}}'; } > "$shared_file" ;;
+    'an array') jq '[.]' "$WF/shared/code-review.json" > "$shared_file" ;;
+  esac
+  out=$(FM_WORKFLOWS_ROOT="$shared_root" "$W" validate build-test-review 2>&1); rc=$?
+  check "validate rejects a shared definition containing $shape" "$rc" 1
+  has "validate explains the shared definition shape for $shape" "$out" 'expected one shared code-review object'
+done
 # One engine, no names in it: the definitions bind steps to roles only through the roles map.
 check 'the engine hard-codes no step name or role name' "$(grep -vE '^[[:space:]]*#' "$W" | grep -vE 'layer must be|is not a known mode' | grep -nE '"(qa|implement|review|classify|ship|plan|security|verify-review|step-back|redirect)"|senior-fullstack|code-reviewer|planner|risk-classifier|finding-verifier' || true)" ''
 
