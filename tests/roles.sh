@@ -187,10 +187,6 @@ has 'policy: the Captain handoff is the role handoff command' "$(cat "$POLICY")"
 has 'policy: skills belong to roles, not tasks' "$(cat "$POLICY")" 'Skills belong to roles, not to tasks.'
 has 'policy: project-local skills are not selected by the Captain' "$(cat "$POLICY")" 'the Captain does not
    select them'
-has 'policy: the trace Skills line is derived' "$(cat "$POLICY")" '`Skills` is derived, never chosen'
-trace_skills_arg=$(bash "$FIX_SRC/tests/routing-trace.sh" check 2>&1 | head -1)
-has 'trace check CLI takes no caller-supplied skill list' "$trace_skills_arg" '<trace-file> <harness> <model> <effort> [--brief'
-lacks 'trace check CLI usage no longer offers a skills argument' "$trace_skills_arg" 'skills|none'
 
 # --- 5. install.sh --verify knows every role ------------------------------------------------
 make_world

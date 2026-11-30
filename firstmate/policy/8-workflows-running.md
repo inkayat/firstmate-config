@@ -75,11 +75,10 @@ head under section 1.
 
    For either launch or send, paste the COMPLETE `spec` unchanged (JSON
    `spec`, or `next ... --spec` after the claim), with section 2's project and
-   pre-work lines before it. It carries the role handoff and round inputs;
-   no chat-only `Workflow:` trace line goes into the message. Every round
-   acts on these inputs, not the session's memory. Before a judge or delivery,
-   verify that `branchOwner`'s branch tip is the exact recorded head. Every
-   round must refuse dirty worktrees without cleanup (including tracked and
+   pre-work lines before it. It carries the role handoff and round inputs.
+   Every round acts on these inputs, not the session's memory. Before a judge
+   or delivery, verify that `branchOwner`'s branch tip is the exact recorded head.
+   Every round must refuse dirty worktrees without cleanup (including tracked and
    untracked carryover). Judges check out the exact head detached. An already
    assigned ship fast-forwards only its own existing branch and verifies HEAD.
    Only a committing step retrying its immediately preceding report in the
@@ -136,9 +135,6 @@ head under section 1.
 5. Every fix is a new commit, so classify, QA and review run again on it; a
    pass is valid only for the commit it ran on (a verdict names its commit; the
    verification stamp marks a stale one).
-6. In the Captain chat, each block of section 0 for a worker of a workflow also
-   carries the `Workflow:` line exactly as `bin/fm-workflow trace <state-file>`
-   prints it (section 0).
 
 ### Convergence, risk and direction
 

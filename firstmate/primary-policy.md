@@ -35,14 +35,3 @@ the file for that section below.
 | 7. Completion | `policy/7-completion.md` | reporting any task finished, review under a delivery path, browser or manual verification |
 | 8. Workflows | `policy/8-workflows.md` | resolving a task's workflow or its exception |
 | 8. Workflows, continued | `policy/8-workflows-running.md` | the first step of a workflow run: running, convergence, gates, self-improvement |
-
-## Routing trace
-
-Routing trace: on
-
-While the line above says `on`, the temporary debugging period of section 0
-is running: read `policy/0-routing-trace.md` before the session's first
-delegation and follow it. While it says `off`, section 0 does not apply, and
-neither does any instruction elsewhere to print a section 0 block or a
-chat-only `Workflow:` trace line. Ending or restarting the debugging period
-is a change of that one word; the section file stays for the next period.

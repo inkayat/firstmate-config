@@ -8,8 +8,9 @@
 # the worker's FIRST input. Per role, that input must contain the ROLE.md path
 # and exactly the role's autoloadSkills paths, and nothing the Captain selected.
 #
-# What this proves: the brief a real spawn delivers carries exactly the role
-# handoff. It uses a FAKE omp, so it cannot prove that a model reads or applies
+# What this proves: the real spawn delivers exactly the role handoff and
+# passes the configured substantive IMPLEMENT model and effort to omp.
+# It uses a FAKE omp, so it cannot prove that a model reads or applies
 # any of it (see tests/roles-live.sh for that), or that the Captain picked the
 # right role.
 #
@@ -36,9 +37,12 @@ FM_ROOT="${FIRSTMATE_ROOT:-$HOME/Developer/tools/firstmate}"
 . "$CONFIG_ROOT/tests/e2e-lib/lab.sh"
 
 lab_prereq roles ROLES
-lab_up roles
 
-OPUS=anthropic/claude-opus-5-5
+# Exercise the primary candidate of the substantive IMPLEMENT rule.
+route=$(jq -er '[.rules[] | select(.category == "IMPLEMENT")][1].use[0] | select(. != null) | [.harness, .model, .effort] | @tsv' \
+  "$CONFIG_ROOT/firstmate/crew-dispatch.json") || { fail 'substantive IMPLEMENT route not found'; exit 1; }
+IFS=$'\t' read -r harness model effort <<< "$route"
+lab_up roles
 roles=$("$HANDOFF" --roles)
 [ -n "$roles" ] || { fail 'no roles found'; lab_finish ROLES; exit 1; }
 
@@ -60,7 +64,7 @@ for role in $roles; do
   printf '%s\n' "$body" > "$brief"
   # 2. the real spawn.
   if ! out=$(lab_run ${LAB_TMO[@]+"${LAB_TMO[@]}"} "$FM_ROOT/bin/fm-spawn.sh" "$id" projects/e2e-proj \
-      --mode local-only --yolo off --harness omp --model "$OPUS" --effort high 2>&1); then
+      --mode local-only --yolo off --harness "$harness" --model "$model" --effort "$effort" 2>&1); then
     fail "$role: real fm-spawn failed: $out"; continue
   fi
   meta=$(cat "$home/state/$id.meta" 2>/dev/null)
@@ -69,9 +73,13 @@ for role in $roles; do
   while [ ! -f "$wt/worker-argv.txt" ] && [ "$waited" -lt 150 ]; do sleep 0.1; waited=$((waited + 1)); done
   first=$(cat "$wt/worker-argv.txt" 2>/dev/null)
   if [ -z "$first" ]; then fail "$role: the fake worker recorded no first input"; continue; fi
+  check "$role: spawn records the configured harness, model and effort" \
+    "$(field "$meta" harness) $(field "$meta" model) $(field "$meta" effort)" "$harness $model $effort"
+  check "$role: omp receives the configured model" "$(printf '%s\n' "$first" | awk '$0 == "--model" { getline; print; exit }')" "$model"
+  check "$role: omp receives the configured effort" "$(printf '%s\n' "$first" | awk '$0 == "--thinking" { getline; print; exit }')" "$effort"
 
   # 3. the worker's first input carries exactly the role handoff.
-  has "$role: first input names the role" "$first" "Assigned role: $role"
+  check "$role: first input names exactly the assigned role" "$(printf '%s\n' "$first" | sed -n 's/^Assigned role: //p')" "$role"
   has "$role: first input carries the ROLE.md path with a read-and-apply requirement" "$first" "Role source:
   $CONFIG_ROOT/roles/$role/ROLE.md
 Requirement:
@@ -89,23 +97,6 @@ Requirement:
   if [ -z "$want" ]; then
     has "$role: a skill-less role says it loads none" "$first" 'Role skills:
   none'
-  fi
-  # 4. the derived trace agrees with what was really delivered. A role fixed to
-  #    a category the fake spawn did not use is checked as a named override.
-  printf '%s\n' "$first" > "$TMP/delivered-$n.txt"
-  case $role in
-    architecture) cat_n='ARCHITECTURE #1' why='e2e fixture' ;;
-    tenth-man) cat_n='TENTH-MAN #1' why='captain override - e2e fixture spawns every role on one route' ;;
-    *) cat_n='IMPLEMENT #2' why='e2e fixture' ;;
-  esac
-  skills_line=$(printf '%s' "$want" | paste -sd, - | sed 's/,/, /g')
-  [ -n "$skills_line" ] || skills_line=none   # BSD paste prints nothing at all for empty input
-  printf 'Routing: %s | role %s | omp | %s | high | why: %s\nAgent: %s\nSkills: %s\n' \
-    "$cat_n" "$role" "$OPUS" "$why" "$role" "$skills_line" > "$TMP/trace-$n.txt"
-  if "$CONFIG_ROOT/tests/routing-trace.sh" check "$TMP/trace-$n.txt" omp "$OPUS" high --brief "$TMP/delivered-$n.txt" > "$TMP/check-$n.out" 2>&1; then
-    pass "$role: the derived trace agrees with the delivered brief (check --brief)"
-  else
-    fail "$role: trace check against the delivered brief failed: $(grep FAIL "$TMP/check-$n.out" | head -3 | tr '\n' ' ')"
   fi
 done
 [ "$n" -eq "$(printf '%s\n' "$roles" | grep -c .)" ] && pass "all $n roles went through the real brief and spawn path" || fail 'not every role was dispatched'

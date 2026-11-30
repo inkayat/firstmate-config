@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # The Captain policy layout (firstmate/primary-policy.md and firstmate/policy/).
 # No model, network or real home.
-#   1. the entry file is short, carries the standing rule and exactly one routing trace switch
+#   1. the entry file is short and carries the standing rule
 #   2. the entry file's index and the section files agree, both ways
 #   3. every policy file stays under the line limit a default read reaches
-#   4. each section file starts with its own numbered heading; sections 0-8 all exist
+#   4. each section file starts with its own numbered heading; sections 1-8 all exist
 #   5. relative links (and their anchors) from the policy, captain.md and README resolve
 # shellcheck source=tests/fixture.sh
 . "$(dirname "${BASH_SOURCE[0]}")/fixture.sh"
@@ -21,8 +21,6 @@ entry=$(cat "$ENTRY")
 has '1: the entry file carries the standing rule' "$entry" '**Standing rule (full text in section 8).**'
 has '1: ... which resolves the workflow with fm-workflow select' "$entry" 'bin/fm-workflow select <kind> --delivery <mode>'
 has '1: section 8 states the same select command' "$(cat "$SECTIONS/8-workflows.md")" 'bin/fm-workflow select <kind> --delivery <direct-pr|local-only|no-mistakes>'
-check '1: exactly one routing trace switch, on or off' "$(grep -cE '^Routing trace: (on|off)$' "$ENTRY")" 1
-has '1: the switch names the section 0 file' "$entry" 'policy/0-routing-trace.md'
 has '1: captain.md points the Captain at the entry file' "$(cat "$FIX_SRC/firstmate/captain.md")" '$FM_CONFIG_ROOT/firstmate/primary-policy.md'
 
 # --- 2. index and files agree ------------------------------------------------------------------
@@ -41,7 +39,7 @@ for f in "$SECTIONS"/*.md; do
   base=$(basename "$f"); num=${base%%-*}
   check "4: $base starts with its section $num heading" "$(head -1 "$f" | grep -cE "^## $num\. ")" 1
 done
-for n in 0 1 2 3 4 5 6 7 8; do
+for n in 1 2 3 4 5 6 7 8; do
   check "4: section $n exists" "$(cat "$SECTIONS"/*.md | grep -cE "^## $n\. " | awk '{print ($1 >= 1)}')" 1
 done
 

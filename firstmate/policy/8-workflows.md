@@ -42,8 +42,7 @@ worker is launched, classify the task into one kind of
 (`--delivery` is required where the delivery path decides the workflow, and
 `select` refuses without it);
 it prints `workflow: <name>` (start that workflow, below) or the one exception
-that applies. Print that result with the section 0 block. The exceptions are a
-closed list; nothing else exempts a task:
+that applies. The exceptions are a closed list; nothing else exempts a task:
 
 1. `trivial-chore`: a trivial or mechanical change fully specified in the
    brief (the `chore` role, or the narrowest fitting role, one worker).

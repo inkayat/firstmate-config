@@ -77,9 +77,9 @@ as global authority at startup. The exact precedence belongs to
 ### Captain policy
 
 [`primary-policy.md`](firstmate/primary-policy.md) is a short entry file the
-Captain reads whole at session start: the standing workflow rule, the routing
-trace switch, and an index of the policy sections. Each section is its own file
-under [`firstmate/policy/`](firstmate/policy/), read in full before the moment
+Captain reads whole at session start: the standing workflow rule and an index
+of the policy sections. Each section is its own file under
+[`firstmate/policy/`](firstmate/policy/), read in full before the moment
 it governs (sections 1-5 before a session's first delegation, section 8 before
 a workflow, section 7 before reporting completion). Every file stays well under
 the 300 lines a default OMP read was observed to stop at, so no section depends
@@ -185,15 +185,6 @@ escalations. Explicit Captain choices can override the profile.
 
 Do not maintain a second routing table here: use the full `when`/`why` conditions
 in the profile and [primary policy §3](firstmate/policy/3-routing.md).
-During the current debugging period, the Captain prints a short
-`Routing:` / `Agent:` / `Skills:` block per actual worker/stage; `Skills:` is
-derived from the role, never chosen.
-It is a diagnostic trace, not an enforcement or completion gate; see
-[policy §0](firstmate/policy/0-routing-trace.md)
-and its checker [`tests/routing-trace.sh`](tests/routing-trace.sh).
-The `Routing trace: on` line in
-[`primary-policy.md`](firstmate/primary-policy.md#routing-trace) switches it;
-ending the debugging period is changing that word to `off`.
 
 ## Context and skills
 
@@ -348,7 +339,6 @@ An empty step object uses the shared step unchanged; local fields override share
 | `fm-workflow check` | The whole army: workflows validate, the selection table resolves, the manifest matches the roles, the call graph has one level, every role is reachable or documented ad hoc |
 | `fm-workflow next <workflow> <state-file> [--task t] [--role alias=role] [--spec] [--worker id --round '<step>#<run>' [--session gen]] [--report f] [--outcome o] [--decide c --reason r]` | Inspect the current step, claim its assignment or record its result and advance; `--role` swaps an alias at start only |
 | `fm-workflow verdict\|result\|risk <report>` | Strict parse of a report's final fenced block; anything else is a FAIL (verdict) or invalid |
-| `fm-workflow trace <state-file> [captured-block]` | The `Workflow:` trace line derived from the state file |
 
 The engine launches or steers nothing. In new runs (engine 3), the Captain
 claims each round, launches once per role alias, binds the original
@@ -430,24 +420,23 @@ Synthetic only: a throwaway `HOME`, private local Git remotes, and inert
 bash tests/install-launch.sh
 bash tests/update.sh
 bash tests/standalone-contract.sh
-bash tests/policy.sh         # policy entry file, section index, file sizes, routing trace switch
+bash tests/policy.sh         # policy entry file, section index, file sizes
 bash tests/roles.sh          # role lint, structure, skills inventory, handoff expansion, policy text, install --verify
 bash tests/workflows.sh      # schema, block parsers, engine sequences, forcing rule, army check, retro records
 bash tests/retro.sh          # bin/fm-retro: record, report, propose, eval
 bash tests/evals.sh          # failure-pattern evals, replay baseline, the self-improvement loop on a fixture
 ```
 
-`tests/routing-trace.sh` also contains a real spawn seam;
-`tests/worker-context.sh` includes native loader/documentation probes. Inspect
-their headers before execution; they are not part of the synthetic-only
-commands above. Linux/Omarchy adoption requires separate evidence.
+`tests/worker-context.sh` includes native loader/documentation probes and is
+not part of the synthetic-only commands above. Linux/Omarchy adoption
+requires separate evidence.
 
 Role-only delegation is proven in three layers:
 
 | Layer | Command | What it proves |
 | --- | --- | --- |
 | Automation | `bash tests/roles.sh` | Every role parses and has the contract headings; `autoloadSkills` resolve, are unique and within budget and equal the README table; each role's sub-agent section names exactly the roles the manifest lets it call; every pin is a 40-hex commit; the handoff names the role and exactly its skills; the Captain-side docs hold no skill-selection instruction |
-| End to end | `bash tests/roles-e2e.sh` | Per role, the real `fm-brief.sh` and `fm-spawn.sh` deliver a first input with the role path and exactly its skill paths (SKIPs without tmux/treehouse/FirstMate) |
+| End to end | `bash tests/roles-e2e.sh` | The real `fm-spawn.sh` records the configured substantive IMPLEMENT route and launches the fake `omp` with its model and effort; each worker receives its role path and exactly its skill paths (SKIPs without tmux/treehouse/FirstMate) |
 | Live (opt-in) | `FM_ROLE_LIVE=1 bash tests/roles-live.sh [case...]` | A real model (default `anthropic/claude-sonnet-5-5` medium via `omp`, your existing login used in place, nothing copied) reads the skill and shows the skill-only behaviour in a planted problem, and does not without the skill. Two kinds of case: `tests/live/<role>.sh` / `mixed-*.sh` use the real skills; `mech-*.sh` / `mixed-mech-*.sh` use fixture-only roles and skills with an unguessable requirement, proving autoload, read and apply independent of the real skills' text. No cost cap by default (`FM_ROLE_LIVE_BUDGET` / `FM_ROLE_LIVE_RUN_CAP` are optional); a running tally and the transcripts go to git-ignored `tests/live-artifacts/` |
 
 `bash tests/roles-live.sh` without the opt-in runs only its offline self-test:

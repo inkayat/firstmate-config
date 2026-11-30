@@ -38,11 +38,8 @@
 #         report step                  --outcome <done|blocked|change-direction>, optionally --report
 #         decision step                --decide <choice> --reason <text>
 #         deliver step                 --outcome <done|blocked>
-#       Output is JSON (status, step, role, handoff, inputs, loops, trace, spec ...);
+#       Output is JSON (status, step, role, handoff, inputs, loops, spec ...);
 #       --spec prints only the pasteable `spec`. An escalated or closed state is terminal.
-#   fm-workflow trace <state-file> [<captured-trace-file>]
-#       The trace line `Workflow: ...` derived from the state file. With a captured trace
-#       block, exit 1 unless its Workflow line equals the derived one.
 #
 # The state file belongs to the task: put it in the task's own data folder
 # (`$FM_HOME/data/<task-id>/workflow.json`), never in a repository; a path inside
@@ -405,12 +402,8 @@ parse_block() {
   printf '%s' "$body" | jq --arg extract '' "$prog"
 }
 
-# --- 4. state: the trace line, the inputs a step receives, the pasteable spec.
+# --- 4. state: the inputs a step receives and the pasteable spec.
 JQ_LIB=$(cat <<'JQ'
-def trace($st):
-  "Workflow: \($st.workflow) v\($st.version) | step \($st.current) #\($st.runs[$st.current]) | loops "
-  + ( [$st.definition.loops | keys_unsorted[] | "\(.) \($st.loops[.])/\($st.definition.loops[.].maxIterations)"] | if length == 0 then "none" else join(", ") end )
-  + " | \($st.status)";
 def inlist($xs): . as $x | $xs | any(.[]; . == $x);
 def sha_match($a; $b): ($a | length) as $la | ($b | length) as $lb
   | $la >= 7 and $lb >= 7 and (if $la <= $lb then ($b | startswith($a)) else ($a | startswith($b)) end);
@@ -714,7 +707,6 @@ def checkout_text($head; $ship; $first; $report_retry):
 | ($schema[0]["x-outcomes"]) as $oc
 | (if $st.status == "running" then resolve_inputs($st; $step) else [] end) as $inputs
 | (if $step.kind == "work" then $oc[$step.output] elif $step.kind == "deliver" then $oc.deliver else ($step.on | keys_unsorted) end) as $outcomes
-| trace($st) as $trace
 | ($st.history | .[-1]) as $last
 | ($assignment != null and $step.commits == true and $last.outcome == "redo"
    and $last.step == $st.current and $last.run == ($st.runs[$st.current] - 1)
@@ -728,11 +720,11 @@ def checkout_text($head; $ship; $first; $report_retry):
      "\n\nROUND CAP REACHED: loop \($st.stepBack.loop) used its \($st.stepBack.max) rounds and step \($st.stepBack.from) ended \($st.stepBack.outcome) again. Do not fix anything and do not start another round. Step back and reconsider the approach itself: from every accumulated finding name the class of defect that keeps returning and the premise it points at. If the approach is wrong, end with change-direction (the reshaped approach, or the reason to close). If it stands, end with done and the evidence that the next round would converge; the captain decides whether to grant it. Your result block fixes nothing: leave `answers` empty (\"answers\": []); an answer can only be fixed or rejected, and the accumulated findings are context for this step, not items to answer."
    else "" end) as $stepbacknote
 | (if $st.status == "complete" then
-     "Workflow complete\n\n\($trace)\n\nEvery step passed. Report the delivery per the task delivery mode; merging stays the captain word.\n\n\(stamp_text($st))\n\n\(approvals_text($st))\n\n\(notes_text($st))"
+     "Workflow complete\n\nEvery step passed. Report the delivery per the task delivery mode; merging stays the captain word.\n\n\(stamp_text($st))\n\n\(approvals_text($st))\n\n\(notes_text($st))"
    elif $st.status == "closed" then
-     "Workflow closed\n\n\($trace)\n\nThe task was closed deliberately: nothing is delivered. Report the closing reason" + (if ($last.reason // null) != null then " (\($last.reason))" else "" end) + " and the accumulated feedback:\n\(feedback_dump($st))"
+     "Workflow closed\n\nThe task was closed deliberately: nothing is delivered. Report the closing reason" + (if ($last.reason // null) != null then " (\($last.reason))" else "" end) + " and the accumulated feedback:\n\(feedback_dump($st))"
    elif $st.status == "escalated" then
-     "Workflow escalated to the captain\n\n\($trace)\n\nReason: \($st.escalation.reason)"
+     "Workflow escalated to the captain\n\nReason: \($st.escalation.reason)"
      + (if $st.escalation.loop != null or ($st.stepBack != null and $st.escalation.step == $st.stepBack.to) then "\n\nThe round cap is reached: no further round is taken. The author must step back and reconsider the approach before anything continues; granting more rounds, reshaping or closing the task is the captain decision, never an edit of the state file." else "" end)
      + "\n\nAccumulated feedback, every entry verbatim:\n\(feedback_dump($st))"
    elif $step.kind == "work" then
@@ -773,7 +765,7 @@ def checkout_text($head; $ship; $first; $report_retry):
     loops: ($d.loops | with_entries(.value = {used: $st.loops[.key], max: .value.maxIterations, onExhausted: .value.onExhausted})),
     attrs: $st.attrs, change: $st.change, notes: $st.notes, stepBack: $st.stepBack,
     gates: ($last.gates // []),
-    trace: $trace, escalation: $st.escalation, spec: $spec,
+    escalation: $st.escalation, spec: $spec,
     assignment: (if $action == "" then $assignment else $assignment + {next: $action} end),
     shipSetup: (if $first_ship then "1. First action: use Round checkout in Firstmate spec to create the task branch; do not create it separately." else null end),
     slots: $st.slots, branchOwner: $st.branchOwner
@@ -1202,19 +1194,6 @@ EOF
   render "$state" "$spec_only" "$action"
 )
 
-cmd_trace() {
-  [ "$#" -ge 1 ] && [ "$#" -le 2 ] || usage
-  [ -f "$1" ] || die "no such state file: $1"
-  local line n
-  line=$(jq -r "$JQ_LIB"' trace(.)' "$1") || die "not a workflow state file: $1"
-  [ "$#" -eq 2 ] || { printf '%s\n' "$line"; return 0; }
-  [ -f "$2" ] || die "no such trace file: $2"
-  n=$(grep -c '^Workflow:' "$2")
-  if [ "$n" -ne 1 ]; then printf 'FAIL - the trace block has %s Workflow lines, expected exactly one\n' "$n"; return 1; fi
-  if [ "$(grep '^Workflow:' "$2")" = "$line" ]; then printf 'PASS - the Workflow line equals the one derived from the state file\n'
-  else printf 'FAIL - the Workflow line differs from the state file: derived "%s"\n' "$line"; return 1; fi
-}
-
 [ "$#" -ge 1 ] || usage
 cmd=$1
 shift
@@ -1227,6 +1206,5 @@ case $cmd in
   result) cmd_block result "$@" ;;
   risk) cmd_block risk "$@" ;;
   next) cmd_next "$@" ;;
-  trace) cmd_trace "$@" ;;
   *) usage ;;
 esac
