@@ -319,13 +319,10 @@ A pass is valid only for the commit it ran on; gates start in observe mode; any 
 can end with an early `change-direction` (reshape, close or escalate) instead of
 grinding on.
 
-A workflow is a JSON file validated by
-[`workflows/workflow.schema.json`](workflows/workflow.schema.json): named steps
-bound to role aliases, an input contract, an output contract (`report`,
-`result`, `verdict` or `risk`), a transition per outcome, conditional
-transitions on the risk classification and per-loop `maxIterations` with
-`onExhausted`. JSON because the repository already uses `jq` and JSON, so no
-runtime, parser or dependency is added.
+A resolved workflow is JSON validated by [`workflows/workflow.schema.json`](workflows/workflow.schema.json): named steps bound to role aliases, input and output contracts, a transition per outcome, optional risk conditions, and bounded loops with exhaustion routes.
+The five workflows that run code review share [roles, gates, loops and step definitions](workflows/shared/code-review.json); their individual JSON files list the steps in order and specify what differs.
+An empty step object uses the shared step unchanged; local fields override shared fields, and arrays are replaced as a unit.
+`research-decide`, `delegated-build` and custom workflow files without `"codeReview": true` are standalone JSON definitions.
 [`bin/fm-workflow`](bin/fm-workflow) (bash and `jq`) is the engine:
 
 | Command | Purpose |

@@ -340,7 +340,8 @@ run_check() {
       [ -n "$prog" ] || { printf 'empty check: workflow %s has no jq program' "$wf"; return; }
       file="$CONFIG_ROOT/workflows/$wf.json"
       [ -f "$file" ] || { printf 'workflow %s: no such definition (%s)' "$wf" "$file"; return; }
-      out=$(jq -e "($prog) == true" "$file" 2>&1) || printf 'workflow %s: jq did not output true: %s' "$wf" "$prog" ;;
+      out=$(workflow_definition "$file" 2>&1) && jq -e "($prog) == true" <<<"$out" >/dev/null 2>&1 \
+        || printf 'workflow %s: jq did not output true: %s' "$wf" "$prog" ;;
     role)
       local role re
       role=$(printf '%s' "$c" | jq -r '.role // ""'); re=$(printf '%s' "$c" | jq -r '.regex // ""')
@@ -372,6 +373,8 @@ cmd_eval_patterns() {
     shift 2
   done
   CONFIG_ROOT=$root
+  # shellcheck source=../workflows/load-definition.sh
+  . "$SELF_ROOT/workflows/load-definition.sh"
   [ -n "$file" ] || file="$CONFIG_ROOT/tests/evals/patterns.json"
   [ -f "$file" ] || die "no patterns file: $file"
   jq -e '(.version == 1) and (.patterns | type == "array")' "$file" >/dev/null 2>&1 || die "not a patterns file (version 1, patterns array): $file"

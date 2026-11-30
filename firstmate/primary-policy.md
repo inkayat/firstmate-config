@@ -693,8 +693,8 @@ in for verification of the actual task changes.
 
 ## 8. Workflows
 
-A workflow is a declarative state machine in `workflows/<name>.json`
-(structure: `workflows/workflow.schema.json`) that `bin/fm-workflow` executes:
+[`workflows/`](../workflows/) contains the workflow sources; see the [README](../README.md#workflows) for the shared code-review definitions.
+`bin/fm-workflow` executes the resolved JSON state machine:
 named steps, each bound to a role alias, with an input contract, an output
 contract, one transition per outcome, loop limits and gates. The engine decides
 what the definition says and records role assignments. It launches no agent,

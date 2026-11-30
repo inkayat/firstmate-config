@@ -22,6 +22,10 @@ export FM_CONFIG_ROOT="$FIX_SRC" FM_SKILLS_ROOT="$T/skills-root"
 WF="$FIX_SRC/workflows"
 S="$T/state"; mkdir -p "$S" "$T/fx"
 POLICY="$FIX_SRC/firstmate/primary-policy.md"
+# shellcheck source=../workflows/load-definition.sh
+. "$WF/load-definition.sh"
+FEATURE_DEF="$T/build-test-review.json"
+workflow_definition "$WF/build-test-review.json" > "$FEATURE_DEF" || exit 1
 
 # --- helpers ---------------------------------------------------------------------
 OUT=''
@@ -135,8 +139,8 @@ checkout_cases() {
   upstream=$(git -C "$repo" rev-parse HEAD)
 
   mkdir "$T/wfroot-lineage" &&
-    jq '.gates.answers = "enforce" | .gates.evidence = "enforce" | .loops["qa-fix"].maxIterations = 1' \
-      "$WF/$wf.json" > "$T/wfroot-lineage/$wf.json" \
+    workflow_definition "$WF/$wf.json" |
+      jq -e '.gates.answers = "enforce" | .gates.evidence = "enforce" | .loops["qa-fix"].maxIterations = 1' > "$T/wfroot-lineage/$wf.json" \
     || { bad 'cannot configure local enforce-mode fixture'; return; }
   FM_WORKFLOWS_ROOT="$T/wfroot-lineage" adv "$wf" "$st" --task 'checkout fixture'
   adv "$wf" "$st" --outcome done
@@ -301,7 +305,7 @@ assignment_scope_case() {
 # Re-run the CLI for every operation: no Captain process memory survives a round.
 assignment_cases() {
   local wf="$T/fx/build-test-review.json" st="$S/assignment/workflow.json" f="$T/assignment.md" before
-  jq '.loops["qa-fix"].maxIterations = 1' "$WF/build-test-review.json" > "$wf" || { bad 'cannot shorten the assignment fixture loop'; return; }
+  jq '.loops["qa-fix"].maxIterations = 1' "$FEATURE_DEF" > "$wf" || { bad 'cannot shorten the assignment fixture loop'; return; }
   adv "$wf" "$st" --task 'stable sessions' --role implementer=lead
   check 'assignment: a new run offers one launch for the unassigned implementer' "$(o '.assignment.next')" launch
   rres "$f" done aaaaaaa bbbbbbb
@@ -397,7 +401,7 @@ expect_invalid() {
   local label=$1 edit=$2 needle=$3 d out rc
   d="$T/fx/$(printf '%s' "$label" | tr -c 'a-z0-9' '-')"
   mkdir -p "$d"
-  jq "$edit" "$WF/build-test-review.json" > "$d/build-test-review.json"
+  jq "$edit" "$FEATURE_DEF" > "$d/build-test-review.json"
   out=$("$W" validate "$d/build-test-review.json" 2>&1); rc=$?
   check "validate rejects $label: exit 1" "$rc" 1
   has "validate rejects $label: says why" "$out" "$needle"
@@ -415,10 +419,11 @@ has 'validate reports delegated-build' "$out" 'delegated-build.json (v1, 3 steps
 check 'the schema file is valid JSON' "$(jq -r .title "$WF/workflow.schema.json")" 'FirstMate workflow definition'
 for f in "$WF"/*.json; do
   case $(basename "$f") in workflow.schema.json|selection.json) continue ;; esac
-  check "$(basename "$f"): name equals the file name" "$(jq -r .name "$f")" "$(basename "$f" .json)"
-  check "$(basename "$f"): the review and verification loops cap at 3 rounds" "$(jq -r '[.loops[] | select(.onExhausted | type == "object") | .maxIterations] | unique | map(tostring) | join(",")' "$f")" "$(jq -e '[.loops[] | select(.onExhausted | type == "object")] | length > 0' "$f" >/dev/null && echo 3 || echo '')"
+  def=$(workflow_definition "$f") || { bad "cannot resolve $f"; continue; }
+  check "$(basename "$f"): name equals the file name" "$(jq -r .name <<<"$def")" "$(basename "$f" .json)"
+  check "$(basename "$f"): the review and verification loops cap at 3 rounds" "$(jq -r '[.loops[] | select(.onExhausted | type == "object") | .maxIterations] | unique | map(tostring) | join(",")' <<<"$def")" "$(jq -e '[.loops[] | select(.onExhausted | type == "object")] | length > 0' <<<"$def" >/dev/null && echo 3 || echo '')"
   check "$(basename "$f"): every report, result and verdict step routes change-direction (a wrong approach is raised early)" \
-    "$(jq -r '[.steps | to_entries[] | select(.value.kind == "work" and .value.output != "risk") | select(.value.on | has("change-direction") | not) | .key] | join(",")' "$f")" ''
+    "$(jq -r '[.steps | to_entries[] | select(.value.kind == "work" and .value.output != "risk") | select(.value.on | has("change-direction") | not) | .key] | join(",")' <<<"$def")" ''
 done
 lst=$("$W" list)
 for w in $ALL; do has "list names $w" "$lst" "$w v"; done
@@ -475,10 +480,60 @@ expect_invalid 'a list of alternatives whose first one has no when' '.steps.revi
 expect_invalid 'a when outside a list' '.steps.qa.on.pass = {to: "review", when: {security: ["required"]}}' 'when is only meaningful in a list of alternatives'
 expect_invalid 'an unknown gate' '.gates.vibes = "enforce"' 'must be one of evidence, answers, commit, coverage'
 expect_invalid 'a gate mode that is neither observe nor enforce' '.gates.commit = "maybe"' 'must be one of observe, enforce'
-printf '{ not json\n' > "$T/fx/bad.json"
-check 'validate rejects a file that is not JSON' "$("$W" validate "$T/fx/bad.json" 2>&1 | grep -c 'not valid JSON')" 1
+# Keep the parser location on stderr for next/check, not in validate's summary.
+mkdir -p "$T/wfroot-bad-json"
+cp -R "$WF/." "$T/wfroot-bad-json/"
+bad_json="$T/wfroot-bad-json/zz-broken.json"
+printf '{ not json\n' > "$bad_json"
+parse_error=$(jq -c . "$bad_json" 2>&1 >/dev/null) || :
+for name in "$bad_json" zz-broken; do
+  out=$(FM_WORKFLOWS_ROOT="$T/wfroot-bad-json" "$W" next "$name" "$S/bad-json.json" --task t 2>"$T/bad-json.err"); rc=$?
+  check "next rejects malformed JSON ($name)" "$rc:$out" '1:'
+  check "next reports the parser location before the workflow error ($name)" "$(cat "$T/bad-json.err")" \
+    "$parse_error"$'\n'"fm-workflow: not valid JSON: $bad_json"
+done
+out=$(FM_WORKFLOWS_ROOT="$T/wfroot-bad-json" "$W" check 2>"$T/bad-json.err"); rc=$?
+check 'check rejects malformed JSON' "$rc" 1
+has 'check prints the workflow failure summary on stdout' "$out" 'FAIL - workflow zz-broken: not valid JSON'
+check 'check prints the parser location once on stderr' "$(cat "$T/bad-json.err")" "$parse_error"
+out=$("$W" validate "$bad_json" 2>"$T/bad-json.err"); rc=$?
+check 'validate rejects malformed JSON with only the summary' "$rc:$out" "1:FAIL - $bad_json: not valid JSON"
+check 'validate keeps malformed JSON diagnostics off stderr' "$(cat "$T/bad-json.err")" ''
+# A non-workflow stream still reaches the original file-backed role check.
+for data in 'null' '{} {}'; do
+  printf '%s\n' "$data" > "$bad_json"
+  FM_WORKFLOWS_ROOT="$T/wfroot-bad-json" "$W" check > "$T/bad-json.out" 2> "$T/bad-json.err"
+  check "check rejects $data as a workflow" "$?" 1
+  if [ "$data" = null ]; then locations=1; else locations=2; fi
+  check "check reports the source path and original line for $data" \
+    "$(grep -Fc "$bad_json:1)" "$T/bad-json.err")" "$locations"
+done
+printf '{"roles":{"fixture":"chore"}}\n{ broken\n' > "$bad_json"
+out=$(FM_WORKFLOWS_ROOT="$T/wfroot-bad-json" "$W" check 2> "$T/bad-json.err"); rc=$?
+check 'check rejects a broken stream after a role binding' "$rc" 1
+has 'check counts roles from the valid prefix before a parse error' "$out" \
+  'FAIL - manifest role chore: marked adhoc but a workflow binds it or a bound role calls it'
 out=$("$W" validate no-such-workflow 2>&1); rc=$?
 check 'validate of an unknown workflow fails' "$rc" 1
+mkdir -p "$T/wfroot-missing-shared"
+cp "$WF/build-test-review.json" "$WF/research-decide.json" "$T/wfroot-missing-shared/"
+out=$(FM_WORKFLOWS_ROOT="$T/wfroot-missing-shared" "$W" validate build-test-review research-decide 2>&1); rc=$?
+check 'validate rejects a code-review workflow without the shared definition' "$rc" 1
+has 'validate names the missing shared definition' "$out" 'shared/code-review.json'
+has 'validate still accepts a standalone workflow in the same directory' "$out" 'research-decide.json (v1, 5 steps'
+# The shared file must contain one object, not a stream or an array of objects.
+shared_root="$T/wfroot-missing-shared"
+mkdir -p "$shared_root/shared"
+shared_file="$shared_root/shared/code-review.json"
+for shape in 'two objects' 'an array'; do
+  case $shape in
+    'two objects') { cat "$WF/shared/code-review.json"; printf '%s\n' '{"gates":{"commit":"enforce"}}'; } > "$shared_file" ;;
+    'an array') jq '[.]' "$WF/shared/code-review.json" > "$shared_file" ;;
+  esac
+  out=$(FM_WORKFLOWS_ROOT="$shared_root" "$W" validate build-test-review 2>&1); rc=$?
+  check "validate rejects a shared definition containing $shape" "$rc" 1
+  has "validate explains the shared definition shape for $shape" "$out" 'expected one shared code-review object'
+done
 # One engine, no names in it: the definitions bind steps to roles only through the roles map.
 check 'the engine hard-codes no step name or role name' "$(grep -vE '^[[:space:]]*#' "$W" | grep -vE 'layer must be|is not a known mode' | grep -nE '"(qa|implement|review|classify|ship|plan|security|verify-review|step-back|redirect)"|senior-fullstack|code-reviewer|planner|risk-classifier|finding-verifier' || true)" ''
 
@@ -873,7 +928,7 @@ st_impl $BTR "$st" bbbbbbb ccccccc '[]'
 check '3i: observe: a fix that leaves a handed id unanswered is let through, logged' "$(jq -c '.history[-1].gates | map(.gate)' "$st")" '["answers"]'
 # enforce: the step is sent back with the problems; after two blocks of one gate the third is let through (escaped)
 mkdir -p "$T/wfroot-enf" "$S/enf"
-jq '.gates.commit = "enforce" | .gates.evidence = "enforce"' "$WF/build-test-review.json" > "$T/wfroot-enf/build-test-review.json"
+jq '.gates.commit = "enforce" | .gates.evidence = "enforce"' "$FEATURE_DEF" > "$T/wfroot-enf/build-test-review.json"
 export FM_WORKFLOWS_ROOT="$T/wfroot-enf"
 st=$S/enf/workflow.json
 st_start $BTR "$st" 'TASK-ENF'
@@ -1064,7 +1119,7 @@ adv $BTR "$S/old-engine.json"
 check 'a state file from before this engine is refused with an instruction' "$RC" 1
 has '... naming the engine marker' "$OUT" 'predates engine'
 # the state pins the definition it started with
-mkdir -p "$T/wfroot-a"; cp "$WF/build-test-review.json" "$T/wfroot-a/"
+mkdir -p "$T/wfroot-a"; cp "$FEATURE_DEF" "$T/wfroot-a/"
 export FM_WORKFLOWS_ROOT="$T/wfroot-a"
 adv $BTR "$S/pinned.json" --task 'TASK-P'
 jq '.steps.implement.on.done = "qa" | .version = 3' "$T/wfroot-a/build-test-review.json" > "$T/wfroot-a/x.json" && mv "$T/wfroot-a/x.json" "$T/wfroot-a/build-test-review.json"
@@ -1116,7 +1171,7 @@ out=$("$W" next $BTR "$S/swap3.json" --task x --role nonsense=lead 2>&1); rc=$?
 check '4: --role naming an alias the workflow does not have is refused' "$rc" 1
 has '4: ... naming the alias' "$out" 'no role alias "nonsense"'
 # the role skill budget the roles lint enforces holds for the roles the workflows bind
-for role in $(jq -r '.roles[]' "$WF"/*.json 2>/dev/null | sort -u); do
+for role in $(for name in $ALL; do workflow_definition "$WF/$name.json"; done | jq -r '.roles[]' | sort -u); do
   [ "$("$FIX_SRC/bin/fm-role-handoff" --skills "$role" | grep -c .)" -le 3 ] && ok "4: role $role stays within the skill budget" || bad "4: role $role exceeds the skill budget"
 done
 check '4: the qa role loads exactly one skill' "$("$FIX_SRC/bin/fm-role-handoff" --skills qa)" verification-before-completion

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # fm-workflow - the small deterministic engine behind firstmate/primary-policy.md
-# section 8 (workflows). A workflow is a declarative state machine in
+# section 8 (workflows). It executes a state machine resolved from
 # workflows/<name>.json (schema: workflows/workflow.schema.json): named steps,
 # each bound to a role alias, with an input contract, an output contract and a
 # transition per outcome, plus loop limits. This command decides only what the
@@ -74,6 +74,8 @@ die() { printf 'fm-workflow: %s\n' "$*" >&2; exit 1; }
 usage() { sed -n '/^# Usage:/,/^# The state file/p' "$self" | sed 's/^# \{0,1\}//' | sed '$d' >&2; exit 2; }
 command -v jq >/dev/null 2>&1 || die 'jq is required'
 [ -f "$SCHEMA" ] || die "schema not found: $SCHEMA"
+# shellcheck source=../workflows/load-definition.sh
+. "$SELF_ROOT/workflows/load-definition.sh"
 
 # --- 1. structural validation: a jq evaluator for the subset of JSON Schema the
 # schema uses (type, enum, const, pattern, min/max, required, properties,
@@ -800,6 +802,17 @@ validate_json() {
   return 0
 }
 
+validate_file() { # <expected-name> <path> - prints the resolved definition or its errors
+  local def
+  def=$(workflow_definition "$2" 2>&1) || {
+    [ "$?" -ne 2 ] || def='not valid JSON'
+    printf '%s\n' "$def"
+    return 1
+  }
+  validate_json "$1" <<<"$def" || return
+  printf '%s\n' "$def"
+}
+
 def_file() { # <name|path> -> path
   case $1 in */*|*.json) printf '%s\n' "$1" ;; *) printf '%s/%s.json\n' "$WORKFLOWS_ROOT" "$1" ;; esac
 }
@@ -811,15 +824,15 @@ is_definition() { # <path> - a workflow definition, not the schema or the select
 
 cmd_validate() {
   [ "$#" -ge 1 ] || usage
-  local arg file errs rc=0 name
+  local arg file def rc=0 name
   for arg in "$@"; do
     file=$(def_file "$arg")
     [ -f "$file" ] || { printf 'FAIL - %s: no such workflow definition\n' "$arg"; rc=1; continue; }
     name=$(basename "$file" .json)
-    if errs=$(validate_json "$name" < "$file"); then
-      printf 'ok   - %s (%s)\n' "$file" "$(jq -r '"v\(.version), \(.steps | length) steps, loops: \(.loops | keys | join(", ") | if . == "" then "none" else . end)"' "$file")"
+    if def=$(validate_file "$name" "$file"); then
+      printf 'ok   - %s (%s)\n' "$file" "$(jq -r '"v\(.version), \(.steps | length) steps, loops: \(.loops | keys | join(", ") | if . == "" then "none" else . end)"' <<<"$def")"
     else
-      printf '%s\n' "$errs" | while IFS= read -r line; do printf 'FAIL - %s: %s\n' "$file" "$line"; done
+      printf '%s\n' "$def" | while IFS= read -r line; do printf 'FAIL - %s: %s\n' "$file" "$line"; done
       rc=1
     fi
   done
@@ -911,7 +924,7 @@ cmd_check() {
     is_definition "$f" || continue
     n=$((n + 1))
     wf=$(basename "$f" .json)
-    if errs=$(validate_json "$wf" < "$f"); then printf 'ok   - workflow %s validates\n' "$wf"
+    if errs=$(validate_file "$wf" "$f"); then printf 'ok   - workflow %s validates\n' "$wf"
     else printf '%s\n' "$errs" | while IFS= read -r line; do printf 'FAIL - workflow %s: %s\n' "$wf" "$line"; done; rc=1; fi
   done
   [ "$n" -gt 0 ] || fail "no workflows in $WORKFLOWS_ROOT"
@@ -951,10 +964,16 @@ cmd_check() {
     esac
   done
   [ "$rc" -ne 0 ] || printf 'ok   - every role lists its tools; frontmatter spawns match the manifest\n'
+  local bound_roles='.roles | to_entries[] | {r: .value}'
   errs=$(for f in "$WORKFLOWS_ROOT"/*.json; do
       [ -f "$f" ] || continue
       is_definition "$f" || continue
-      jq -c '.roles | to_entries[] | {r: .value}' "$f"
+      if workflow_uses_code_review "$f" 2>/dev/null; then
+        workflow_definition "$f" 2>/dev/null | jq -c "$bound_roles"
+      else
+        # File-backed jq preserves source locations and emits roles before a later parse error.
+        jq -c "$bound_roles" "$f"
+      fi
     done | jq -rs --argjson m "$manifest" '
       ([.[].r] | unique) as $bound
       | ($bound | map(. as $b | ($m[$b].spawns // [])[]) | unique) as $spawned
@@ -1080,7 +1099,13 @@ cmd_next() (
     [ "$have_task" -eq 1 ] && [ -n "$task" ] || die 'the state file does not exist: --task <text> is required to start the workflow'
     file=$(def_file "$wf")
     [ -f "$file" ] || die "no such workflow: $wf"
-    defjson=$(jq -c . "$file") || die "not valid JSON: $file"
+    defjson=$(workflow_definition "$file" 2>&1) || {
+      if [ "$?" -eq 2 ]; then
+        printf '%s\n' "$defjson" >&2
+        die "not valid JSON: $file"
+      fi
+      die "$defjson: $file"
+    }
     while IFS= read -r sw; do
       [ -n "$sw" ] || continue
       defjson=$(printf '%s' "$defjson" | jq -c --arg a "${sw%%=*}" --arg r "${sw#*=}" 'if (.roles | has($a)) then .roles[$a] = $r else error("no such role alias") end') \
