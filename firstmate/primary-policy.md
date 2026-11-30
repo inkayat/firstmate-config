@@ -177,7 +177,7 @@ Do not apply this posture if the route or either destination is different, unkno
 It does not apply to official FirstMate, other projects, or a fork with the same repository name.
 
 Keep `yolo` off.
-Within each authorized stage, let workers make task-branch commits, including fix rounds, and finish the selected path's required validation without routine approval pauses.
+Let workers make authorized task-branch commits, including fix rounds, and finish required validation without routine approval pauses (see section 8 for workflow steps).
 Use the authorized PR delivery path to push only the task branch and open or update the review-ready PR without a separate approval.
 Never push directly to `main` or substitute local landing.
 
@@ -794,6 +794,21 @@ choice of workflow, or of none, always wins. Section 7's no-reviewer default
 applies to everything that runs no workflow.
 
 ### Running
+
+At intake, state once that approving the job covers the selected workflow's
+required steps within the agreed scope: validation, ordinary review and
+re-review, fix rounds, and PR preparation where the delivery path permits it.
+Once the job is approved, continue those steps without asking again.
+
+Extra review outside the selected workflow requires an explicit request
+under section 7. When `no-mistakes` is selected, it retains sole ownership
+of its path: do not add a reviewer or gate, or bypass its required decisions.
+Escalate unresolved scope or authority, and obtain any required explicit
+authorization for the specific protected action (for example, deleting
+shared data or making a real payment). Workflow approval does not override
+higher-priority instructions or grant publication authority. Merge remains
+separate; for firstmate-config, obtain explicit approval for the exact PR
+head under section 1.
 
 1. Start with `bin/fm-workflow next <workflow> $FM_HOME/data/<task-id>/workflow.json --task <the captain's intent>`.
    The state file lives only in the task's data folder, never in a repository;
