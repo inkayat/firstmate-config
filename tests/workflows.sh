@@ -499,6 +499,20 @@ check 'check prints the parser location once on stderr' "$(cat "$T/bad-json.err"
 out=$("$W" validate "$bad_json" 2>"$T/bad-json.err"); rc=$?
 check 'validate rejects malformed JSON with only the summary' "$rc:$out" "1:FAIL - $bad_json: not valid JSON"
 check 'validate keeps malformed JSON diagnostics off stderr' "$(cat "$T/bad-json.err")" ''
+# A non-workflow stream still reaches the original file-backed role check.
+for data in 'null' '{} {}'; do
+  printf '%s\n' "$data" > "$bad_json"
+  FM_WORKFLOWS_ROOT="$T/wfroot-bad-json" "$W" check > "$T/bad-json.out" 2> "$T/bad-json.err"
+  check "check rejects $data as a workflow" "$?" 1
+  if [ "$data" = null ]; then locations=1; else locations=2; fi
+  check "check reports the source path and original line for $data" \
+    "$(grep -Fc "$bad_json:1)" "$T/bad-json.err")" "$locations"
+done
+printf '{"roles":{"fixture":"chore"}}\n{ broken\n' > "$bad_json"
+out=$(FM_WORKFLOWS_ROOT="$T/wfroot-bad-json" "$W" check 2> "$T/bad-json.err"); rc=$?
+check 'check rejects a broken stream after a role binding' "$rc" 1
+has 'check counts roles from the valid prefix before a parse error' "$out" \
+  'FAIL - manifest role chore: marked adhoc but a workflow binds it or a bound role calls it'
 out=$("$W" validate no-such-workflow 2>&1); rc=$?
 check 'validate of an unknown workflow fails' "$rc" 1
 mkdir -p "$T/wfroot-missing-shared"

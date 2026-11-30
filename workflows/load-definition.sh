@@ -1,5 +1,9 @@
 # shellcheck shell=bash
 
+workflow_uses_code_review() {
+  jq -es 'length == 1 and (.[0] | type == "object" and .codeReview == true)' "$@" >/dev/null
+}
+
 # Print a complete workflow definition. Only the five code-review sources opt
 # into the fixed shared file; standalone definitions never read it.
 # On failure, pass through jq's stderr and return 2 for source parsing or 1
@@ -7,7 +11,7 @@
 workflow_definition() {
   local file=$1 definition
   definition=$(jq -c . "$file") || return 2
-  if ! jq -e 'type == "object" and .codeReview == true' <<<"$definition" >/dev/null; then
+  if ! workflow_uses_code_review <<<"$definition"; then
     printf '%s\n' "$definition"
     return
   fi

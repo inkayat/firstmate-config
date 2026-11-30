@@ -964,13 +964,15 @@ cmd_check() {
     esac
   done
   [ "$rc" -ne 0 ] || printf 'ok   - every role lists its tools; frontmatter spawns match the manifest\n'
+  local bound_roles='.roles | to_entries[] | {r: .value}'
   errs=$(for f in "$WORKFLOWS_ROOT"/*.json; do
       [ -f "$f" ] || continue
       is_definition "$f" || continue
-      if wf=$(workflow_definition "$f" 2>&1); then
-        jq -c '.roles | to_entries[] | {r: .value}' <<<"$wf"
-      elif [ "$?" -eq 2 ]; then
-        printf '%s\n' "$wf" >&2
+      if workflow_uses_code_review "$f" 2>/dev/null; then
+        workflow_definition "$f" 2>/dev/null | jq -c "$bound_roles"
+      else
+        # File-backed jq preserves source locations and emits roles before a later parse error.
+        jq -c "$bound_roles" "$f"
       fi
     done | jq -rs --argjson m "$manifest" '
       ([.[].r] | unique) as $bound
