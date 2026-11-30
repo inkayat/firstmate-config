@@ -804,7 +804,11 @@ validate_json() {
 
 validate_file() { # <expected-name> <path> - prints the resolved definition or its errors
   local def
-  def=$(workflow_definition "$2" 2>&1) || { printf '%s\n' "$def"; return 1; }
+  def=$(workflow_definition "$2" 2>&1) || {
+    [ "$?" -ne 2 ] || def='not valid JSON'
+    printf '%s\n' "$def"
+    return 1
+  }
   validate_json "$1" <<<"$def" || return
   printf '%s\n' "$def"
 }
@@ -963,7 +967,11 @@ cmd_check() {
   errs=$(for f in "$WORKFLOWS_ROOT"/*.json; do
       [ -f "$f" ] || continue
       is_definition "$f" || continue
-      workflow_definition "$f" 2>/dev/null | jq -c '.roles | to_entries[] | {r: .value}'
+      if wf=$(workflow_definition "$f" 2>&1); then
+        jq -c '.roles | to_entries[] | {r: .value}' <<<"$wf"
+      elif [ "$?" -eq 2 ]; then
+        printf '%s\n' "$wf" >&2
+      fi
     done | jq -rs --argjson m "$manifest" '
       ([.[].r] | unique) as $bound
       | ($bound | map(. as $b | ($m[$b].spawns // [])[]) | unique) as $spawned
@@ -1089,7 +1097,13 @@ cmd_next() (
     [ "$have_task" -eq 1 ] && [ -n "$task" ] || die 'the state file does not exist: --task <text> is required to start the workflow'
     file=$(def_file "$wf")
     [ -f "$file" ] || die "no such workflow: $wf"
-    defjson=$(workflow_definition "$file" 2>&1) || die "$defjson: $file"
+    defjson=$(workflow_definition "$file" 2>&1) || {
+      if [ "$?" -eq 2 ]; then
+        printf '%s\n' "$defjson" >&2
+        die "not valid JSON: $file"
+      fi
+      die "$defjson: $file"
+    }
     while IFS= read -r sw; do
       [ -n "$sw" ] || continue
       defjson=$(printf '%s' "$defjson" | jq -c --arg a "${sw%%=*}" --arg r "${sw#*=}" 'if (.roles | has($a)) then .roles[$a] = $r else error("no such role alias") end') \

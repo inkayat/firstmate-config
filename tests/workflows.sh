@@ -480,8 +480,25 @@ expect_invalid 'a list of alternatives whose first one has no when' '.steps.revi
 expect_invalid 'a when outside a list' '.steps.qa.on.pass = {to: "review", when: {security: ["required"]}}' 'when is only meaningful in a list of alternatives'
 expect_invalid 'an unknown gate' '.gates.vibes = "enforce"' 'must be one of evidence, answers, commit, coverage'
 expect_invalid 'a gate mode that is neither observe nor enforce' '.gates.commit = "maybe"' 'must be one of observe, enforce'
-printf '{ not json\n' > "$T/fx/bad.json"
-check 'validate rejects a file that is not JSON' "$("$W" validate "$T/fx/bad.json" 2>&1 | grep -c 'not valid JSON')" 1
+# Keep the parser location on stderr for next/check, not in validate's summary.
+mkdir -p "$T/wfroot-bad-json"
+cp -R "$WF/." "$T/wfroot-bad-json/"
+bad_json="$T/wfroot-bad-json/zz-broken.json"
+printf '{ not json\n' > "$bad_json"
+parse_error=$(jq -c . "$bad_json" 2>&1 >/dev/null) || :
+for name in "$bad_json" zz-broken; do
+  out=$(FM_WORKFLOWS_ROOT="$T/wfroot-bad-json" "$W" next "$name" "$S/bad-json.json" --task t 2>"$T/bad-json.err"); rc=$?
+  check "next rejects malformed JSON ($name)" "$rc:$out" '1:'
+  check "next reports the parser location before the workflow error ($name)" "$(cat "$T/bad-json.err")" \
+    "$parse_error"$'\n'"fm-workflow: not valid JSON: $bad_json"
+done
+out=$(FM_WORKFLOWS_ROOT="$T/wfroot-bad-json" "$W" check 2>"$T/bad-json.err"); rc=$?
+check 'check rejects malformed JSON' "$rc" 1
+has 'check prints the workflow failure summary on stdout' "$out" 'FAIL - workflow zz-broken: not valid JSON'
+check 'check prints the parser location once on stderr' "$(cat "$T/bad-json.err")" "$parse_error"
+out=$("$W" validate "$bad_json" 2>"$T/bad-json.err"); rc=$?
+check 'validate rejects malformed JSON with only the summary' "$rc:$out" "1:FAIL - $bad_json: not valid JSON"
+check 'validate keeps malformed JSON diagnostics off stderr' "$(cat "$T/bad-json.err")" ''
 out=$("$W" validate no-such-workflow 2>&1); rc=$?
 check 'validate of an unknown workflow fails' "$rc" 1
 mkdir -p "$T/wfroot-missing-shared"
