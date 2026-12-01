@@ -1,8 +1,8 @@
 # shellcheck shell=bash
-# fm-captain-lib.sh - shared Captain harness and model availability owner.
+# fm-captain-lib.sh - shared Captain startup preflights.
 #
-# Sourced by bin/fm. Harness selection never
-# changes worker routing. Availability probes are non-billable; only a known
+# Sourced by bin/fm and install.sh. Harness selection never changes worker
+# routing. Model availability probes are non-billable; only a known
 # UNAVAILABLE candidate is skipped. Callers set FIRSTMATE_ROOT before init.
 #
 # model_availability <model> <effort> prints "STATE<TAB>reason" where STATE is
@@ -14,6 +14,51 @@
 # zero-inference `claude auth status` preflight instead - the corrected
 # semantics documented in README.md "Captain startup model". Do not add a
 # second detector or a paid probe for this provider.
+
+# Print the selected backend and the existing home pin (if any), separated by
+# a space. Use only upstream's explicit selection and presence checks: runtime
+# detection or version checks can invoke the backend. Isolate upstream globals.
+captain_backend_preflight() ( # <firstmate-root> <config-dir> <explicit-backend> <source-label>
+  local lib="$1/bin/fm-backend.sh" config="$2" explicit="$3" source_label="$4"
+  local home_pin backend required tool missing='' tools
+  local FM_CONFIG_OVERRIDE="$config"
+  if [ ! -r "$lib" ]; then
+    printf 'cannot check backend tools: missing or unreadable %s\n' "$lib" >&2
+    return 1
+  fi
+  # shellcheck source=/dev/null
+  if ! . "$lib" >/dev/null 2>&1 ||
+     ! declare -F fm_backend_explicit_name fm_backend_required_tools fm_backend_required_tool_available >/dev/null; then
+    printf 'cannot check backend tools: unsupported FirstMate backend contract at %s\n' "$lib" >&2
+    return 1
+  fi
+  if { [ -e "$config/backend" ] || [ -L "$config/backend" ]; } &&
+     { [ ! -f "$config/backend" ] || [ ! -r "$config/backend" ]; }; then
+    printf 'cannot read backend pin: %s\n' "$config/backend" >&2
+    return 1
+  fi
+  home_pin=$(FM_BACKEND= fm_backend_explicit_name) || home_pin=
+  if [ -n "$explicit" ] && [ -n "$home_pin" ] && [ "$explicit" != "$home_pin" ]; then
+    printf "%s selects '%s' but conflicts with %s (selects '%s'); make the pins agree explicitly\n" \
+      "$source_label" "$explicit" "$config/backend" "$home_pin" >&2
+    return 1
+  fi
+  backend=${explicit:-${home_pin:-hc}}
+  if ! [[ $backend =~ ^[a-zA-Z0-9_-]+$ ]] ||
+     ! required=$(fm_backend_required_tools "$backend" 2>/dev/null); then
+    printf "unknown backend '%s' or unsupported toolchain contract at %s\n" "$backend" "$lib" >&2
+    return 1
+  fi
+  IFS=' ' read -r -a tools <<< "$required"
+  for tool in ${tools[@]+"${tools[@]}"}; do
+    fm_backend_required_tool_available "$backend" "$tool" >/dev/null 2>&1 || missing="${missing:+$missing, }$tool"
+  done
+  if [ -n "$missing" ]; then
+    printf "backend '%s' is missing required tools: %s\n" "$backend" "$missing" >&2
+    return 1
+  fi
+  printf '%s %s\n' "$backend" "$home_pin"
+)
 
 captain_harness_init() { # [omp|pi]; defaults only here (Pi; OMP is explicit)
   CAPTAIN_HARNESS=${1:-pi}

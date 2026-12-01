@@ -4,7 +4,7 @@
 # Everything lives under one mktemp directory removed on exit: a scrubbed HOME,
 # TMPDIR and Git config, private bare remotes standing in for official
 # FirstMate, a pinned external skill pack and this standalone repository, and
-# inert `pi`, `omp` and `herdr` stubs that only answer the launcher's
+# inert `pi`, `omp` and runtime stubs that only answer the launcher's
 # availability probes and record how they were called. No network, real
 # harness, real home or real Herdr is reached.
 set -u
@@ -24,7 +24,7 @@ export GIT_ALLOW_PROTOCOL=file GIT_CEILING_DIRECTORIES="$T"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0
 export GIT_AUTHOR_NAME=Fixture GIT_AUTHOR_EMAIL=fixture@example.invalid
 export GIT_COMMITTER_NAME=Fixture GIT_COMMITTER_EMAIL=fixture@example.invalid
-export HARNESS_LOG="$T/harness.log" HERDR_LOG="$T/herdr.log"
+export HARNESS_LOG="$T/harness.log" HERDR_LOG="$T/herdr.log" HC_LOG="$T/hc.log"
 mkdir -p "$HOME" "$TMPDIR" "$T/stubs" "$T/remotes"
 
 # Availability probes answer as an authenticated catalog would; any other call
@@ -57,6 +57,8 @@ fi
 } > "$HARNESS_LOG"
 SH
 printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "$HERDR_LOG"\n' > "$T/stubs/herdr"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "$HC_LOG"\n' > "$T/stubs/hc"
+printf '#!/bin/sh\nexit 1\n' > "$T/stubs/treehouse"
 printf '#!/bin/sh\nexit 1\n' > "$T/stubs/claude"
 chmod +x "$T/stubs/"*
 for binary in git jq python3; do
@@ -139,12 +141,30 @@ remote_tip() { git -C "$1" rev-parse refs/heads/main; }
 # at its pin, as an earlier install would leave it, so no network is needed.
 make_world() {
   local s="$T/seed-official" p="$T/seed-pack" d="$T/seed-firstmate-config" official_sha pack_sha
-  mkdir -p "$s/.pi/extensions" "$s/.omp/extensions" "$p/skills/demo-method" "$p/references" "$d"
+  mkdir -p "$s/bin" "$s/.pi/extensions" "$s/.omp/extensions" "$p/skills/demo-method" "$p/references" "$d"
   printf 'official firstmate\n' > "$s/AGENTS.md"
   for f in .pi/extensions/fm-primary-pi-watch.ts .pi/extensions/fm-primary-turnend-guard.ts \
     .omp/extensions/fm-primary-omp-watch.ts .omp/extensions/fm-primary-turnend-guard.ts; do
     printf '// fixture\n' > "$s/$f"
   done
+  # Stand-in for upstream's read-only explicit selection and toolchain seams.
+  cat > "$s/bin/fm-backend.sh" <<'SH'
+FM_BACKEND_CONFIG_DIR="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
+FM_HOME=/must-not-escape-upstream-preflight
+fm_backend_explicit_name() {
+  if [ -n "${FM_BACKEND:-}" ]; then printf '%s\n' "$FM_BACKEND"; return; fi
+  [ -f "$FM_BACKEND_CONFIG_DIR/backend" ] || return 1
+  awk '{ gsub(/[[:space:]]/, ""); if (length) { print; found=1; exit } }
+       END { if (!found) exit 1 }' "$FM_BACKEND_CONFIG_DIR/backend"
+}
+fm_backend_required_tools() {
+  case "$1" in
+    hc|herdr) printf '%s jq treehouse\n' "$1" ;;
+    *) return 1 ;;
+  esac
+}
+fm_backend_required_tool_available() { command -v "$2" >/dev/null 2>&1; }
+SH
   seed_remote "$OFFICIAL_REMOTE" "$s"
   official_sha=$(remote_tip "$OFFICIAL_REMOTE")
 

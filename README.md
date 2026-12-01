@@ -12,10 +12,13 @@ credentials and operational state stay outside this repository.
 Use a persistent standalone checkout: the installer links live commands and
 configuration back to it. **Do not install from a disposable task worktree.**
 
-Have `git`, `pi`, `omp`, and `herdr` on `PATH`; the installer checks them but
-does not install them. `jq`, `treehouse`, `gh`, and `bun` are needed for full
-fleet behavior. Configure provider authentication in the harness you intend to
-use; the installer never stores credentials.
+Have `git`, `pi`, and `omp` on `PATH`. An unpinned installation selects
+FirstMate's experimental `hc` backend: it needs Herdr Core 0.1.14 or newer,
+`jq`, and `treehouse`. A classic `herdr` pin instead needs `herdr`, `jq`, and
+`treehouse`. See [upstream's hc setup](https://github.com/kunchenguid/firstmate/blob/main/docs/hc-backend.md#setup)
+for Core installation and binary resolution. `gh` and `bun` are needed for
+full fleet behavior. Configure provider authentication in the harness you
+intend to use; this installer installs no runtime tools and stores no credentials.
 
 ```sh
 git clone https://github.com/inkayat/firstmate-config.git
@@ -23,16 +26,28 @@ cd firstmate-config
 ./install.sh
 ```
 
-[`install.sh`](install.sh) creates the operational home, selects Herdr, writes
-`~/.config/firstmate-config/env`, links the routing profile, shared skills and
-OMP role agents, and installs the `fm` link under `~/.local/bin`. Add that
-directory to `PATH`. Installation requires this directory to be the Git root;
-a nested dotfiles copy is refused before machine state is touched.
+[`install.sh`](install.sh) creates the operational home, records the backend
+in `~/.config/firstmate-config/env` and `$FM_HOME/config/backend`, links the
+routing profile, shared skills and OMP role agents, and installs the `fm` link
+under `~/.local/bin`. Add that directory to `PATH`. Installation requires this
+directory to be the Git root; a nested dotfiles copy is refused before machine
+state is touched.
 
 If FirstMate is missing, installation clones the manifest's official branch at
 the validated commit and tracks that branch. An existing checkout is reported,
 never updated or switched by the installer. Re-running installation reconciles
 machine state; foreign links are reported as failures and never overwritten.
+
+Reconciliation preserves an existing backend pin, including classic `herdr`.
+If only one file has a pin, it supplies the backend for both. If the pins
+disagree, the installer names both and stops without rewriting either.
+The installer reads literal assignments in the generated env file without
+executing it. Reconciliation removes obsolete vault fields from older
+installer-generated files; custom shell code is refused rather than replaced.
+The installer and launcher use FirstMate's tool presence checks for the
+selected backend. A missing tool is an error, not a reason to choose a
+different backend. The Core version and protocol checks happen upstream at
+spawn, not during install or `fm --check`.
 
 ```sh
 ./install.sh --verify   # read-only drift report
@@ -60,12 +75,12 @@ an `update` option.
 
 ```text
 fm → Pi Captain (default) or OMP Captain (--harness omp)
-   → official FirstMate → Herdr → Pi / OMP workers
+   → official FirstMate → selected runtime backend → Pi / OMP workers
 ```
 
-FirstMate owns task lifecycle, delegation and worktree isolation; Herdr owns
-runtime sessions. Captain harness/model selection and worker routing are
-independent.
+FirstMate owns task lifecycle, delegation and worktree isolation. Classic
+Herdr and Herdr Core provide separate runtime sessions and do not share
+endpoints. Captain harness/model selection and worker routing are independent.
 
 The Captain runs inside the FirstMate distribution checkout, not the launch
 directory. It is multi-project: each task resolves its project separately from
@@ -109,6 +124,22 @@ chain on the same harness. Raw model ids are not accepted; nothing is persisted.
 [`fm-captain-lib.sh`](firstmate/fm-captain-lib.sh) is the shared harness and
 availability owner.
 
+### Runtime backend
+
+The launcher sources the env file before preflight, so its `FM_BACKEND`
+assignment takes precedence over the caller's environment. With no non-empty
+`FM_BACKEND`, the launcher uses the home pin, then `hc` if unpinned. If the
+effective `FM_BACKEND` disagrees with the home pin, the launcher stops rather
+than picking one. At spawn, upstream's separately authorized per-task
+`--backend` ranks ahead of `FM_BACKEND`, then `config/backend`, then runtime
+auto-detection and upstream's `tmux` default.
+
+`hc` is experimental: upstream refuses `--secondmate` spawns on `hc`; it does
+not advertise relaunch or verified liveness for this backend. `/afk` is
+unavailable when the Captain itself runs in an hc terminal. Workers appear in
+Herdr.app only when the app is bound to the same core session (`HC_SESSION`,
+or `default` if unset). See [upstream limits](https://github.com/kunchenguid/firstmate/blob/main/docs/hc-backend.md#limits).
+
 ## Updating
 
 ```sh
@@ -120,7 +151,8 @@ either, then fast-forwards the FirstMate checkout's explicit `main` branch,
 fast-forwards this standalone firstmate-config checkout, and runs its
 `install.sh` and `install.sh --verify`. Configuration updates target this
 checkout itself, never a dotfiles parent or another project. A nested config
-root is refused. Neither command installs or updates Herdr plugins.
+root is refused. Update and reconciliation do not switch a pinned backend or
+install or update runtime tools.
 
 Both working trees must be clean and fast-forwardable with configured
 upstreams. FirstMate must
@@ -143,6 +175,22 @@ updates.
 External shared skills are pinned by commit in
 [`skills/external.lock`](skills/external.lock); `fm update` never moves a pin.
 To move one, review the upstream diff, change the sha, and commit.
+
+### Switching an existing home (separate maintenance)
+
+Updating firstmate-config does not authorize or perform a switch. For an
+explicitly approved switch, schedule a maintenance window, confirm the new
+backend's prerequisites and limits, and back up the two pin files. Set
+`$FM_HOME/config/backend` to `hc` and `FM_BACKEND="hc"` in the machine-local
+env file for that same home. From the persistent checkout, run
+`./install.sh --verify` and `fm --check`; confirm no drift and
+`FM_BACKEND=hc`. The next Captain launch picks up the new default; an existing
+Captain keeps its launch environment.
+
+To roll back the default, restore both pin files and verify again. Either
+direction affects future launches and spawns only. Historical tasks keep
+their recorded backend and endpoint; keep its tools available until those
+tasks finish. Do not migrate endpoints or stop workers as part of the switch.
 
 ### Moving a fork installation to official
 
@@ -408,7 +456,7 @@ The [firstmate-config approval posture](firstmate/policy/1-authority.md#routine-
 | This standalone checkout | Tracked policy, routing, roles, skills and launchers |
 | `FIRSTMATE_ROOT` (default `~/Developer/tools/firstmate`) | Official FirstMate distribution checkout |
 | `FM_HOME` (default `~/.firstmate`) | Project registry, preferences, task/runtime/session state and local data |
-| `~/.config/firstmate-config/env` | Machine-local path resolution |
+| `~/.config/firstmate-config/env` | Machine-local path resolution and launcher backend pin |
 | `~/.local/share/firstmate-config/skills-src` | Pinned external skill checkouts |
 
 Do not commit credentials, host paths, project knowledge or runtime data here.
@@ -417,7 +465,7 @@ Project instructions outrank global defaults.
 ## Tests
 
 Synthetic only: a throwaway `HOME`, private local Git remotes, and inert
-`pi`/`omp`/`herdr` stubs. No network, real harness or real Herdr is used.
+harness and runtime stubs. No network, real harness or real backend is used.
 
 ```sh
 bash tests/install-launch.sh

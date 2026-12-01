@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# fm - start the FirstMate Captain from anywhere, on Pi by default, over Herdr.
+# fm - start the FirstMate Captain from anywhere, on Pi by default.
 #
 #   cd ANY_DIRECTORY
 #   fm
@@ -21,8 +21,8 @@
 #                   config/ and projects/. Default ~/.firstmate, outside both
 #                   the checkout and this config repository, so no machine
 #                   state can land in tracked source.
-#   FM_BACKEND      herdr, which is first in upstream's backend precedence
-#                   (FM_BACKEND, then config/backend, then autodetect).
+#   FM_BACKEND      from the sourced env file, caller, or config/backend;
+#                   disagreements with the home pin are refused. Otherwise hc.
 #   harness         Pi by default; --harness omp selects OMP explicitly.
 #   model chain     firstmate/captain-startup-models.tsv, applied only to this
 #                   Captain launch with availability-only fallback.
@@ -97,7 +97,6 @@ CONFIG_ROOT="$(cd "$(dirname "$self")/.." && pwd)"
 
 FIRSTMATE_ROOT="${FIRSTMATE_ROOT:-$HOME/Developer/tools/firstmate}"
 FM_HOME="${FM_HOME:-$HOME/.firstmate}"
-FM_BACKEND="${FM_BACKEND:-herdr}"
 PI_BIN="${FM_PI_BIN:-pi}"
 EXT_MODE="${FM_PI_EXTENSIONS:-auto}"
 ORIGIN_CWD=$PWD
@@ -248,18 +247,21 @@ resolve_extension_mode() {
 }
 
 preflight() {
+  local selection backend_source='caller FM_BACKEND'
   [ -f "$FIRSTMATE_ROOT/AGENTS.md" ] \
     || die "no AGENTS.md under $FIRSTMATE_ROOT; run install.sh or set FIRSTMATE_ROOT"
   [ -f "$WATCH_EXT" ] || die "missing $CAPTAIN_HARNESS primary watcher extension: $WATCH_EXT"
   [ -f "$TURNEND_EXT" ] || die "missing $CAPTAIN_HARNESS primary turn-end guard: $TURNEND_EXT"
   command -v "$CAPTAIN_BIN" >/dev/null 2>&1 || die "$CAPTAIN_HARNESS executable '$CAPTAIN_BIN' is not on PATH"
   [ -f "$MODEL_CHAIN" ] || die "missing captain startup model chain: $MODEL_CHAIN"
-  [ "$FM_BACKEND" != herdr ] || command -v herdr >/dev/null 2>&1 \
-    || die "backend is herdr but the herdr CLI is not on PATH"
   # A home carrying the secondmate marker belongs to a child home; adopting it
   # as a captain home would put two identities on one lock.
   [ ! -e "$FM_HOME/.fm-secondmate-home" ] \
     || die "$FM_HOME is a secondmate home; choose another FM_HOME for a captain"
+  [ ! -f "$ENV_FILE" ] || backend_source="FM_BACKEND after loading $ENV_FILE"
+  selection=$(captain_backend_preflight "$FIRSTMATE_ROOT" "${FM_CONFIG_OVERRIDE:-$FM_HOME/config}" \
+    "${FM_BACKEND:-}" "$backend_source" 2>&1) || die "$selection"
+  FM_BACKEND=${selection%% *}
   mkdir -p "$FM_HOME/state" "$FM_HOME/data" "$FM_HOME/config" "$FM_HOME/projects" \
     || die "cannot create the operational home under $FM_HOME"
 }
@@ -341,7 +343,7 @@ export FM_CONFIG_ROOT="$CONFIG_ROOT"
 
 # Machine-local record of what this captain was actually launched with. macOS
 # refuses to show another process's environment, so without this there is no
-# honest way to confirm afterwards that the live captain got herdr, this home,
+# honest way to confirm afterwards that the live captain got this backend, home,
 # and the directory you called fm from. `exec` keeps this pid, so the recorded
 # pid is the captain's own and can be compared with the holder of state/.lock.
 # Nothing reads this file to make a decision.
