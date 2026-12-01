@@ -136,6 +136,13 @@ try:
     else:
         raise AssertionError("unrelated scratch readable")
     try:
+        with open("/dev/zero", "rb"):
+            pass
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError("unrelated device readable")
+    try:
         with socket.socket() as test_socket:
             test_socket.bind(("127.0.0.1", 0))
     except PermissionError:
@@ -162,6 +169,17 @@ PY
             else:
                 raise AssertionError("judge accepted a failed sandbox initialization")
         assert len(list(dest.glob("judge-*/scratch/proof"))) == 2, "judge executed without isolation"
+        # A plain failing executable tests startup classification without
+        # running any checker code or relying on a particular Python version.
+        with patch.object(pilot.sys, "executable", "/usr/bin/false"):
+            try:
+                pilot.judge(repo, dest)
+            except pilot.PilotError as error:
+                assert "judge isolation failed (exit 70)" in str(error), str(error)
+            else:
+                raise AssertionError("judge accepted a failed interpreter preflight")
+        assert len(list(dest.glob("judge-*/scratch/proof"))) == 2
+    print("ok - interpreter startup failure is not an acceptance verdict")
     print("ok - native judge: read-only inputs, no network bind or inherited marker, private scratch and fail-closed init")
 
 

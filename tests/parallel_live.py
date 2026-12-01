@@ -266,10 +266,12 @@ def sandbox(step, common, repo, read_only):
 JUDGE_PROFILE = '''(version 1) (allow default)
 (deny network*)
 (deny file-read*) (allow file-read-metadata)
+; Stock macOS Python needs read-only entropy to initialize hash randomization.
 (allow file-read*
     (literal "/")
     (subpath "/System") (subpath "/usr/lib") (subpath "/usr/share") (subpath "/bin")
-    (literal "/dev/null") (literal (param "PYTHON")) (subpath (param "PYTHON_BASE"))
+    (literal "/dev/null") (literal "/dev/urandom")
+    (literal (param "PYTHON")) (subpath (param "PYTHON_BASE"))
     (literal (param "CASE")) (subpath (param "REPO")) (subpath (param "KIT"))
     (subpath (param "SCRATCH")))
 (deny file-write*) (allow file-write* (subpath (param "SCRATCH")) (literal "/dev/null"))'''
@@ -291,6 +293,7 @@ def judge(repo, dest):
     command = '''
 interpreter=$1; shift
 python3() { "$interpreter" -B -S "$@"; }
+python3 -c 'pass' || exit 70
 . "$1" || exit 70
 if case_hidden "$2" "$3"; then exit 0; else exit 10; fi
 '''
