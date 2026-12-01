@@ -425,11 +425,16 @@ the start in observe mode are the improver's checklist, not tooling.
 checklist, read from the base branch by the risk classifier, QA and reviewer.
 `tests/evals.sh` scores each role or workflow change offline against fixtures of
 past failure patterns. Test and tuning may share a family, but not a source
-run or a recorded output. The fixture integrity check uses `source` for the
-run identity; the generic `synthetic` label does not identify a run. Replay
-counts only blocking findings on clean controls and reports raw, verified and
-final recall at any severity and at blocking severity, with separate final
-test floors recorded in [`tests/evals/baseline.txt`](tests/evals/baseline.txt).
+run or a recorded output. The integrity check uses `source` as the run ID;
+scored cases with `origin: "real"` must name their source run. Cases with
+`origin: "real-incident"` reconstruct a real incident rather than replaying
+a recorded review run, so they do not need a run ID. `skills-selected-by-captain`
+uses the generic `source: "synthetic"` label, which does not identify a run.
+The duplicate-output check still applies to reconstructions.
+
+Replay counts only blocking findings on clean controls and reports raw,
+verified and final recall at any severity and at blocking severity, with
+separate final test floors in [`tests/evals/baseline.txt`](tests/evals/baseline.txt).
 
 For changes that affect a case family, report family recall alongside overall
 recall. The family report does not change set membership or floors:
