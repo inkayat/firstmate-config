@@ -90,6 +90,11 @@
         {
           "name": "change",
           "from": "change"
+        },
+        {
+          "name": "delta",
+          "from": "delta",
+          "optional": true
         }
       ]
     },

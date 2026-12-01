@@ -20,8 +20,9 @@ implement() {
   record
 }
 classify() {
-  { printf '%s\n' '```risk'; jq -nc --arg h "$HEAD" --arg s "${1:-not-required}" \
-    '{tier:"low",security:$s,commit:$h,sensitive:[],checklist:[],reasons:["fixture"]}'; printf '%s\n' '```'; } > "$REP"
+  { printf '%s\n' '```risk'; jq -nc --arg h "$HEAD" --arg s "${1:-not-required}" --arg surface "${2:-}" \
+    '{tier:(if $s=="required" then "medium" else "low" end),security:$s,commit:$h,
+      sensitive:([$surface] | map(select(length>0))),checklist:[],reasons:["fixture"]}'; printf '%s\n' '```'; } > "$REP"
   record
 }
 verdict() {
@@ -91,6 +92,98 @@ JSON
   OUT=$(next --task 'inert Git workflow' --repo "$R" --base-ref refs/heads/main "${options[@]+"${options[@]}"}") \
     || { bad 'direct workflow must bind project and upstream at start'; finish; }
 }
+
+focused_rebase_input() {
+  local judge=$1 evidence='.inputs[] | select(.from=="rebase-delta")' patch
+  expect "$judge receives scoped old/new base and head" \
+    "$evidence | [.oldBase,.oldHead,.newBase,.newHead] | join(\" \")" "$BASE $OLD $MAIN $HEAD"
+  patch=$(view "$evidence | .rangeDiff") || return 0
+  has "$judge receives a topic range-diff" "$(cat "$patch")" topic
+  patch=$(cat "$(view "$evidence | .upstreamDiff")")
+  has "$judge sees the used authorization policy change" "$patch" 'staff authorization scope'
+  lacks "$judge does not see unrelated upstream noise" "$patch" 'unrelated upstream marker'
+}
+
+required_judges_after_rebase() {
+  local case_name initial risk_change
+  for case_name in security-new security-ui-existing; do
+    WF=build-test-review
+    initial=not-required
+    if [ "$case_name" = security-ui-existing ]; then
+      WF=ui-build-verify-review
+      initial=required
+    fi
+    setup "$case_name"
+    implement "$BASE"
+    OLD=$HEAD
+    classify "$initial"
+    verdict "$HEAD"
+    if [ "$WF" = ui-build-verify-review ]; then verdict "$HEAD"; fi
+    g checkout -q main
+    printf '%s\n' 'staff authorization scope' >> "$R/dep.txt"
+    printf '%s\n' 'unrelated upstream marker' > "$R/unrelated.txt"
+    commit_all 'upstream updates dependency policy and unrelated file'
+    MAIN=$(g rev-parse HEAD)
+    g checkout -q "$TOPIC"
+    verdict "$HEAD"
+    if [ "$initial" = required ]; then
+      expect 'original security gate sees old head' '[.step,.change.head] | join(" ")' "security $OLD"
+      verdict "$HEAD"
+    else
+      expect 'old classification did not require security' .attrs.security not-required
+    fi
+    expect "$case_name: ship lag returns to author" .deterministic.request.base "$MAIN"
+    g rebase -q "$MAIN"
+    implement "$MAIN"
+    focused_rebase_input "$case_name classifier"
+    has 'classifier is told to reconsider newly sensitive surfaces' "$(view .spec)" 'require security review even when the previous classification did not'
+    risk_change=$(view '.inputs[] | select(.from=="rebase-delta") | .upstreamDiff') || risk_change=/dev/null
+    if grep -q 'staff authorization scope' "$risk_change"; then
+      classify required 'authorization dependency'
+    else
+      classify "$initial"
+    fi
+    verdict "$HEAD"
+    if [ "$WF" = ui-build-verify-review ]; then
+      focused_rebase_input ui-verify
+      verdict "$OLD"
+      expect 'old UI approval cannot advance a rebased head' .step ui-verify
+      verdict "$HEAD"
+    fi
+    verdict "$HEAD"
+    expect "$case_name: current classifier requires security on rebased head" \
+      '[.step,.attrs.security,.attrs.commit] | join(" ")' "security required $HEAD"
+    if [ "$(view .step)" != security ]; then continue; fi
+    focused_rebase_input "$case_name security"
+    if [ "$initial" = required ]; then
+      verdict "$OLD"
+      expect 'old security approval cannot advance to ship' .step security
+      if next --prepare-delivery >/dev/null 2>&1; then
+        bad 'stale security does not authorize preparation'
+      else
+        ok 'stale security does not authorize preparation'
+      fi
+    fi
+    if [ "$initial" = required ]; then
+      write_verdict "$HEAD" FAIL '[{"id":"SEC-1","severity":"IMPORTANT","what":"fixture checklist item","where":"dep.txt:1"}]'
+      record
+      expect 'a current-head security finding still reaches its verifier' .step verify-security
+      write_verdict "$HEAD" PASS '[]' '[{"id":"SEC-1","reason":"not-reproducible","evidence":"fixture closes checklist item"}]'
+      record
+      expect 'ship receives same-head security verification evidence' \
+        '.inputs[] | select(.name=="security-verification") | .step' verify-security
+    else
+      verdict "$HEAD"
+    fi
+    expect 'only current-head security approval reaches ship' .step ship
+    verdict "$HEAD"
+    OUT=$(next --prepare-delivery)
+    expect 'current-head security permits preparation' .deliveryReady true
+  done
+  WF=build-test-review
+}
+
+if [ "${1:-}" = required-judges ]; then required_judges_after_rebase; finish; fi
 
 setup conflict feature/
 conflict_main
@@ -256,7 +349,10 @@ judge_member qa
 expect 'after join, ship guard returns lag to the author' '.deterministic.request.reason' lagging
 g rebase -q "$MAIN"
 implement "$MAIN"
+expect 'classifier sees rebase context before the new parallel fork' \
+  '.inputs[] | select(.from=="rebase-delta") | .newHead' "$HEAD"
 classify
+expect 'parallel review reopens at the reclassified head' .fork.head "$HEAD"
 for role in review qa; do
   claim_member "$role"
   evidence='.inputs[] | select(.from=="rebase-delta")'
@@ -276,6 +372,8 @@ for role in review qa; do
   record_member
 done
 expect 'both new fork verdicts are required before ship' .step ship
+
+required_judges_after_rebase
 
 # Canned VM result only; the fixture executable never invokes the supplied argv.
 runner="$HOME/.local/libexec/firstmate-precheck-vz"

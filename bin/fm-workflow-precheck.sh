@@ -110,18 +110,44 @@ precheck_delta() ( # <object-only git dir> <task dir> <old base> <old head> <new
     '{oldBase:$ob, oldHead:$oh, newBase:$nb, newHead:$nh, rangeDiff:$r, upstreamDiff:$u}'
 )
 
+# Prefer the judge's last comparison point. A newly required judge has no
+# verdict to compare against, so give it the rebase input, not a prior approval.
+precheck_judge_deltas() {
+  local gitdir=$1 dir=$2 state=$3 jobs judge ob oh nb nh cached
+  jobs=$(jq -cr '
+    . as $st
+    | (if .current==.definition.parallel.steps[0] then .definition.parallel.steps[] else .current end) as $judge
+    | select(any(.definition.steps[$judge].input[]?; .from=="delta"))
+    | ([.history[] | select(.step==$judge and .base!=null and .commit!=null and .outcome!="redo")] | last) as $prior
+    | ($prior.base // .deterministic.rebaseFrom.base) as $ob
+    | select($ob!=null and $ob!=.change.base)
+    | [$judge,$ob,($prior.commit // .deterministic.rebaseFrom.head),.change.base,.change.head] | @tsv
+  ' <<<"$state") || return
+  if [ -n "$jobs" ]; then
+    while IFS=$'\t' read -r judge ob oh nb nh; do
+      cached=$(jq -c --arg ob "$ob" --arg oh "$oh" --arg nb "$nb" --arg nh "$nh" '
+        [.deterministic.deltas[]? | select([.oldBase,.oldHead,.newBase,.newHead]==[$ob,$oh,$nb,$nh])] | first // empty
+      ' <<<"$state") || return
+      if [ -z "$cached" ]; then
+        cached=$(precheck_delta "$gitdir" "$dir" "$ob" "$oh" "$nb" "$nh") || die "cannot derive rebase delta for $judge"
+      fi
+      state=$(jq --arg judge "$judge" --argjson delta "$cached" '.deterministic.deltas[$judge]=$delta' <<<"$state") || return
+    done <<<"$jobs"
+  fi
+  printf '%s\n' "$state"
+}
+
 # Consume the graph's proposed next state, before assigning any worker or making
 # a delivery available. Holds the existing workflow writer lock through commit.
 precheck_advance() (
-  local state=$1 mode=$2 dir=$3 new old step cur report_base head base tip target owner branch repo ref work objects format rc
-  local issue='' check='null' deltas='{}' judge prior old_base old_head action
+  local state=$1 mode=$2 dir=$3 new old step cur report_base head tip target owner branch repo ref work objects format rc
+  local issue='' check='null' action
   new=$(cat) || return
   old=$(jq -c . "$state") || return
   cur=$(jq -r .current <<<"$old")
   step=$(jq -r .current <<<"$new")
   owner=$(jq -r '.branchOwner // empty' <<<"$new")
   head=$(jq -r '.change.head // empty' <<<"$new")
-  base=$(jq -r '.change.base // empty' <<<"$new")
   target=$(jq -r '.deterministic.request.base // empty' <<<"$old")
   action=$(jq -r '.history[-1].outcome // empty' <<<"$new")
   if [ "$(jq -r .status <<<"$new")" != running ] || [ "$action" = redo ]; then printf '%s\n' "$new"; return; fi
@@ -135,9 +161,9 @@ precheck_advance() (
     action=ship
   elif [ "$step" = qa ] && [ "$cur" != "$step" ]; then
     action=qa-entry
-  elif [ "$step" = review ] && [ "$cur" != "$step" ]; then
-    [ "$(jq -r '[.history[] | select(.step=="review" and .base!=null and .outcome!="redo")] | last.base // empty' <<<"$old")" != "$base" ] \
-      || { printf '%s\n' "$new"; return; }
+  elif [ "$cur" != "$step" ] && jq -e '
+    .deterministic.rebaseFrom != null and any(.definition.steps[.current].input[]?; .from=="delta")
+  ' <<<"$new" >/dev/null; then
     action='delta'
   else
     printf '%s\n' "$new"; return
@@ -171,25 +197,18 @@ precheck_advance() (
     if [ "$rc" -eq 1 ]; then issue=conflict; fi
   fi
   if [ "$action" = delta ] || { [ "$action" = qa-entry ] && [ -z "$issue" ]; }; then
-    local delta
-    while IFS= read -r judge; do
-      prior=$(jq -c --arg s "$judge" '[.history[] | select(.step==$s and .base!=null and .commit!=null and .outcome!="redo")] | last' <<<"$old")
-      old_base=$(jq -r '.base // empty' <<<"$prior")
-      [ -n "$old_base" ] && [ "$old_base" != "$base" ] || continue
-      old_head=$(jq -r .commit <<<"$prior")
-      delta=$(precheck_delta "$work" "$dir" "$old_base" "$old_head" "$base" "$head") || die 'cannot derive rebase delta'
-      deltas=$(jq -c --arg s "$judge" --argjson d "$delta" '.[$s]=$d' <<<"$deltas") || return
-    done < <(jq -r --arg s "$step" 'if .definition.parallel.steps[0] == $s then .definition.parallel.steps[] else $s end' <<<"$new")
-    jq --argjson d "$deltas" '.deterministic.deltas += $d' <<<"$new"
+    precheck_judge_deltas "$work" "$dir" "$new"
     return
   fi
   if [ "$action" = commit ]; then
     report_base=$(jq -r '.history[-1].reportedBase' <<<"$new")
     pg rev-parse --verify "$report_base^{commit}" >/dev/null || die 'implementer must report a real base commit'
-    new=$(jq --arg b "$merge_base" '
-      .change.base=$b | .history[-1].base=$b | .deterministic.deltas={}
+    new=$(jq --arg b "$merge_base" --argjson previous "$(jq -c .change <<<"$old")" '
+      if $previous != null and $previous.base != $b then .deterministic.rebaseFrom=$previous else . end
+      | .change.base=$b | .history[-1].base=$b | .attrs={} | .deterministic.deltas={}
       | .deterministic.delivery=null | del(.deterministic.shipChecks)' <<<"$new") || return
     if [ "$step" != classify ]; then printf '%s\n' "$new"; return; fi
+    local old_base
     old_base=$(jq -r '.change.base // empty' <<<"$old")
     if [ -z "$issue" ] && [ -n "$target" ] && ! pg merge-base --is-ancestor "$target" "$head"; then issue=incomplete; fi
     if [ -z "$issue" ] && [ -n "$old_base" ] && [ "$old_base" != "$merge_base" ]; then
@@ -204,21 +223,24 @@ precheck_advance() (
     def pre_event($name; $detail): {event:$name, step:$from, run:.runs[$from], commit:.change.head, detail:$detail};
     def latest($s): [.history[] | select(.step==$s and .outcome!="redo")] | last;
     def current_pass($s; $head): latest($s) | .outcome=="pass" and .commit==$head;
-    def review_pass($head):
-      [.history[] | select(.step=="review" or .step=="verify-review") | select(.outcome!="redo")] as $reports
+    def verified_pass($step; $verify; $head):
+      [.history[] | select(.step==$step or .step==$verify) | select(.outcome!="redo")] as $reports
       | $reports[-1] as $last
-      | if $last.step=="review" then $last.outcome=="pass" and $last.commit==$head
+      | if $last.step==$step then $last.outcome=="pass" and $last.commit==$head
         else $reports[-2] as $review
           | ($last.feedback + $last.dropped | map(.id)) as $answered
-          | $last.outcome=="pass" and $last.commit==$head and $review.step=="review"
+          | $last.outcome=="pass" and $last.commit==$head and $review.step==$step
             and $review.outcome=="fail" and $review.commit==$head
             and all($review.feedback[] | select(.severity=="BLOCKER" or .severity=="IMPORTANT"); .id as $id | $answered | index($id)!=null)
         end;
     .change.head as $head
     | .deterministic.rebases as $n | .deterministic.maxRebases as $max
     | .deterministic.delivery as $prior
-    | (if $action=="ship" and ((current_pass("qa"; $head) and review_pass($head)) | not)
-       then error("ship requires current-head QA and review (or current-head verification closing its findings)") else . end)
+    | (if $action=="ship" and (
+         .attrs.commit==$head and current_pass("qa"; $head) and verified_pass("review"; "verify-review"; $head)
+         and (if .definition.steps["ui-verify"] != null then current_pass("ui-verify"; $head) else true end)
+         and (if .attrs.security=="required" then verified_pass("security"; "verify-security"; $head) else true end)
+       | not) then error("ship requires current-head classification, QA, review, and any required UI and security verdicts") else . end)
     | if $action=="ship" then .deterministic.delivery=null else . end
     | if $issue=="conflict" then .emit += [pre_event("merge-conflict"; {target:$tip, preventedRounds:(if $action=="commit" or $action=="qa-entry" then 1 else 0 end)})] else . end
     | if $action=="qa-entry" then .runs[$next] -= 1 else . end
@@ -255,6 +277,8 @@ precheck_advance() (
      jq -e '.status == "running" and .current == "ship"' <<<"$new" >/dev/null; then
     check=$(precheck_run_checks "$work" "$work/source.tar" "$merge_base" "$head" shipChecks) || return
     jq --argjson receipt "$check" '.deterministic.shipChecks=$receipt' <<<"$new"
+  elif [ "$action" = commit ] && [ -z "$issue" ] && [ "$step" = classify ]; then
+    precheck_judge_deltas "$work" "$dir" "$new"
   else
     printf '%s\n' "$new"
   fi

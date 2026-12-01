@@ -36,14 +36,19 @@ Git 2.55).
   fixes. At the cap a conflict escalates; an exact-head QA/review/ship pass and
   a clean preview can open for review without another rebase. Include the
   engine's cap disclosure verbatim. It does not authorize merge.
-- A rebase is a new round through classification, QA and review. For each of
-  QA and review, the engine uses that step's own last judged base/head pair.
+- A rebase reruns classification, QA and code review, including a new
+  same-head fork in parallel mode. UI and security steps get the same two-part
+  evidence when required. Each step compares its own last judged base/head;
+  a newly required step uses the pre-rebase branch as its starting point.
   The handoff includes `git range-diff` of the old and new PR ranges plus a
-  separate upstream patch for paths the PR touches or uses. The old and new
-  trusted bases can declare direct path dependencies. Quoted relative paths in
-  touched JS/TS files are also considered; dynamic, aliased and transitive
-  dependencies are not inferred. Unrelated upstream changes are not put in either
-  delta. The full current PR range and ordinary findings remain available.
+  separate upstream patch for paths the PR touches or uses. Trusted bases
+  can declare direct path dependencies. Quoted relative paths in touched
+  JS/TS files are also considered; dynamic, aliased and transitive dependencies
+  are not inferred. Unrelated upstream changes stay out; the full current PR
+  range and findings remain available for context.
+  Classification applies the trusted base rules to the new context and can
+  require previously unnecessary security review. Ship requires current-head
+  classification and approvals from every required judge; none transfer.
 
 ## Trusted declarations
 

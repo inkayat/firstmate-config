@@ -493,6 +493,7 @@ def resolve_inputs($st; $step):
       elif $i.from == "delta" then
         $st.deterministic.deltas[$st.current] as $d
         | if $d != null then $d + {name:$i.name, from:"rebase-delta"}
+          elif $step.output == "risk" then empty
           else
             ([$st.history[] | select(.step == $st.current and .commit != null and .outcome != "redo")] | .[-1]) as $h
             | (if $h == null or $st.change == null or sha_match($h.commit; $st.change.head) then null else "\($h.commit)..\($st.change.head)" end) as $v
@@ -970,11 +971,13 @@ fork_view as $fork
 | ($schema[0]["x-outcomes"]) as $oc
 | (if $st.status != "running" then [] else resolve_inputs($st; $step)
      + (if ($st | special_ship) then
-          [($step.input // [])[] | select(.name == "review-report") | .step as $review
-           | select(($st | latest($review)).outcome == "fail")
-           | $d.steps | to_entries[] | select(any(.value.verifies[]?; . == $review)) | .key as $v
+          [($step.input // [])[] | select(.name | IN("review-report", "security-report"))
+           | .step as $judged | (.name | sub("-report$"; "-verification")) as $name
+           | ($st | latest($judged)) as $judgment
+           | select($judgment.outcome == "fail" and $judgment.commit == $st.change.head)
+           | $d.steps | to_entries[] | select(any(.value.verifies[]?; . == $judged)) | .key as $v
            | ($st | latest($v)) | select(.outcome == "pass" and .commit == $st.change.head)
-           | {name:"review-verification", from:"report", step:$v, report}]
+           | {name:$name, from:"report", step:$v, report}]
         else [] end)
    end) as $inputs
 | (if $step.kind == "work" then $oc[$step.output] elif $step.kind == "deliver" then $oc.deliver else ($step.on | keys_unsorted) end) as $outcomes
@@ -998,6 +1001,9 @@ fork_view as $fork
 | (if $rebase != null then
       "\n\nRequired rebase (\($rebase.round)/\($st.deterministic.maxRebases), reason: \($rebase.reason)): rebase your assigned branch at \($rebase.head) onto the exact target \($rebase.base), resolve conflicts without changing scope, and report the new head and rebase base. Do not publish or skip classification, QA, or review."
    else "" end) as $rebasenote
+| (if $step.output == "risk" and any($inputs[]; .from == "rebase-delta") then
+      "\n\nReclassify the exact current head using the full current change and both scoped rebase artifacts. Apply the trusted base rules to the new context: if relevant upstream changes expose a sensitive surface, require security review even when the previous classification did not."
+   else "" end) as $risk_delta_note
 | (if $st | special_ship then
       "\n\nKeep the ordinary independent ship checks. The workflow freshly runs the base-declared `shipChecks` in the approved isolated guest on this exact head; use those results and cover any other required checks in approved isolation. Do not run candidate commands on the host. A required ship check that cannot safely run is NOT_RUN, not a pass; report BLOCKED if required evidence is unavailable. An ordinary ship failure follows the normal ship verdict rules.\n"
       + (if $st.deterministic.shipChecks.head == $st.change.head then
@@ -1006,7 +1012,7 @@ fork_view as $fork
                  + (if .value.argv then " (argv \(.value.argv | tojson))" else "" end)
                  + (if .value.reason then " (\(.value.reason))" else "" end)] | join("\n"))
         else "Independent ship checks: NOT_RUN (no current-head receipt)." end)
-      + "\n\nDeterministic observations are separate: their FAIL or NOT_RUN is neither a pass nor by itself a reason to block. If the current-head review failed and its same-head finding verifier passed, read the verification report to establish closure. \(checks_text($st))"
+      + "\n\nDeterministic observations are separate: their FAIL or NOT_RUN is neither a pass nor by itself a reason to block. If current-head review or security raised findings and its same-head verifier passed, read the verification report to establish closure. \(checks_text($st))"
    else "" end) as $prechecknote
 | ($st.deterministic.delivery != null and $st.deterministic.delivery.head == $st.change.head and $st.status == "running" and $st.current == "deliver") as $ready
 | (if $st.status == "complete" then
@@ -1032,7 +1038,7 @@ fork_view as $fork
      + "\n\nStep instruction: "
      + (if $report_retry then "Address the report refusal below. Use the original round base and the verified current HEAD. Reuse evidence that covers this HEAD and gather any missing evidence without changing the work."
         else $step.instruction end)
-     + $parallel_note + $stepbacknote + $redonote + $gatenote + $rebasenote + $prechecknote + "\n\nInputs:\n"
+     + $parallel_note + $stepbacknote + $redonote + $gatenote + $rebasenote + $risk_delta_note + $prechecknote + "\n\nInputs:\n"
      + ($inputs | map(render_input) | join("\n"))
      + "\n\nOutput: " + contract_text($step; $strict_note; $st.deterministic != null) + "\n\n" + $handoff
    elif $step.kind == "decision" then
