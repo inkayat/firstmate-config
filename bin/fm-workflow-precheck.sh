@@ -11,15 +11,16 @@ precheck_config() { # <object-only git dir> <base sha>
   precheck_git --git-dir="$1" cat-file blob "$2:.firstmate/precheck.json" 2>/dev/null
 }
 
-precheck_fast() ( # <object-only git dir> <source archive> <trusted base> <head>
+precheck_run_checks() ( # <object-only git dir> <source archive> <trusted base> <head> <checks field>
   set -o pipefail
-  local gitdir=$1 archive=$2 base=$3 head=$4
-  local runner="$HOME/.local/libexec/firstmate-precheck-vz" config checks result='{}' unavailable
+  local gitdir=$1 archive=$2 base=$3 head=$4 field=$5
+  local runner="$HOME/.local/libexec/firstmate-precheck-vz" config checks result='{}' unavailable keys='["lint","typecheck","test"]' label='observe'
+  if [ "$field" = shipChecks ]; then keys='["build","lint","typecheck","test"]'; label='ship'; fi
   config=$(precheck_config "$gitdir" "$base") || config='{}'
-  if ! checks=$(jq -ces '
+  if ! checks=$(jq -ces --arg field "$field" --argjson keys "$keys" '
       if length != 1 or (.[0] | type) != "object" then error("invalid declaration") else .[0] end
-      | if has("checks") then .checks else {} end
-      | if type == "object" and all(to_entries[]; (.key | IN("lint","typecheck","test")) and
+      | if has($field) then .[$field] else {} end
+      | if type == "object" and all(to_entries[]; (.key as $k | $keys | index($k) != null) and
           (.value | type == "array" and length > 0 and all(.[]; type == "string" and (contains("\u0000") | not)) and .[0] != ""))
         then . else error("invalid checks") end' <<<"$config" 2>/dev/null); then
     checks='{}'; unavailable='invalid base declaration'
@@ -39,9 +40,10 @@ precheck_fast() ( # <object-only git dir> <source archive> <trusted base> <head>
         -e 'alarm 300; exec @ARGV or exit 126' "$runner" "$archive") \
       | jq -ces 'if length == 1 and (.[0] | type == "object") then .[0] else empty end' 2>/dev/null) || result='{}'
   fi
-  jq -nc --arg base "$base" --arg head "$head" --argjson checks "$checks" --argjson receipt "$result" --arg why "$unavailable" '
-    {base:$base, head:$head, eligible: ($checks | length > 0), mode:"observe", results:
-      (reduce ("lint", "typecheck", "test") as $k ({};
+  jq -nc --arg base "$base" --arg head "$head" --argjson checks "$checks" --argjson receipt "$result" \
+    --arg why "$unavailable" --arg label "$label" --argjson keys "$keys" '
+    {base:$base, head:$head, eligible: ($checks | length > 0), mode:$label, results:
+      (reduce $keys[] as $k ({};
         .[$k] = (if ($checks | has($k) | not) then
                     {status:"NOT_RUN", reason:(if $why == "invalid base declaration" then $why else "not declared on the base" end)}
                  elif ($receipt[$k] | IN("PASS","FAIL","NOT_RUN")) then {status:$receipt[$k], argv:$checks[$k]}
@@ -184,18 +186,20 @@ precheck_advance() (
   if [ "$action" = commit ]; then
     report_base=$(jq -r '.history[-1].reportedBase' <<<"$new")
     pg rev-parse --verify "$report_base^{commit}" >/dev/null || die 'implementer must report a real base commit'
-    new=$(jq --arg b "$merge_base" '.change.base=$b | .history[-1].base=$b | .deterministic.deltas={} | .deterministic.delivery=null' <<<"$new") || return
+    new=$(jq --arg b "$merge_base" '
+      .change.base=$b | .history[-1].base=$b | .deterministic.deltas={}
+      | .deterministic.delivery=null | del(.deterministic.shipChecks)' <<<"$new") || return
     if [ "$step" != classify ]; then printf '%s\n' "$new"; return; fi
     old_base=$(jq -r '.change.base // empty' <<<"$old")
     if [ -z "$issue" ] && [ -n "$target" ] && ! pg merge-base --is-ancestor "$target" "$head"; then issue=incomplete; fi
     if [ -z "$issue" ] && [ -n "$old_base" ] && [ "$old_base" != "$merge_base" ]; then
-      check=$(precheck_fast "$work" "$work/source.tar" "$merge_base" "$head") || return
+      check=$(precheck_run_checks "$work" "$work/source.tar" "$merge_base" "$head" checks) || return
     fi
   elif [ "$action" = ship ] && [ "$merge_base" != "$tip" ] && [ -z "$issue" ]; then
     issue=lagging
   fi
 
-  jq --arg mode "$mode" --arg action "$action" --arg issue "$issue" --arg tip "$tip" --arg from "$cur" --arg next "$step" --argjson check "$check" '
+  new=$(jq --arg mode "$mode" --arg action "$action" --arg issue "$issue" --arg tip "$tip" --arg from "$cur" --arg next "$step" --argjson check "$check" '
     def move($to): .current=$to | .runs[$to]=((.runs[$to] // 0)+1);
     def pre_event($name; $detail): {event:$name, step:$from, run:.runs[$from], commit:.change.head, detail:$detail};
     def latest($s): [.history[] | select(.step==$s and .outcome!="redo")] | last;
@@ -246,5 +250,12 @@ precheck_advance() (
                   else . end
               else . end
           else . end
-      end' <<<"$new"
+      end' <<<"$new") || return
+  if [ "$action" = ship ] && [ "$mode" = advance ] &&
+     jq -e '.status == "running" and .current == "ship"' <<<"$new" >/dev/null; then
+    check=$(precheck_run_checks "$work" "$work/source.tar" "$merge_base" "$head" shipChecks) || return
+    jq --argjson receipt "$check" '.deterministic.shipChecks=$receipt' <<<"$new"
+  else
+    printf '%s\n' "$new"
+  fi
 )

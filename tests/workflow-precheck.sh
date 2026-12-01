@@ -72,7 +72,13 @@ setup() {
   mkdir -p "$R"
   g init -q -b main
   mkdir -p "$R/.firstmate"
-  printf '%s\n' '{"checks":{"lint":["fixture-lint"],"typecheck":["fixture-typecheck"],"test":["fixture-test"]},"dependencies":{"app.txt":["dep.txt"]}}' > "$R/.firstmate/precheck.json"
+  cat > "$R/.firstmate/precheck.json" <<'JSON'
+{
+  "checks": {"lint":["fixture-lint"],"typecheck":["fixture-typecheck"],"test":["fixture-test"]},
+  "shipChecks": {"build":["fixture-build"],"lint":["fixture-ship-lint"],"test":["fixture-ship-test"]},
+  "dependencies": {"app.txt":["dep.txt"]}
+}
+JSON
   printf '%s\n' one two three four five six seven eight nine > "$R/app.txt"
   printf '%s\n' old > "$R/dep.txt"
   printf '%s\n' old > "$R/literal-dep.js"
@@ -118,6 +124,32 @@ for mode in serial parallel; do
   fi
 done
 
+setup full-sha
+HEAD=$(g rev-parse HEAD)
+has 'implementer handoff requires full commit hashes' "$(view .spec)" 'full 40-character'
+for short_field in commit base; do
+  { printf '%s\n' '```result'; jq -nc --arg b "$BASE" --arg h "$HEAD" --arg field "$short_field" \
+    '{status:"done",base:$b,commit:$h} | .[$field] |= .[:7]'; printf '%s\n' '```'; } > "$REP"
+  if record; then
+    expect "short $short_field is routed back to the same worker" \
+      '[.step,.assignment.worker,.assignment.next,(.change==null)] | join(" ")' 'implement fixture-implementer send true'
+    has "short $short_field retry is report-only" "$(view .spec)" 'Correct only the report'
+  else
+    bad "short $short_field must be a recoverable report refusal"
+  fi
+done
+if [ "$FAILED" -eq 0 ]; then
+  implement "$BASE"
+  expect 'full SHA resubmission reaches the classifier on the unchanged branch' '[.step,.change.head] | join(" ")' "classify $HEAD"
+  has 'classifier handoff requires a full commit hash' "$(view .spec)" 'full 40-character'
+  classify
+  has 'QA handoff requires a full commit hash' "$(view .spec)" 'full 40-character'
+  verdict "${HEAD:0:7}"
+  expect 'a QA prefix cannot advance the exact-head gate' '[.step,.iteration] | join(" ")' 'qa 2'
+  verdict "$HEAD"
+  expect 'QA can resubmit the exact head' .step review
+fi
+
 setup rebase
 implement "$BASE"
 OLD=$HEAD
@@ -160,6 +192,10 @@ for role in qa review; do
   verdict "$HEAD"
 done
 expect 'new QA and review permit ship' .step ship
+expect 'without isolation the independent ship check is not run, not passed' \
+  '[.deterministic.shipChecks.results.lint.status,.deterministic.shipChecks.results.lint.reason] | join(": ")' \
+  'NOT_RUN: isolated launcher unavailable'
+has 'shipper must retain normal independent checks with no host fallback' "$(view .spec)" 'Do not run candidate commands on the host'
 verdict "$HEAD"
 expect 'ship verdict alone does not authorize publication' .deliveryReady false
 if next --outcome 'done' >/dev/null 2>&1; then bad 'delivery needs a fresh guard'; else ok 'delivery needs a fresh guard'; fi
@@ -248,12 +284,30 @@ cat > "$runner" <<'SH'
 #!/bin/sh
 set -eu
 request=$(cat)
-printf '%s' "$request" | grep -q '"fixture-lint"' || exit 2
-if printf '%s' "$request" | grep -q 'untrusted-lint'; then exit 2; fi
 [ -f "$1" ] && [ -z "${HOME:-}" ] && [ -z "${FM_HOME:-}" ]
-printf '%s\n' '{"lint":"FAIL","typecheck":"PASS","test":"NOT_RUN"}'
+case $request in
+  *untrusted-lint*) exit 2 ;;
+  *'"fixture-build"'*'"fixture-ship-test"'*) printf '%s\n' '{"build":"PASS","lint":"FAIL","test":"PASS"}' ;;
+  *'"fixture-lint"'*) printf '%s\n' '{"lint":"FAIL","typecheck":"PASS","test":"NOT_RUN"}' ;;
+  *) exit 2 ;;
+esac
 SH
 chmod +x "$runner"
+
+setup independent-ship
+printf '%s\n' '{"shipChecks":{"lint":["untrusted-lint"]}}' > "$R/.firstmate/precheck.json"
+commit_all 'candidate tries to replace the ship declaration'
+implement "$BASE"
+classify; verdict "$HEAD"; verdict "$HEAD"
+expect 'a first ship round gets its own trusted-base receipts at the exact head' \
+  '[.step,.deterministic.shipChecks.base,.deterministic.shipChecks.head,.deterministic.shipChecks.results.build.status,.deterministic.shipChecks.results.lint.status,.deterministic.shipChecks.results.test.status] | join(" ")' \
+  "ship $BASE $HEAD PASS FAIL PASS"
+expect 'ordinary ship checks do not substitute for a fast observation' '(.deterministic.checks==null)' true
+has 'ship handoff displays ordinary build evidence' "$(view .spec)" 'fixture-build'
+lacks 'ship receipts do not raise a deterministic observation event' "$(cat "${S%/*}/retro.jsonl" 2>/dev/null || true)" '"event":"fast-check"'
+write_verdict "$HEAD" FAIL '[{"id":"SHIP-1","severity":"IMPORTANT","what":"independent lint failed","where":"fixture-ship-lint"}]'
+record
+expect 'ordinary ship verdict still returns to the author' .step implement
 
 # Advance upstream at ship three times. On the fourth advance, exercise both cap outcomes.
 for cap in clean conflict; do

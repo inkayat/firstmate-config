@@ -59,6 +59,11 @@ files. Include both paths in a rename when needed. Example:
     "typecheck": ["npm", "run", "typecheck"],
     "test": ["npm", "run", "test:fast"]
   },
+  "shipChecks": {
+    "build": ["npm", "run", "build"],
+    "lint": ["npm", "run", "lint"],
+    "test": ["npm", "test"]
+  },
   "dependencies": { "src/client.ts": ["src/protocol.ts"] }
 }
 ```
@@ -68,6 +73,21 @@ head before QA. `PASS` means a declared command ran successfully in the guest;
 `FAIL` means it ran and failed. Undeclared, unstarted, timed-out, and unavailable
 checks are `NOT_RUN`, not pass. All three statuses are reported; `FAIL` and
 `NOT_RUN` are observe-only. Independent QA and review still judge the change.
+
+The ordinary ship gate is separate. Before dispatching the shipper, the
+engine reruns the base's `shipChecks` on the exact candidate head through
+the same isolated runner. Declare the project's regular cheap ship commands
+here (`build`, `lint`, `typecheck`, `test`); there is no substitution from
+the fast `checks`. The shipper uses the fresh receipts in its verdict and
+must obtain any other required evidence in approved isolation. A required
+check without evidence is `NOT_RUN`, not a pass; ordinary ship verdict rules
+still apply. Neither a missing runner nor dirty local state authorizes host
+execution. These receipts do not count as deterministic fast-check attempts.
+
+On repository-bound rounds, report committing `base`/`commit` and judged
+`commit` as full 40-character lowercase Git SHAs. An abbreviated committing
+report is returned to the same worker for report-only correction, at most
+twice, then blocked. No newer head is accepted on a verdict for an old head.
 
 ## Mac home server: separate runner setup
 

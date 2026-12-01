@@ -539,11 +539,16 @@ def feedback_dump($st):
   [$st.feedback[] | select(.outcome != "redo")] as $fb
   | if ($fb | length) == 0 then "none recorded"
     else [$fb[] | "- step \(.step) run \(.run) (\(.outcome), \(if .open then "open" else "closed" end)):\n" + items_block(.items)] | join("\n") end;
-def contract_text($step; $strict_note):
+def contract_text($step; $strict_note; $direct):
   ( if $step.output == "verdict" then "a final report that ends with the verdict block your role file defines (the last fenced block, tagged verdict, naming the head commit you judged). The outcome is parsed from that block; " + (if $strict_note == "" then "a missing or malformed block counts as FAIL." else $strict_note end)
     elif $step.output == "result" then "a final report that ends with the result block your role file defines (the last fenced block, tagged result): status, the evidence (each command you ran and what it printed), an answer for every feedback id handed to you" + (if $step.commits == true then ", and the base and commit of the work you committed to the task branch" else "" end) + ". The outcome is its status; a malformed block is sent back, twice, then counts as blocked."
     elif $step.output == "risk" then "a final report that ends with the risk block your role file defines (the last fenced block, tagged risk): tier, security, the head commit classified, sensitive surfaces, matched checklist items, reasons. The outcome is its tier."
     else "a final report whose first line is status: done, status: blocked or status: change-direction (the orchestrator records that as the outcome), then what you did, what you ran and saw, and what you could not verify." end )
+  + (if $direct and $step.commits == true then
+       " Use the full 40-character lowercase Git SHA for both base and commit; an abbreviation is a report-only refusal, not a new edit round."
+     elif $direct and ($step.output == "verdict" or $step.output == "risk") then
+       " Use the full 40-character lowercase Git SHA of the exact assigned head. Only a blocked report may omit its commit. A wrong or abbreviated SHA is refused, not reused."
+     else "" end)
   + " A step that finds the approach itself wrong ends with change-direction, raised as soon as it is established, never after finishing a doomed version.";
 def stamp_lines($st):
   [ $st.definition.steps | to_entries[] | select(.value.kind == "work" and (.value.output == "verdict" or .value.output == "risk")) | .key as $sn
@@ -608,10 +613,14 @@ def record_result($cur; $ev; $at; $strict):
 | .runs[$cur] as $run
 | ($ev.parsed) as $raw
 | (if $st.deterministic != null and $raw.valid == true and
-      (($step.commits == true and $raw.outcome == "done" and $raw.commit == null)
+      (($step.commits == true and
+        (($raw.outcome == "done" or $raw.commit != null) and
+         ([$raw.base, $raw.commit] | any(.[]; type != "string" or (test("^[0-9a-f]{40}$") | not)))))
        or ($st.change != null and ($step.output == "verdict" or $step.output == "risk")
-           and $raw.outcome != "blocked" and $raw.commit != $st.change.head)) then
-     $raw + {valid:false, problems:["report must name the exact current head (full SHA); do not reuse an earlier verdict or omit the commit"]}
+           and ($raw.outcome != "blocked" or $raw.commit != null) and $raw.commit != $st.change.head)) then
+     $raw + {valid:false, problems:[if $step.commits then
+          "report base and commit as full 40-character lowercase Git SHAs; correct only the report"
+        else "report the exact assigned head as a full 40-character lowercase Git SHA" end]}
    else $raw end) as $p
 | ($ev.outcome) as $o0
 # In the fork, a review pass or fail replaces its prior verifier's open findings.
@@ -990,7 +999,14 @@ fork_view as $fork
       "\n\nRequired rebase (\($rebase.round)/\($st.deterministic.maxRebases), reason: \($rebase.reason)): rebase your assigned branch at \($rebase.head) onto the exact target \($rebase.base), resolve conflicts without changing scope, and report the new head and rebase base. Do not publish or skip classification, QA, or review."
    else "" end) as $rebasenote
 | (if $st | special_ship then
-      "\n\nFor this direct workflow, use the observations below in the package instead of rerunning lint/typecheck/fast tests on the host. An observed FAIL or NOT_RUN is neither a pass nor by itself a reason to block. If the current-head review failed and its same-head finding verifier passed, read the verification report and use it to establish closure; do not treat the original findings as open. Keep all other ship checks. \(checks_text($st))"
+      "\n\nKeep the ordinary independent ship checks. The workflow freshly runs the base-declared `shipChecks` in the approved isolated guest on this exact head; use those results and cover any other required checks in approved isolation. Do not run candidate commands on the host. A required ship check that cannot safely run is NOT_RUN, not a pass; report BLOCKED if required evidence is unavailable. An ordinary ship failure follows the normal ship verdict rules.\n"
+      + (if $st.deterministic.shipChecks.head == $st.change.head then
+          "Independent ship checks (base \($st.deterministic.shipChecks.base), head \($st.change.head)):\n"
+          + ([$st.deterministic.shipChecks.results | to_entries[] | "- \(.key): \(.value.status)"
+                 + (if .value.argv then " (argv \(.value.argv | tojson))" else "" end)
+                 + (if .value.reason then " (\(.value.reason))" else "" end)] | join("\n"))
+        else "Independent ship checks: NOT_RUN (no current-head receipt)." end)
+      + "\n\nDeterministic observations are separate: their FAIL or NOT_RUN is neither a pass nor by itself a reason to block. If the current-head review failed and its same-head finding verifier passed, read the verification report to establish closure. \(checks_text($st))"
    else "" end) as $prechecknote
 | ($st.deterministic.delivery != null and $st.deterministic.delivery.head == $st.change.head and $st.status == "running" and $st.current == "deliver") as $ready
 | (if $st.status == "complete" then
@@ -1018,7 +1034,7 @@ fork_view as $fork
         else $step.instruction end)
      + $parallel_note + $stepbacknote + $redonote + $gatenote + $rebasenote + $prechecknote + "\n\nInputs:\n"
      + ($inputs | map(render_input) | join("\n"))
-     + "\n\nOutput: " + contract_text($step; $strict_note) + "\n\n" + $handoff
+     + "\n\nOutput: " + contract_text($step; $strict_note; $st.deterministic != null) + "\n\n" + $handoff
    elif $step.kind == "decision" then
      "Workflow step: \($st.workflow) v\($st.version), step \($st.current), run #\($st.runs[$st.current]), a decision for the orchestrator\n\nStep \($st.current). Decide; no worker is launched.\n\nQuestion: \($step.question)\nCriteria:\n"
      + ($step.criteria | map("- " + .) | join("\n"))
