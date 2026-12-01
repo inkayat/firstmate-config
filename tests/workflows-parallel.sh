@@ -156,6 +156,16 @@ parallel_cases() {
   "$FIX_SRC/bin/fm-retro" report --root "$S" > "$T/parallel-retro" 2>&1
   check 'parallel: the existing retro reader accepts sourced records' "$?" 0
 
+  ps="$S/parallel-no-head/workflow.json"
+  adv build-test-review "$ps" --task 'implementation report without a commit' --parallel
+  st_impl build-test-review "$ps" - -
+  check 'parallel: a commitless implementation goes to classification without a head' \
+    "$(o '[.step,.change] | @json')" '["classify",null]'
+  st_risk build-test-review "$ps" medium not-required bbbbbbb
+  check 'parallel: no accepted implementation head escalates without a fork or assignment' \
+    "$(o '[.status,has("fork"),.assignment,.escalation.reason] | @json')" \
+    '["escalated",false,null,"parallel QA and review require an accepted implementation head"]'
+
   ps="$S/parallel-retry/workflow.json"
   parallel_start || return
   pv 'qa#1' qa PASS bbbbbbb
@@ -286,8 +296,11 @@ parallel_cases() {
   refuse_assignment 'parallel: serial review cannot precede QA' 'expected round qa#1' build-test-review "$ps" --worker fixture-reviewer --round 'review#1'
   refuse_assignment 'parallel: not an in-flight switch' 'only applies when the state file is created' build-test-review "$ps" --parallel
   for alias in plan-build-test-review bug-fix refactor ui-build-verify-review research-decide delegated-build; do
-    adv "$alias" "$S/no-$alias/workflow.json" --task 'serial only' --parallel
+    ps="$S/no-$alias/workflow.json"
+    adv "$alias" "$ps" --task 'serial only' --parallel
     check "parallel: $alias refuses opt-in" "$RC" 1
+    has "parallel: $alias explains the opt-in refusal" "$OUT" 'requires a build-test-review definition with a parallel declaration'
+    check "parallel: $alias leaves no state after refusing opt-in" "$([ -e "$ps" ] && echo yes || echo no)" no
     check "parallel: $alias still has no declaration" "$("$W" show "$alias" | jq .parallel)" null
   done
 }
