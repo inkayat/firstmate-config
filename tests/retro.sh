@@ -284,10 +284,38 @@ check 'zero final control findings meets --max-control-fp 0' "$RC" 0
 # a control whose false positive survives to the final stage
 CF="$T/replay"; mkdir -p "$CF/cases" "$CF/outputs"
 cp -R "$CASES/." "$CF/cases/"; cp -R "$OUTS/." "$CF/outputs/"
+# A matching OPTIONAL finding still counts for recall, but a separate IMPORTANT finding cannot make it a blocking hit.
+jq '.raw[0].severity = "BLOCKER" | .verified[0].severity = "IMPORTANT"
+    | .final = [(.verified[0] + {severity:"OPTIONAL"}), (.final[0] + {severity:"IMPORTANT"})]' \
+  "$OUTS/loop-without-limit.json" > "$CF/outputs/loop-without-limit.json"
+run "$R" eval replay "$CF/cases" "$CF/outputs" --min-final-recall 0.5
+check 'the recall threshold still uses any severity' "$RC" 0
+has 'matching OPTIONAL counts for any-severity recall without changing noise' "$OUT" \
+  'test: recall raw 2/3, verified 2/3, final 2/3; noise: raw 3, verified 1, final 1 non-matching findings'
+has 'blocking recall requires a matching BLOCKER, IMPORTANT or unlabeled finding' "$OUT" \
+  'test: blocking recall raw 2/3, verified 2/3, final 1/3'
+
+jq '.raw[0].severity = "OPTIONAL" | .verified = [(.raw[0] + {severity:"PRE-EXISTING"})]
+    | .final = (.raw + .verified)' \
+  "$OUTS/control-docs-typo-merged.json" > "$CF/outputs/control-docs-typo-merged.json"
+run "$R" eval replay "$CF/cases" "$CF/outputs" --max-control-fp 0
+check 'nonblocking controls do not exceed the false-positive cap' "$RC" 0
+has 'OPTIONAL and PRE-EXISTING control findings are excluded at every stage' "$OUT" \
+  'control findings raw 0, verified 0, final 0'
+
+for severity in '"CRITICAL"' null false '""' 1; do
+  jq --argjson severity "$severity" '.final = [(.raw[0] + {severity:$severity})]' \
+    "$OUTS/control-docs-typo-merged.json" > "$CF/outputs/control-docs-typo-merged.json"
+  run "$R" eval replay "$CF/cases" "$CF/outputs"
+  check "explicit invalid severity $severity fails replay" "$RC" 1
+  has 'invalid severity names the case and stage' "$OUT" 'case control-docs-typo-merged: invalid severity in final stage'
+done
+
 jq '.final = [{"what":"heading level skips","where":"README.md"}]' "$OUTS/control-docs-typo-merged.json" > "$CF/outputs/control-docs-typo-merged.json"
 run "$R" eval replay "$CF/cases" "$CF/outputs" --max-control-fp 0
-check 'a surviving control false positive exceeds the cap' "$RC" 1
+check 'a surviving control finding without severity exceeds the cap' "$RC" 1
 has 'the control overrun is named' "$OUT" 'exceed --max-control-fp 0'
+has 'missing severity counts as blocking in controls' "$OUT" 'control findings raw 1, verified 0, final 1'
 # missing output
 rm "$CF/outputs/loop-without-limit.json"
 run "$R" eval replay "$CF/cases" "$CF/outputs"

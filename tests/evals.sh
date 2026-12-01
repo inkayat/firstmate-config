@@ -91,7 +91,9 @@ check '2: the unchanged copy still passes (the mutants fail because of their cha
 # --- 3. replay against the recorded baseline -------------------------------------------------------
 out=$("$R" eval replay "$EV/cases" "$EV/outputs" --min-final-recall 0.3 --max-control-fp 0 2>&1); rc=$?
 check '3: replay passes its thresholds on the shipped fixtures' "$rc" 0
-check '3: the replay result equals the recorded baseline (a ratchet: edit baseline.txt in a PR to move it)' "$out" "$(cat "$EV/baseline.txt")"
+# The frozen baseline predates the additional blocking-recall lines, checked in retro.sh.
+check '3: the baseline metrics still equal the recorded baseline (a ratchet: edit baseline.txt in a PR to move it)' \
+  "$(printf '%s\n' "$out" | grep -Ev '^(tuning|test): blocking recall ')" "$(cat "$EV/baseline.txt")"
 has '3: tuning and test recall are scored apart' "$out" 'tuning: recall'
 has '3: ... the test set apart' "$out" 'test: recall'
 has '3: a bug lost between raw and verified is flagged' "$out" 'LOST: verdict-no-commit-binding between raw and verified'
