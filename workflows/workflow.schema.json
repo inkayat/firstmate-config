@@ -25,6 +25,15 @@
     "description": { "$ref": "#/$defs/text" },
     "when": { "$ref": "#/$defs/text", "description": "What kind of task selects this workflow: the Captain's selection guidance, read by `fm-workflow list`." },
     "start": { "$ref": "#/$defs/name", "description": "The first step." },
+    "parallel": {
+      "type": "object",
+      "required": ["steps", "fixInstruction"],
+      "additionalProperties": false,
+      "properties": {
+        "steps": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/name" } },
+        "fixInstruction": { "$ref": "#/$defs/text" }
+      }
+    },
     "roles": {
       "type": "object",
       "minProperties": 1,
