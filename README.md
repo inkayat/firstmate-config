@@ -463,6 +463,45 @@ recorded corpus, baseline and floors are not used or changed by this command.
 These scores prove the replay plumbing, not that a model or role improved.
 There is no live mode and no private fixture store is needed.
 
+The separate [variant comparison](tests/evals/live/variant_replay.py) takes
+two `ROLE.md` files, each with its explicitly selected skill files, and one
+first-reviewed fixture. It does not change or use the recorded verdicts.
+Supply a trusted private case JSON with `id`, `set` (`test`, `tuning` or
+`control`), `first_reviewed` (the independently authenticated full lowercase
+40-hex commit SHA), and the scorer's `keywords` and optional `where` regex.
+Test and tuning cases need at least two keywords. The runner checks that the
+local bundle contains that exact commit; it does not determine which commit
+was reviewed first. Create a self-contained bundle from a local ref that
+contains the pinned commit, with no excluded prerequisite range.
+
+```sh
+python3 -B tests/evals/live/variant_replay.py \
+  --bundle "$bundle" --case-file "$case_file" --out "$scratch/comparison" \
+  --control-role "$control_role" --control-skill "$control_skill" \
+  --treatment-role "$treatment_role" --treatment-skill "$treatment_skill" \
+  --repeat 2
+```
+
+Repeat a `--*-skill` flag for each selected UTF-8 file, or omit it for a
+no-skill variant. `--repeat` accepts 1–10 pairs (default 1). Use paths with
+no symlink components and the same output guard as `run` above. The runner
+materializes the pinned tree once under `private/`, without Git checkout
+hooks, filters or executable permissions. Symlinks, submodules, `.git`
+entries and unsupported path names are refused rather than omitted.
+Only `summary.json` and the console are shareable: `private/` holds the
+checkout, variant text, bindings (case, source SHA, variant digest and
+repetition), reports and scorer inputs. A failed run can leave private
+partial artifacts, but no summary for a rejected input.
+
+Both arms use the same inert reviewer and verifier stubs. The reviewer
+always emits a canned style finding that the verifier drops. If the fixture
+includes `worksheet.txt`, the exact line `Offline stub: report worksheet total.`
+in a role or selected skill enables a second canned finding that the
+verifier keeps. The unchanged parser and scorer consume each arm and
+repetition independently; final equals verified because there is no
+implementer or recheck stage. This proves pairing and stage plumbing, not
+role quality or any behavior of the historical code.
+
 **Proposed live entry criteria (not enforced):** With separate approval and an
 approved isolated environment, open A/A calibration for a judge only after
 admitting at least **4 independent source groups and 8 distinct first-reviewed
@@ -538,6 +577,7 @@ bash tests/workflows.sh      # schema, block parsers, engine sequences, forcing 
 bash tests/retro.sh          # bin/fm-retro: record, report, propose, eval
 bash tests/evals.sh          # failure-pattern evals, replay baseline, the self-improvement loop on a fixture
 python3 -B tests/evals/live/live_replay_test.py  # paired synthetic replay through the frozen scorer
+python3 -B tests/evals/live/variant_replay_test.py  # role/skill pairs, pinned local Git fixtures and verifier stubs
 ```
 
 `tests/worker-context.sh` includes native loader/documentation probes and is
