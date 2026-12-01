@@ -420,6 +420,40 @@ counts only blocking findings on clean controls. It reports raw, verified and
 final recall at any severity and at blocking severity, with separate final
 test floors recorded in [`tests/evals/baseline.txt`](tests/evals/baseline.txt).
 
+The [paired offline replay](tests/evals/live/live_replay.py) runs two
+deterministic QA stubs on the same synthetic case. It uses the workflow's QA
+instruction, the real verdict parser and the unchanged scorer:
+
+```sh
+scratch=$(mktemp -d)
+python3 -B tests/evals/live/live_replay.py run --out "$scratch/replay"
+```
+
+`--out` must be an absent absolute path with an existing parent outside Git.
+`summary.json` reports both arms' scorer output; `private/` holds the shared
+prompt and synthetic case, plus each arm's own verdict and scorer input. The
+recorded corpus, baseline and floors are not used or changed by this command.
+These scores prove the replay plumbing, not that a model or role improved.
+There is no live mode and no private fixture store is needed.
+
+**Proposed live entry criteria (not enforced):** With separate approval and an
+approved isolated environment, open A/A calibration for a judge only after
+admitting at least **4 independent source groups and 8 distinct first-reviewed
+commits**, including both known defects and clean controls, with no source
+group contributing more than half of the commits. Count a commit once even if
+it serves multiple cases; related runs from one change count as one source
+group. This minimum is for measuring noise and run cost, not making decisions.
+
+For a future automated recommendation, propose a higher floor of **8
+independent held-out source groups and 24 distinct first-reviewed
+defect-bearing commits**, plus independent clean controls. Exclude sources
+used to develop the candidate. Require source-aware A/A calibration and an
+adequate power assessment before relying on any effect; the counts alone are
+not enough. Prioritize automatic candidate collection immediately after Task 2,
+with human approval for admission. Task 5's gate stays in observe mode until
+the decision criteria are met and enforcement is separately approved: post the
+proposed decision to the pull request for the Captain, never merge it.
+
 ### Bounded internal delegation
 
 Only FirstMate owns macro orchestration. OMP's native bounded `task` helpers may
@@ -476,6 +510,7 @@ bash tests/roles.sh          # role lint, structure, skills inventory, handoff e
 bash tests/workflows.sh      # schema, block parsers, engine sequences, forcing rule, army check, retro records
 bash tests/retro.sh          # bin/fm-retro: record, report, propose, eval
 bash tests/evals.sh          # failure-pattern evals, replay baseline, the self-improvement loop on a fixture
+python3 -B tests/evals/live/live_replay_test.py  # paired synthetic replay through the frozen scorer
 ```
 
 `tests/worker-context.sh` includes native loader/documentation probes and is
