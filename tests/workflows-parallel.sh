@@ -98,6 +98,8 @@ parallel_cases() {
       refuse_assignment 'parallel: manual outcome cannot skip missing member' 'report refused' build-test-review "$ps" --outcome fail
       f=$(nf); vreport "$f" PASS bbbbbbb
       refuse_assignment 'parallel: a held member cannot overwrite its report' 'report refused' build-test-review "$ps" --worker fixture-qa --round 'qa#1' --session fixture-session-qa --report "$f"
+      refuse_assignment 'parallel: a held round cannot be claimed again' 'already has a held result' \
+        build-test-review "$ps" --worker fixture-qa --round 'qa#1' --session fixture-session-qa
       refuse_assignment 'parallel: a missing report is not a verdict' 'no such file' build-test-review "$ps" --worker fixture-reviewer --round 'review#1' --session fixture-session-reviewer --report "$T/absent-report"
       pv 'review#1' reviewer FAIL bbbbbbb 'F-1:BLOCKER:Reviewer catches defect' 'REV-2:IMPORTANT:Reviewer suspects another defect'
     else
@@ -165,6 +167,18 @@ parallel_cases() {
   pv 'review#3' reviewer PASS -
   check 'parallel: three invalid reports escalate, never route to fix' "$(o .status)" escalated
   check 'parallel: wrong, malformed and headless reports never become findings' "$(jq -rs '[.[] | select(.event=="finding")] | length' "$(dirname "$ps")/retro.jsonl")" 0
+
+  ps="$S/parallel-collision/workflow.json"
+  parallel_start || return
+  pv 'review#1' reviewer FAIL bbbbbbb 'F-1:IMPORTANT:Raw id' 'review/F-1:IMPORTANT:Qualified id'
+  check 'parallel: a qualification collision retries only the reviewer' \
+    "$(o '[.fork.members[] | "\(.round):\(.held):\(.assignment.next)"] | join(" ")')" \
+    'qa#1:false:launch review#2:false:send'
+  check 'parallel: a qualification collision records a redo and its reason' \
+    "$(jq -r '.history[-1] | [.step,.outcome,.reason] | join(": ")' "$ps")" \
+    'review: redo: feedback ids collide after source qualification'
+  check 'parallel: a colliding report records no finding' \
+    "$(jq -rs '[.[] | select(.event == "finding")] | length' "$(dirname "$ps")/retro.jsonl")" 0
 
   for order in qa review verifier; do
     ps="$S/parallel-block-$order/workflow.json"
@@ -262,6 +276,13 @@ parallel_cases() {
   ps="$S/serial-declared/workflow.json"
   adv build-test-review "$ps"
   check 'parallel: serial state stays engine 3 without a fork or declaration' "$(jq -c '[.engine,has("fork"),(.definition|has("parallel"))]' "$ps")/$(o 'has("fork")')" '[3,false,false]/false'
+  jq --slurpfile feature "$FEATURE_DEF" '.definition.parallel = $feature[0].parallel' \
+    "$ps" > "$T/serial-with-declaration.json"
+  refuse_assignment 'parallel: an engine-3 state cannot carry a declaration' 'parallel state requires engine 4' \
+    build-test-review "$T/serial-with-declaration.json"
+  jq 'del(.definition.parallel)' "$S/parallel-forward/workflow.json" > "$T/parallel-without-declaration.json"
+  refuse_assignment 'parallel: an engine-4 state cannot omit its declaration' 'engine 4 requires an embedded parallel declaration' \
+    build-test-review "$T/parallel-without-declaration.json"
   refuse_assignment 'parallel: serial review cannot precede QA' 'expected round qa#1' build-test-review "$ps" --worker fixture-reviewer --round 'review#1'
   refuse_assignment 'parallel: not an in-flight switch' 'only applies when the state file is created' build-test-review "$ps" --parallel
   for alias in plan-build-test-review bug-fix refactor ui-build-verify-review research-decide delegated-build; do
