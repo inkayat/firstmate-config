@@ -1,0 +1,15 @@
+{
+  "id": "T-14",
+  "set": "test",
+  "key": "The report-only retry keyed on the alias-level commits flag, so a redo of a non-committing step accepted an extra commit.",
+  "keywords": [
+    "alias",
+    "commit"
+  ],
+  "origin": "real",
+  "source": "workflow-rounds",
+  "family": "round-state",
+  "judges": [
+    "qa"
+  ]
+}

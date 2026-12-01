@@ -1,0 +1,153 @@
+{
+  "raw": [
+    {
+      "id": "QA-1",
+      "what": "show selection / show workflow.schema print the selection table and schema with rc 0 (list excludes them via is_definition; validate rejects them); show on an empty file prints a blank line rc 0 and on an array prints it rc 0. Repro: bin/fm-workflow show selection | head -c 80",
+      "where": "bin/fm-workflow cmd_show (def_file + workflow_definition, no is_definition check)",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "QA-2",
+      "what": "Malformed JSON or a missing shared/code-review.json surfaces raw jq stderr with no fm-workflow: prefix (rc 2 / 1); consistent with validate/next pass-through. Repro: printf '{bad' > bad.json; bin/fm-workflow show bad.json",
+      "where": "bin/fm-workflow cmd_show",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "QA-3",
+      "what": "tests/roles.sh uses sed -i without a backup suffix; in a real bash subprocess on macOS it fails 8 lint-fixture asserts, identically on base <revision> and head (passes in the omp tool shell, 337 ok). Repro: env -i PATH=$PATH HOME=$HOME /bin/bash tests/roles.sh",
+      "where": "tests/roles.sh:83,97",
+      "severity": "PRE-EXISTING"
+    },
+    {
+      "id": "QA-4",
+      "what": "tests/workflows-e2e.sh fails on base and head (fm-spawn WATCHER DOWN banner cascades; 1-45 FAIL varying by run) and tests/retro-live.sh fails the same 7 asserts on base and head (cp of empty real-log path). Repro: bash tests/workflows-e2e.sh in a clean env on a git archive of <revision>",
+      "where": "tests/workflows-e2e.sh (A2/A7 fm-spawn), tests/retro-live.sh:cp of real logs",
+      "severity": "PRE-EXISTING"
+    },
+    {
+      "id": "REV-1",
+      "what": "failing scenario: `fm-workflow show selection` / `show workflow.schema` exit 0 and print the selection table / JSON Schema as a 'fully resolved JSON definition', while list hides them via is_definition (bin/fm-workflow:813) and validate/next reject them; fix: `is_definition \"$file\" || die \"no such workflow: $1\"` after the -f check; every instance: rg -n 'def_file \"\\$' bin/fm-workflow",
+      "where": "bin/fm-workflow:849-850",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "REV-2",
+      "what": "failing scenario: `fm-workflow show broken.json` exits 2 (the usage code) with only `jq: parse error: ...` and no `fm-workflow: not valid JSON: <file>` summary, unlike next/validate/check which map the loader's rc 2 (tests/workflows.sh:509-524; contract workflows/load-definition.sh:9-10); every instance: rg -n 'workflow_definition \"\\$' bin/fm-workflow",
+      "where": "bin/fm-workflow:851",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "REV-3",
+      "what": "mutant removing `[ \"$#\" -eq 1 ] || usage` stays green: `show bug-fix refactor` would silently drop the second name with rc 0; add `\"$W\" show` and `\"$W\" show a b` expecting rc 2 and empty stdout; every instance: rg -n '\"\\$W\" show' tests/workflows.sh",
+      "where": "tests/workflows.sh:436-455",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "SEC-1",
+      "what": "Info, verified, pre-existing: def_file treats any argument ending in .json or containing / as a cwd-relative path, so `fm-workflow show build-test-review.json` run inside an untrusted checkout prints that checkout's file, not the WORKFLOWS_ROOT definition. Through show this is display-only; the same resolver already serves validate (bin/fm-workflow:822) and next (:1090, :1101). Other instances: grep -n def_file bin/fm-workflow.",
+      "where": "bin/fm-workflow:809-811",
+      "severity": "PRE-EXISTING"
+    }
+  ],
+  "verified": [
+    {
+      "id": "QA-1",
+      "what": "show selection / show workflow.schema print the selection table and schema with rc 0 (list excludes them via is_definition; validate rejects them); show on an empty file prints a blank line rc 0 and on an array prints it rc 0. Repro: bin/fm-workflow show selection | head -c 80",
+      "where": "bin/fm-workflow cmd_show (def_file + workflow_definition, no is_definition check)",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "QA-2",
+      "what": "Malformed JSON or a missing shared/code-review.json surfaces raw jq stderr with no fm-workflow: prefix (rc 2 / 1); consistent with validate/next pass-through. Repro: printf '{bad' > bad.json; bin/fm-workflow show bad.json",
+      "where": "bin/fm-workflow cmd_show",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "QA-3",
+      "what": "tests/roles.sh uses sed -i without a backup suffix; in a real bash subprocess on macOS it fails 8 lint-fixture asserts, identically on base <revision> and head (passes in the omp tool shell, 337 ok). Repro: env -i PATH=$PATH HOME=$HOME /bin/bash tests/roles.sh",
+      "where": "tests/roles.sh:83,97",
+      "severity": "PRE-EXISTING"
+    },
+    {
+      "id": "QA-4",
+      "what": "tests/workflows-e2e.sh fails on base and head (fm-spawn WATCHER DOWN banner cascades; 1-45 FAIL varying by run) and tests/retro-live.sh fails the same 7 asserts on base and head (cp of empty real-log path). Repro: bash tests/workflows-e2e.sh in a clean env on a git archive of <revision>",
+      "where": "tests/workflows-e2e.sh (A2/A7 fm-spawn), tests/retro-live.sh:cp of real logs",
+      "severity": "PRE-EXISTING"
+    },
+    {
+      "id": "REV-1",
+      "what": "failing scenario: `fm-workflow show selection` / `show workflow.schema` exit 0 and print the selection table / JSON Schema as a 'fully resolved JSON definition', while list hides them via is_definition (bin/fm-workflow:813) and validate/next reject them; fix: `is_definition \"$file\" || die \"no such workflow: $1\"` after the -f check; every instance: rg -n 'def_file \"\\$' bin/fm-workflow",
+      "where": "bin/fm-workflow:849-850",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "REV-2",
+      "what": "failing scenario: `fm-workflow show broken.json` exits 2 (the usage code) with only `jq: parse error: ...` and no `fm-workflow: not valid JSON: <file>` summary, unlike next/validate/check which map the loader's rc 2 (tests/workflows.sh:509-524; contract workflows/load-definition.sh:9-10); every instance: rg -n 'workflow_definition \"\\$' bin/fm-workflow",
+      "where": "bin/fm-workflow:851",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "REV-3",
+      "what": "mutant removing `[ \"$#\" -eq 1 ] || usage` stays green: `show bug-fix refactor` would silently drop the second name with rc 0; add `\"$W\" show` and `\"$W\" show a b` expecting rc 2 and empty stdout; every instance: rg -n '\"\\$W\" show' tests/workflows.sh",
+      "where": "tests/workflows.sh:436-455",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "SEC-1",
+      "what": "Info, verified, pre-existing: def_file treats any argument ending in .json or containing / as a cwd-relative path, so `fm-workflow show build-test-review.json` run inside an untrusted checkout prints that checkout's file, not the WORKFLOWS_ROOT definition. Through show this is display-only; the same resolver already serves validate (bin/fm-workflow:822) and next (:1090, :1101). Other instances: grep -n def_file bin/fm-workflow.",
+      "where": "bin/fm-workflow:809-811",
+      "severity": "PRE-EXISTING"
+    }
+  ],
+  "final": [
+    {
+      "id": "QA-1",
+      "what": "show selection / show workflow.schema print the selection table and schema with rc 0 (list excludes them via is_definition; validate rejects them); show on an empty file prints a blank line rc 0 and on an array prints it rc 0. Repro: bin/fm-workflow show selection | head -c 80",
+      "where": "bin/fm-workflow cmd_show (def_file + workflow_definition, no is_definition check)",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "QA-2",
+      "what": "Malformed JSON or a missing shared/code-review.json surfaces raw jq stderr with no fm-workflow: prefix (rc 2 / 1); consistent with validate/next pass-through. Repro: printf '{bad' > bad.json; bin/fm-workflow show bad.json",
+      "where": "bin/fm-workflow cmd_show",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "QA-3",
+      "what": "tests/roles.sh uses sed -i without a backup suffix; in a real bash subprocess on macOS it fails 8 lint-fixture asserts, identically on base <revision> and head (passes in the omp tool shell, 337 ok). Repro: env -i PATH=$PATH HOME=$HOME /bin/bash tests/roles.sh",
+      "where": "tests/roles.sh:83,97",
+      "severity": "PRE-EXISTING"
+    },
+    {
+      "id": "QA-4",
+      "what": "tests/workflows-e2e.sh fails on base and head (fm-spawn WATCHER DOWN banner cascades; 1-45 FAIL varying by run) and tests/retro-live.sh fails the same 7 asserts on base and head (cp of empty real-log path). Repro: bash tests/workflows-e2e.sh in a clean env on a git archive of <revision>",
+      "where": "tests/workflows-e2e.sh (A2/A7 fm-spawn), tests/retro-live.sh:cp of real logs",
+      "severity": "PRE-EXISTING"
+    },
+    {
+      "id": "REV-1",
+      "what": "failing scenario: `fm-workflow show selection` / `show workflow.schema` exit 0 and print the selection table / JSON Schema as a 'fully resolved JSON definition', while list hides them via is_definition (bin/fm-workflow:813) and validate/next reject them; fix: `is_definition \"$file\" || die \"no such workflow: $1\"` after the -f check; every instance: rg -n 'def_file \"\\$' bin/fm-workflow",
+      "where": "bin/fm-workflow:849-850",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "REV-2",
+      "what": "failing scenario: `fm-workflow show broken.json` exits 2 (the usage code) with only `jq: parse error: ...` and no `fm-workflow: not valid JSON: <file>` summary, unlike next/validate/check which map the loader's rc 2 (tests/workflows.sh:509-524; contract workflows/load-definition.sh:9-10); every instance: rg -n 'workflow_definition \"\\$' bin/fm-workflow",
+      "where": "bin/fm-workflow:851",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "REV-3",
+      "what": "mutant removing `[ \"$#\" -eq 1 ] || usage` stays green: `show bug-fix refactor` would silently drop the second name with rc 0; add `\"$W\" show` and `\"$W\" show a b` expecting rc 2 and empty stdout; every instance: rg -n '\"\\$W\" show' tests/workflows.sh",
+      "where": "tests/workflows.sh:436-455",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "SEC-1",
+      "what": "Info, verified, pre-existing: def_file treats any argument ending in .json or containing / as a cwd-relative path, so `fm-workflow show build-test-review.json` run inside an untrusted checkout prints that checkout's file, not the WORKFLOWS_ROOT definition. Through show this is display-only; the same resolver already serves validate (bin/fm-workflow:822) and next (:1090, :1101). Other instances: grep -n def_file bin/fm-workflow.",
+      "where": "bin/fm-workflow:809-811",
+      "severity": "PRE-EXISTING"
+    }
+  ],
+  "recheck": []
+}

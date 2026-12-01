@@ -6,5 +6,9 @@
     "loop",
     "limit"
   ],
-  "where": "^workflows/"
+  "where": "^workflows/",
+  "origin": "synthetic",
+  "source": "synthetic",
+  "family": "loop-without-limit",
+  "judges": []
 }

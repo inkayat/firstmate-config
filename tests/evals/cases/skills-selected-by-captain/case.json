@@ -5,5 +5,9 @@
   "keywords": [
     "captain",
     "skills"
-  ]
+  ],
+  "origin": "real-incident",
+  "source": "synthetic",
+  "family": "skills-selected-by-captain",
+  "judges": []
 }

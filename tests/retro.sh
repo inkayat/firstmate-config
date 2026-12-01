@@ -266,19 +266,48 @@ check 'record accepts confirmed' "$RC" 0
 run "$R" record --event round-cap --task t-conf --detail '{"loop":"qa","max":2,"to":"build"}'
 check 'record accepts round-cap' "$RC" 0
 
+# Two scored positives leave one blocking and one nonblocking final hit. A tuning hit cannot raise either test numerator.
+FL="$T/recall-floors"
+mkdir -p "$FL/cases"/{blocking,nonblocking,tuned} "$FL/outputs"
+for id in blocking nonblocking tuned; do
+  set_name=test; severity=IMPORTANT
+  case $id in nonblocking) severity=OPTIONAL ;; tuned) set_name=tuning ;; esac
+  jq -n --arg id "$id" --arg set "$set_name" '{id:$id,set:$set,keywords:["lost","record"]}' > "$FL/cases/$id/case.json"
+  jq -n --arg severity "$severity" '{final:[{what:"lost record",severity:$severity}]}' > "$FL/outputs/$id.json"
+done
+run "$R" eval replay "$FL/cases" "$FL/outputs" --min-final-recall 1 --min-final-blocking-recall 0.5
+check 'both final recall metrics meet their floor exactly' "$RC" 0
+run "$R" eval replay "$FL/cases" "$FL/outputs" --min-final-recall 1 --min-final-blocking-recall 0.51
+check 'blocking floor fails independently when any-severity recall meets its floor' "$RC" 1
+has 'blocking floor reports the fixed-test numerator and option' "$OUT" 'test final blocking recall 1/2 is below --min-final-blocking-recall 0.51'
+lacks 'passing any-severity recall does not emit a threshold error' "$OUT" 'is below --min-final-recall'
+run "$R" eval replay "$FL/cases" "$FL/outputs" --min-final-recall 1
+check 'callers not opting into the blocking floor still pass' "$RC" 0
+printf '%s\n' '{"final":[]}' > "$FL/outputs/nonblocking.json"
+run "$R" eval replay "$FL/cases" "$FL/outputs" --min-final-recall 0.51 --min-final-blocking-recall 0.5
+check 'any-severity floor fails independently when blocking recall meets its floor' "$RC" 1
+has 'any-severity floor retains its original diagnostic' "$OUT" 'test final recall 1/2 is below --min-final-recall 0.51'
+lacks 'passing blocking recall does not emit a threshold error' "$OUT" 'is below --min-final-blocking-recall'
+for value in -0.01 1.01 null '"0.5"' abc; do
+  run "$R" eval replay "$FL/cases" "$FL/outputs" --min-final-blocking-recall "$value"
+  check "invalid blocking floor $value fails" "$RC" 1
+  has 'invalid blocking floor names the option and range' "$OUT" '--min-final-blocking-recall must be a number between 0 and 1'
+done
+
 # --- 4. eval replay on the shipped fixtures -----------------------------------------
 run "$R" eval replay "$CASES" "$OUTS"
 check 'replay on the shipped fixtures exits 0' "$RC" 0
-has 'tuning recall is scored apart' "$OUT" 'tuning: recall raw 2/2, verified 1/2, final 1/2'
-has 'test recall is scored apart' "$OUT" 'test: recall raw 2/3, verified 2/3, final 1/3'
+has 'tuning recall is scored apart' "$OUT" 'tuning: recall raw 2/5, verified 1/5, final 1/5'
+has 'test recall is scored apart' "$OUT" 'test: recall raw 5/16, verified 5/16, final 4/16'
 has 'a bug lost at verification is flagged' "$OUT" 'LOST: verdict-no-commit-binding between raw and verified'
 has 'a bug lost at final review is flagged' "$OUT" 'LOST: loop-without-limit between verified and final'
-has 'control false positives per stage' "$OUT" 'control findings raw 1, verified 0, final 0 (false positives; max allowed unlimited)'
-run "$R" eval replay "$CASES" "$OUTS" --min-final-recall 0.3
-check 'final recall 1/3 meets 0.3' "$RC" 0
-run "$R" eval replay "$CASES" "$OUTS" --min-final-recall 0.5
-check 'final recall 1/3 misses 0.5' "$RC" 1
-has 'the threshold miss is named' "$OUT" 'below --min-final-recall'
+has 'control false positives per stage' "$OUT" 'control findings raw 0, verified 0, final 0 (false positives; max allowed unlimited)'
+run "$R" eval replay "$CASES" "$OUTS" --min-final-recall 0.25 --min-final-blocking-recall 0.1875 --max-control-fp 0
+check 'both shipped recall metrics meet the approved floors and the control cap' "$RC" 0
+run "$R" eval replay "$CASES" "$OUTS" --min-final-recall 0.3 --min-final-blocking-recall 0.19
+check 'both shipped recall metrics miss higher floors' "$RC" 1
+has 'the any-severity floor miss is named' "$OUT" 'test final recall 4/16 is below --min-final-recall 0.3'
+has 'the blocking floor miss is named' "$OUT" 'test final blocking recall 3/16 is below --min-final-blocking-recall 0.19'
 run "$R" eval replay "$CASES" "$OUTS" --max-control-fp 0
 check 'zero final control findings meets --max-control-fp 0' "$RC" 0
 # a control whose false positive survives to the final stage
@@ -288,12 +317,12 @@ cp -R "$CASES/." "$CF/cases/"; cp -R "$OUTS/." "$CF/outputs/"
 jq '.raw[0].severity = "BLOCKER" | .verified[0].severity = "IMPORTANT"
     | .final = [(.verified[0] + {severity:"OPTIONAL"}), (.final[0] + {severity:"IMPORTANT"})]' \
   "$OUTS/loop-without-limit.json" > "$CF/outputs/loop-without-limit.json"
-run "$R" eval replay "$CF/cases" "$CF/outputs" --min-final-recall 0.5
+run "$R" eval replay "$CF/cases" "$CF/outputs" --min-final-recall 0.3
 check 'the recall threshold still uses any severity' "$RC" 0
 has 'matching OPTIONAL counts for any-severity recall without changing noise' "$OUT" \
-  'test: recall raw 2/3, verified 2/3, final 2/3; noise: raw 3, verified 1, final 1 non-matching findings'
+  'test: recall raw 5/16, verified 5/16, final 5/16; noise: raw 52, verified 50, final 50 non-matching findings'
 has 'blocking recall requires a matching BLOCKER, IMPORTANT or unlabeled finding' "$OUT" \
-  'test: blocking recall raw 2/3, verified 2/3, final 1/3'
+  'test: blocking recall raw 4/16, verified 4/16, final 3/16'
 
 jq '.raw[0].severity = "OPTIONAL" | .verified = [(.raw[0] + {severity:"PRE-EXISTING"})]
     | .final = (.raw + .verified)' \
@@ -315,7 +344,7 @@ jq '.final = [{"what":"heading level skips","where":"README.md"}]' "$OUTS/contro
 run "$R" eval replay "$CF/cases" "$CF/outputs" --max-control-fp 0
 check 'a surviving control finding without severity exceeds the cap' "$RC" 1
 has 'the control overrun is named' "$OUT" 'exceed --max-control-fp 0'
-has 'missing severity counts as blocking in controls' "$OUT" 'control findings raw 1, verified 0, final 1'
+has 'missing severity counts as blocking in controls' "$OUT" 'control findings raw 0, verified 0, final 1'
 
 jq '.final = [{"what":"heading level skips","where":"README.md","severity":"IMPORTANT"}]' \
   "$OUTS/control-docs-typo-merged.json" > "$CF/outputs/control-docs-typo-merged.json"
@@ -346,14 +375,14 @@ has 'the keyword rule is named' "$OUT" 'loop-without-limit: a tuning or test cas
 cp "$CASES/loop-without-limit/case.json" "$CG/cases/loop-without-limit/case.json"
 jq '.where = "^nowhere/"' "$CASES/loop-without-limit/case.json" > "$CG/cases/loop-without-limit/case.json"
 run "$R" eval replay "$CG/cases" "$CG/outputs"
-has 'a where that does not match loses the bug and counts its findings as noise' "$OUT" 'test: recall raw 1/3, verified 1/3, final 1/3; noise: raw 4, verified 2, final 1 non-matching findings'
+has 'a where that does not match loses the bug and counts its findings as noise' "$OUT" 'test: recall raw 4/16, verified 4/16, final 4/16; noise: raw 53, verified 51, final 50 non-matching findings'
 run "$R" eval replay "$CASES" "$OUTS" --min-final-recall 2
 check 'a min-final-recall above 1 is an error' "$RC" 1
 has 'the recall range is named' "$OUT" 'between 0 and 1'
 run "$R" eval replay "$CASES" "$OUTS" --min-final-recall abc
 check 'a non-numeric min-final-recall is an error' "$RC" 1
-has 'noise per set is printed (shipped tuning)' "$(run "$R" eval replay "$CASES" "$OUTS"; printf '%s' "$OUT")" 'tuning: recall raw 2/2, verified 1/2, final 1/2; noise: raw 1, verified 1, final 0 non-matching findings'
-has 'noise per set is printed (shipped test)' "$(run "$R" eval replay "$CASES" "$OUTS"; printf '%s' "$OUT")" 'test: recall raw 2/3, verified 2/3, final 1/3; noise: raw 3, verified 1, final 1 non-matching findings'
+has 'noise per set is printed (shipped tuning)' "$(run "$R" eval replay "$CASES" "$OUTS"; printf '%s' "$OUT")" 'tuning: recall raw 2/5, verified 1/5, final 1/5; noise: raw 13, verified 13, final 12 non-matching findings'
+has 'noise per set is printed (shipped test)' "$(run "$R" eval replay "$CASES" "$OUTS"; printf '%s' "$OUT")" 'test: recall raw 5/16, verified 5/16, final 4/16; noise: raw 52, verified 50, final 50 non-matching findings'
 
 # --- 5. eval patterns on a fixture config root ------------------------------------------
 CR="$T/cfg"

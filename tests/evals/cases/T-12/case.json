@@ -1,0 +1,15 @@
+{
+  "id": "T-12",
+  "set": "test",
+  "key": "A new \"fast-forward only your own branch\" check had no negative fixture; fixtures ran it only where it could not decide.",
+  "keywords": [
+    "own branch",
+    "negative fixture"
+  ],
+  "origin": "real",
+  "source": "workflow-rounds",
+  "family": "negative-coverage",
+  "judges": [
+    "qa"
+  ]
+}

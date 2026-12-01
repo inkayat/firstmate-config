@@ -1,0 +1,15 @@
+{
+  "id": "T-11",
+  "set": "test",
+  "key": "A malformed-report redo never updated the recorded head, so the next round's exact-head check failed against the worker's own commit.",
+  "keywords": [
+    "redo",
+    "head"
+  ],
+  "origin": "real",
+  "source": "workflow-rounds",
+  "family": "round-state",
+  "judges": [
+    "qa"
+  ]
+}

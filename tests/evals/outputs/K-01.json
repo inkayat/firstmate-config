@@ -1,0 +1,178 @@
+{
+  "raw": [
+    {
+      "id": "QA-1",
+      "what": "Under macOS /bin/bash with /usr/bin/sed, `/bin/bash tests/roles.sh` exits 1 with 8 lint-fixture FAILs and 18 'sed: 1: ... command i expects \\ followed by text' errors, identically on main <revision>, base <revision> and head; GNU-only `sed -i 's/...' file` form. grep: rg -n \"sed -i '\" tests/",
+      "where": "tests/roles.sh:83,89,91,97,99,103,109",
+      "severity": "PRE-EXISTING"
+    },
+    {
+      "id": "QA-2",
+      "what": "Eval fixture still cites the removed `bin/fm-workflow trace` command as a synthetic finding location; harmless (tests/evals.sh PASS), retargeting would trigger R-10",
+      "where": "tests/evals/outputs/verdict-no-commit-binding.json:9,15",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "REV-1",
+      "what": "failing scenario: after j_trace was deleted, tests/captain-live.sh:506 still writes alltext.txt (only reader was j_trace) and the selftest fake at :870,:906 still emits a trace-shaped 'Workflow: x' line that nothing judges; delete both or keep alltext.txt deliberately and say so in the :513 comment; find all: rg -n 'alltext|Workflow: x' tests/",
+      "where": "tests/captain-live.sh:506",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "REV-2",
+      "what": "failing scenario: bin/fm:50 sends a reader to firstmate/primary-policy.md \"Which project\", a heading that now lives in firstmate/policy/1-authority.md (introduced by <revision>, not <revision>); point it at section 1 or the file; find all: rg -n 'primary-policy\\.md' . | grep -v -E 'section [0-9]|§ ?[0-9]'",
+      "where": "bin/fm:50",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "REV-3",
+      "what": "failing scenario: on macOS BSD sed, sed -i 's/…/' takes the script as the backup suffix (ran: invalid command code, rc=1), so the lint fixture is never mutated and tests/roles.sh shows the same 8 FAILs at <revision>, <revision> and <revision>; use sed -i.bak … && rm (as tests/captain-live.sh:420 does) and a portable newline on lines 97/99; find all: rg -n \"sed -i ['\\\"]\" tests bin install.sh",
+      "where": "tests/roles.sh:83",
+      "severity": "PRE-EXISTING"
+    },
+    {
+      "id": "SEC-1",
+      "what": "Low, verified: deleting tests/routing-trace.sh removed the only offline assertions on crew-dispatch.json route values (its fixtures at <revision> lines 249-308 incidentally pinned critical REVIEW #3 = Opus 5.5 xhigh, DEFAULT = Opus 5.5 high, no Haiku in IMPLEMENT #1). Scratch red/green: downgrading REVIEW #3 to Sonnet high fails base routing-trace.sh (rc=1) but passes head policy.sh, fm-workflow check and roles.sh unchanged. Routing itself is unchanged. Optionally add an offline invariant check of the routing invariants AGENTS.md states, or accept the loss in the PR body. Class grep: loop caps stay pinned at tests/workflows.sh:426; no other instance.",
+      "where": "tests/routing-trace.sh (deleted); tests/roles.sh or a new offline suite",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "SEC-2",
+      "what": "Info, suspected: the merge-approval binding (policy/1-authority.md:81-88) is intact verbatim and pointed to from 8-workflows-running.md:19-21 and 7-completion.md:66, but the entry index row for section 1 (primary-policy.md:29) and the README read schedule do not name the merge or approval-intake moment. After compaction, re-reading section 1 depends on the generic re-read rule. Optionally add asking for or acting on merge approval to the section 1 Read-before cell.",
+      "where": "firstmate/primary-policy.md:29; README.md:83",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "REL-1",
+      "what": "The forge PR title and body still describe <revision> (Routing trace: on switch, 0-routing-trace.md, sections 0-8, routing-trace.sh PASS); replace both with the drafted title and <delivery-artifact> when the branch owner fast-forwards <delivery-artifact> to <revision> under an authorized delivery handoff",
+      "where": "<publication-url> body; <scratch-path>",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "REL-2",
+      "what": "Tier high: 1 human approval outstanding, bound to the exact tuple (PR 51, head <revision>, base main@<revision>), explicitly accepting the REVIEW.md R-5/R-6/tier edits, the deleted trace tests and the SEC-1 coverage loss; this verdict grants no merge authority",
+      "where": "Risk section of <delivery-artifact>",
+      "severity": "OPTIONAL"
+    }
+  ],
+  "verified": [
+    {
+      "id": "QA-1",
+      "what": "Under macOS /bin/bash with /usr/bin/sed, `/bin/bash tests/roles.sh` exits 1 with 8 lint-fixture FAILs and 18 'sed: 1: ... command i expects \\ followed by text' errors, identically on main <revision>, base <revision> and head; GNU-only `sed -i 's/...' file` form. grep: rg -n \"sed -i '\" tests/",
+      "where": "tests/roles.sh:83,89,91,97,99,103,109",
+      "severity": "PRE-EXISTING"
+    },
+    {
+      "id": "QA-2",
+      "what": "Eval fixture still cites the removed `bin/fm-workflow trace` command as a synthetic finding location; harmless (tests/evals.sh PASS), retargeting would trigger R-10",
+      "where": "tests/evals/outputs/verdict-no-commit-binding.json:9,15",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "REV-1",
+      "what": "failing scenario: after j_trace was deleted, tests/captain-live.sh:506 still writes alltext.txt (only reader was j_trace) and the selftest fake at :870,:906 still emits a trace-shaped 'Workflow: x' line that nothing judges; delete both or keep alltext.txt deliberately and say so in the :513 comment; find all: rg -n 'alltext|Workflow: x' tests/",
+      "where": "tests/captain-live.sh:506",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "REV-2",
+      "what": "failing scenario: bin/fm:50 sends a reader to firstmate/primary-policy.md \"Which project\", a heading that now lives in firstmate/policy/1-authority.md (introduced by <revision>, not <revision>); point it at section 1 or the file; find all: rg -n 'primary-policy\\.md' . | grep -v -E 'section [0-9]|§ ?[0-9]'",
+      "where": "bin/fm:50",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "REV-3",
+      "what": "failing scenario: on macOS BSD sed, sed -i 's/…/' takes the script as the backup suffix (ran: invalid command code, rc=1), so the lint fixture is never mutated and tests/roles.sh shows the same 8 FAILs at <revision>, <revision> and <revision>; use sed -i.bak … && rm (as tests/captain-live.sh:420 does) and a portable newline on lines 97/99; find all: rg -n \"sed -i ['\\\"]\" tests bin install.sh",
+      "where": "tests/roles.sh:83",
+      "severity": "PRE-EXISTING"
+    },
+    {
+      "id": "SEC-1",
+      "what": "Low, verified: deleting tests/routing-trace.sh removed the only offline assertions on crew-dispatch.json route values (its fixtures at <revision> lines 249-308 incidentally pinned critical REVIEW #3 = Opus 5.5 xhigh, DEFAULT = Opus 5.5 high, no Haiku in IMPLEMENT #1). Scratch red/green: downgrading REVIEW #3 to Sonnet high fails base routing-trace.sh (rc=1) but passes head policy.sh, fm-workflow check and roles.sh unchanged. Routing itself is unchanged. Optionally add an offline invariant check of the routing invariants AGENTS.md states, or accept the loss in the PR body. Class grep: loop caps stay pinned at tests/workflows.sh:426; no other instance.",
+      "where": "tests/routing-trace.sh (deleted); tests/roles.sh or a new offline suite",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "SEC-2",
+      "what": "Info, suspected: the merge-approval binding (policy/1-authority.md:81-88) is intact verbatim and pointed to from 8-workflows-running.md:19-21 and 7-completion.md:66, but the entry index row for section 1 (primary-policy.md:29) and the README read schedule do not name the merge or approval-intake moment. After compaction, re-reading section 1 depends on the generic re-read rule. Optionally add asking for or acting on merge approval to the section 1 Read-before cell.",
+      "where": "firstmate/primary-policy.md:29; README.md:83",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "REL-1",
+      "what": "The forge PR title and body still describe <revision> (Routing trace: on switch, 0-routing-trace.md, sections 0-8, routing-trace.sh PASS); replace both with the drafted title and <delivery-artifact> when the branch owner fast-forwards <delivery-artifact> to <revision> under an authorized delivery handoff",
+      "where": "<publication-url> body; <scratch-path>",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "REL-2",
+      "what": "Tier high: 1 human approval outstanding, bound to the exact tuple (PR 51, head <revision>, base main@<revision>), explicitly accepting the REVIEW.md R-5/R-6/tier edits, the deleted trace tests and the SEC-1 coverage loss; this verdict grants no merge authority",
+      "where": "Risk section of <delivery-artifact>",
+      "severity": "OPTIONAL"
+    }
+  ],
+  "final": [
+    {
+      "id": "QA-1",
+      "what": "Under macOS /bin/bash with /usr/bin/sed, `/bin/bash tests/roles.sh` exits 1 with 8 lint-fixture FAILs and 18 'sed: 1: ... command i expects \\ followed by text' errors, identically on main <revision>, base <revision> and head; GNU-only `sed -i 's/...' file` form. grep: rg -n \"sed -i '\" tests/",
+      "where": "tests/roles.sh:83,89,91,97,99,103,109",
+      "severity": "PRE-EXISTING"
+    },
+    {
+      "id": "QA-2",
+      "what": "Eval fixture still cites the removed `bin/fm-workflow trace` command as a synthetic finding location; harmless (tests/evals.sh PASS), retargeting would trigger R-10",
+      "where": "tests/evals/outputs/verdict-no-commit-binding.json:9,15",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "REV-1",
+      "what": "failing scenario: after j_trace was deleted, tests/captain-live.sh:506 still writes alltext.txt (only reader was j_trace) and the selftest fake at :870,:906 still emits a trace-shaped 'Workflow: x' line that nothing judges; delete both or keep alltext.txt deliberately and say so in the :513 comment; find all: rg -n 'alltext|Workflow: x' tests/",
+      "where": "tests/captain-live.sh:506",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "REV-2",
+      "what": "failing scenario: bin/fm:50 sends a reader to firstmate/primary-policy.md \"Which project\", a heading that now lives in firstmate/policy/1-authority.md (introduced by <revision>, not <revision>); point it at section 1 or the file; find all: rg -n 'primary-policy\\.md' . | grep -v -E 'section [0-9]|§ ?[0-9]'",
+      "where": "bin/fm:50",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "REV-3",
+      "what": "failing scenario: on macOS BSD sed, sed -i 's/…/' takes the script as the backup suffix (ran: invalid command code, rc=1), so the lint fixture is never mutated and tests/roles.sh shows the same 8 FAILs at <revision>, <revision> and <revision>; use sed -i.bak … && rm (as tests/captain-live.sh:420 does) and a portable newline on lines 97/99; find all: rg -n \"sed -i ['\\\"]\" tests bin install.sh",
+      "where": "tests/roles.sh:83",
+      "severity": "PRE-EXISTING"
+    },
+    {
+      "id": "SEC-1",
+      "what": "Low, verified: deleting tests/routing-trace.sh removed the only offline assertions on crew-dispatch.json route values (its fixtures at <revision> lines 249-308 incidentally pinned critical REVIEW #3 = Opus 5.5 xhigh, DEFAULT = Opus 5.5 high, no Haiku in IMPLEMENT #1). Scratch red/green: downgrading REVIEW #3 to Sonnet high fails base routing-trace.sh (rc=1) but passes head policy.sh, fm-workflow check and roles.sh unchanged. Routing itself is unchanged. Optionally add an offline invariant check of the routing invariants AGENTS.md states, or accept the loss in the PR body. Class grep: loop caps stay pinned at tests/workflows.sh:426; no other instance.",
+      "where": "tests/routing-trace.sh (deleted); tests/roles.sh or a new offline suite",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "SEC-2",
+      "what": "Info, suspected: the merge-approval binding (policy/1-authority.md:81-88) is intact verbatim and pointed to from 8-workflows-running.md:19-21 and 7-completion.md:66, but the entry index row for section 1 (primary-policy.md:29) and the README read schedule do not name the merge or approval-intake moment. After compaction, re-reading section 1 depends on the generic re-read rule. Optionally add asking for or acting on merge approval to the section 1 Read-before cell.",
+      "where": "firstmate/primary-policy.md:29; README.md:83",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "REL-1",
+      "what": "The forge PR title and body still describe <revision> (Routing trace: on switch, 0-routing-trace.md, sections 0-8, routing-trace.sh PASS); replace both with the drafted title and <delivery-artifact> when the branch owner fast-forwards <delivery-artifact> to <revision> under an authorized delivery handoff",
+      "where": "<publication-url> body; <scratch-path>",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "REL-2",
+      "what": "Tier high: 1 human approval outstanding, bound to the exact tuple (PR 51, head <revision>, base main@<revision>), explicitly accepting the REVIEW.md R-5/R-6/tier edits, the deleted trace tests and the SEC-1 coverage loss; this verdict grants no merge authority",
+      "where": "Risk section of <delivery-artifact>",
+      "severity": "OPTIONAL"
+    }
+  ],
+  "recheck": [
+    {
+      "id": "QA-1",
+      "what": "Re-run this round: /bin/bash tests/roles.sh rc 1 with the same 8 lint-fixture FAILs (md5 <revision>) and 18 BSD sed errors at main <revision>, base <revision> and head <revision>; not caused by this PR",
+      "where": "tests/roles.sh:83,89,91,97,99,103,109",
+      "severity": "PRE-EXISTING"
+    }
+  ]
+}

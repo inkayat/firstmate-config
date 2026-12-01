@@ -1,0 +1,15 @@
+{
+  "id": "T-10",
+  "set": "test",
+  "key": "A clean-tree precondition was added to every round, but no round was told to leave the tree clean, so a reused judge's scratch blocks its next round.",
+  "keywords": [
+    "clean",
+    "scratch"
+  ],
+  "origin": "real",
+  "source": "workflow-rounds",
+  "family": "round-state",
+  "judges": [
+    "qa"
+  ]
+}

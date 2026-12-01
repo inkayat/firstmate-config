@@ -2,7 +2,8 @@
   "raw": [
     {
       "what": "Heading level skips from h2 to h4",
-      "where": "README.md"
+      "where": "README.md",
+      "severity": "OPTIONAL"
     }
   ],
   "verified": [],
