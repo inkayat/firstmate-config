@@ -14,6 +14,10 @@ errors=$(
   done | jq -sr '
     def positive: .set | IN("test", "tuning");
     def findings: .output | .raw[]?, .verified[]?, .final[]?, .recheck[]?;
+    # Missing and null stages carry no findings. Keep nonempty lists, their order, and other metadata.
+    def recording_identity: .output
+      | reduce ("raw", "verified", "final", "recheck") as $stage (.;
+          .[$stage] |= if . == null then [] else . end);
     def matches($case):
       (.what // "" | ascii_downcase) as $what
       | all($case.keywords[]; ascii_downcase as $kw | $what | contains($kw))
@@ -26,7 +30,7 @@ errors=$(
       ($cases[] | select(positive) | (.key | ascii_downcase) as $key
         | select(any(.keywords[]; ascii_downcase as $kw | $key | contains($kw) | not))
         | "keyword not in case key: \(.id)"),
-      ([$cases[] | select(positive)] | group_by(.output)[]
+      ([$cases[] | select(positive)] | group_by(recording_identity)[]
         | select((map(.set) | unique) == ["test", "tuning"])
         | "identical output across test and tuning: \(map(.id) | sort | join(", "))"),
       ($cases[] | select(positive) as $positive

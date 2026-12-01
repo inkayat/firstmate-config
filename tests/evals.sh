@@ -106,8 +106,8 @@ integrity="$EV/replay-integrity.sh"
 out=$(/bin/bash "$integrity" "$EV/cases" "$EV/outputs" 2>&1); rc=$?
 check "3: shipped replay fixture integrity ($out)" "$rc" 0
 
-# Distinct case IDs do not prove split independence. JSON list order is retained;
-# whitespace and key order cannot make a shared recording independent.
+# Compare parsed recordings: whitespace, key order and empty stage encodings
+# do not change identity. Finding contents and list order do.
 GI="$T/replay-integrity"
 mkdir -p "$GI/cases/test-a" "$GI/cases/tuning-b" "$GI/outputs"
 printf '%s\n' '{"id":"test-a","set":"test","key":"first report","keywords":["first","report"],"origin":"synthetic"}' > "$GI/cases/test-a/case.json"
@@ -117,6 +117,27 @@ printf '%s\n' '{' '  "final": [{"severity":"IMPORTANT", "what":"first report"}],
 out=$(/bin/bash "$integrity" "$GI/cases" "$GI/outputs" 2>&1); rc=$?
 check '3: differently formatted identical outputs across test and tuning fail' "$rc" 1
 has '3: the overlap diagnostic identifies both cases' "$out" 'identical output across test and tuning: test-a, tuning-b'
+overlap='identical output across test and tuning: test-a, tuning-b'
+record='{"what":"first report","severity":"IMPORTANT"}'
+for stage in raw verified final recheck; do
+  # Hold another stage nonempty and identical so only $stage varies.
+  shared=final
+  [ "$stage" != final ] || shared=raw
+  jq -n --arg stage "$stage" --arg shared "$shared" --argjson record "$record" \
+    '{($shared):[$record], ($stage):[]}' > "$GI/outputs/test-a.json"
+  for empty_form in absent null; do
+    jq --arg stage "$stage" --arg form "$empty_form" \
+      'if $form == "absent" then del(.[$stage]) else .[$stage] = null end' \
+      "$GI/outputs/test-a.json" > "$GI/outputs/tuning-b.json"
+    out=$(/bin/bash "$integrity" "$GI/cases" "$GI/outputs" 2>&1); rc=$?
+    check "3: $stage $empty_form is equivalent to an empty list" "$rc:$out" "1:$overlap"
+  done
+  jq --arg stage "$stage" --argjson record "$record" '.[$stage] = [$record]' \
+    "$GI/outputs/test-a.json" > "$GI/outputs/tuning-b.json"
+  out=$(/bin/bash "$integrity" "$GI/cases" "$GI/outputs" 2>&1); rc=$?
+  check "3: a nonempty $stage distinguishes the recordings ($out)" "$rc" 0
+done
+printf '%s\n' '{"raw":[],"final":[{"what":"first report","severity":"IMPORTANT"}]}' > "$GI/outputs/test-a.json"
 printf '%s\n' '{"raw":[],"final":[{"what":"second report","severity":"IMPORTANT"}]}' > "$GI/outputs/tuning-b.json"
 out=$(/bin/bash "$integrity" "$GI/cases" "$GI/outputs" 2>&1); rc=$?
 check "3: different recording content passes across test and tuning ($out)" "$rc" 0
