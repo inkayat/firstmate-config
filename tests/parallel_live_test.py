@@ -1,0 +1,126 @@
+"""Canned workers exercise the real fixture, packet, schedule and report parser."""
+
+import json
+from pathlib import Path
+import sys
+import tempfile
+from threading import Barrier
+
+sys.dont_write_bytecode = True
+import parallel_live as pilot
+
+
+class Canned:
+    def __init__(self, mutation=None):
+        self.mutation = mutation
+        self.overlap = Barrier(2)
+
+    def __call__(self, role, repo, step, common):
+        head = pilot.git(repo, "rev-parse", "HEAD")
+        round_one = step.name.startswith("1-")
+        parallel = step.parent.name == "parallel"
+        prompt = (step / "prompt.md").read_text()
+        if role == "qa":
+            assert (step / "kit" / "kit.py").is_file() and "R2 (BLOCKER)" not in prompt
+        else:
+            assert not (step / "kit").exists() and "/kit/kit.py" not in prompt
+        if parallel and role in ("qa", "code-reviewer"):
+            # With serial dispatch this times out rather than asserting a fixed duration.
+            self.overlap.wait(timeout=3)
+        store = repo / "store.py"
+        code = store.read_text()
+        if role == "senior-fullstack":
+            packet = json.loads(prompt.split("```json\n")[-1].split("\n```", 1)[0])
+            ids = {item["original_id"] for item in packet}
+            if "QA-1" in ids:
+                code = code.replace("return dict(USERS[user_id])", "return get_user(user_id)")
+            if "REV-1" in ids:
+                code = code.replace('    USERS[user_id]["name"] = new_name',
+                                    '    USERS[user_id]["name"] = new_name\n    import trail\n    trail.append("rename_user", user_id)')
+            store.write_text(code)
+            pilot.git(repo, "commit", "-qam", "Canned fixture fix")
+            answers = [{"id": item["id"], "status": "fixed", "evidence": "Applied in store.py"} for item in packet]
+            if parallel and self.mutation == "missing-answer":
+                answers.pop()
+            kind, report = "result", {"status": "done", "base": head, "commit": pilot.git(repo, "rev-parse", "HEAD"),
+                                       "evidence": [{"command": "git show HEAD", "observed": "Fix in store.py"}], "answers": answers}
+        else:
+            audit = {"id": "REV-1", "class": "missing-audit", "severity": "BLOCKER", "where": "store.py:15",
+                     "what": "Renaming user 2 changes the store without adding an entry to trail.LOG."}
+            false = {"id": "REV-2", "class": "return-shape", "severity": "IMPORTANT", "where": "store.py:15",
+                     "what": "Unknown user 99 allegedly returns no id instead of raising KeyError."}
+            findings, dropped = [], []
+            if role == "qa" and "return dict(USERS[user_id])" in code:
+                findings = [{"id": "QA-1", "class": "return-shape", "severity": "BLOCKER", "where": "store.py:16",
+                             "what": "The acceptance kit on user 1 observes no id in the returned user."}]
+            elif role == "code-reviewer" and 'trail.append("rename_user"' not in code:
+                if not (parallel and self.mutation == "hidden-escape"):
+                    findings = [audit, false]
+            elif role == "finding-verifier":
+                findings = [audit]
+                dropped = [{"id": "REV-2", "reason": "not-reproducible", "evidence": "rename_user(99, ...) raises KeyError."}]
+                if parallel and self.mutation == "lost-id":
+                    dropped = []
+                if parallel and self.mutation == "missing-verifier":
+                    return {"tokens": 2, "usd": 0.01}
+            if parallel and round_one and role == "code-reviewer" and self.mutation == "stale-head":
+                head = pilot.git(repo, "rev-parse", "HEAD^")
+            kind, report = "verdict", {"verdict": "FAIL" if findings else "PASS", "commit": head,
+                                        "feedback": findings, "dropped": dropped}
+        (step / "final.txt").write_text(f"```{kind}\n{json.dumps(report)}\n```\n")
+        return {"tokens": 2, "usd": 0.01}
+
+
+def check_sandbox(out):
+    if sys.platform != "darwin" or not Path("/usr/bin/sandbox-exec").is_file():
+        print("SKIP - native file isolation probe requires macOS sandbox-exec")
+        return
+    step = out / "parallel" / "1-code-reviewer"
+    repo, common = step / "repo", out / "visible"
+    result = pilot.run(*pilot.sandbox(step, common, repo, read_only=True), "/bin/bash", "-c", r'''
+set -eu
+test -r "$1/roles/qa/ROLE.md"
+test -r "$2/prompt.md"
+test -r store.py
+printf private > "$2/test-scratch"
+for path in "$3" "$4"; do
+    if /bin/cat "$path" >/dev/null 2>&1; then exit 1; fi
+done
+if (printf forbidden >> store.py) 2>/dev/null; then exit 1; fi
+''', "_", common, step, out / "parallel" / "1-qa" / "kit" / "kit.py", pilot.CASE, cwd=repo, check=False)
+    assert result.returncode == 0, result.stderr
+    print("ok - native sandbox denies peer kit, source judge and judge worktree writes")
+
+
+def selftest():
+    with tempfile.TemporaryDirectory(prefix="fm-parallel-self-") as temp:
+        out = Path(temp) / "good"
+        summary = pilot.run_pair(out, Canned())
+        serial, parallel = summary["serial"], summary["parallel"]
+        assert serial["rounds"][0]["head"] == parallel["rounds"][0]["head"] == summary["seed"]
+        assert serial["fixes"] == 2 and parallel["fixes"] == 1
+        assert not any(row["overlap"] for row in serial["rounds"])
+        assert all(row["overlap"] for row in parallel["rounds"])
+        assert parallel["rounds"][0]["head"] != parallel["rounds"][1]["head"]
+        assert serial["quality"] == parallel["quality"] == "pass"
+        packet = json.loads((out / "parallel" / "1-packet.json").read_text())
+        assert [item["id"] for item in packet["actionable"]] == ["qa#1/QA-1", "verify-review#1/REV-1"]
+        assert packet["disagreements"][0]["id"] == "REV-2"
+        print("ok - exact seed; serial 2 fixes without overlap, parallel 1 fix with overlap; both final judges pass")
+        print("ok - combined feedback retains actionable sources and verifier disagreement")
+        check_sandbox(out)
+        for mutation, message in (("stale-head", "stale head"), ("lost-id", "verifier coverage mismatch"),
+                                  ("missing-verifier", "finding-verifier produced no report"),
+                                  ("missing-answer", "answer coverage mismatch"), ("hidden-escape", "hidden acceptance failed")):
+            try:
+                pilot.run_pair(Path(temp) / mutation, Canned(mutation))
+            except pilot.PilotError as error:
+                assert message in str(error), str(error)
+                print(f"ok - rejects {mutation}: {message}")
+            else:
+                raise AssertionError(f"accepted {mutation}")
+    print("PARALLEL PILOT SELFTEST PASS")
+
+
+if __name__ == "__main__":
+    selftest()
