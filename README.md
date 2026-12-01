@@ -426,7 +426,7 @@ checklist, read from the base branch by the risk classifier, QA and reviewer.
 `tests/evals.sh` scores each role or workflow change offline against fixtures of
 past failure patterns. Test and tuning may share a family, but not a source
 run or a recorded output. The integrity check uses `source` as the run ID;
-scored cases with `origin: "real"` must name their source run. Cases with
+test and tuning cases with `origin: "real"` must name their source run. Cases with
 `origin: "real-incident"` reconstruct a real incident rather than replaying
 a recorded review run, so they do not need a run ID. `skills-selected-by-captain`
 uses the generic `source: "synthetic"` label, which does not identify a run.
