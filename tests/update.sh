@@ -7,7 +7,7 @@ set -u
 
 if [ "${1:-}" != --scenario ]; then
   failed=0
-  for s in happy dirty_config dirty_official diverged_config fork_origin missing_tip unlanded_official partial; do
+  for s in happy classic_pin dirty_config dirty_official diverged_config fork_origin missing_tip unlanded_official partial; do
     printf '# %s\n' "$s"
     bash "${BASH_SOURCE[0]}" --scenario "$s" || failed=1
   done
@@ -28,9 +28,22 @@ config_before=$(git -C "$CONFIG" rev-parse HEAD)
 run_update() { (cd "$T" && "$HOME/.local/bin/fm" update > "$T/update.out" 2>&1); }
 official_unchanged() { check "$1: official checkout not moved" "$(git -C "$OFFICIAL" rev-parse HEAD)" "$official_before"; }
 config_unchanged() { check "$1: config checkout not moved" "$(git -C "$CONFIG" rev-parse HEAD)" "$config_before"; }
+env_file="$HOME/.config/firstmate-config/env"
+backend_file="$FMHOME/config/backend"
+snapshot_pins() { cp "$env_file" "$T/pinned-env" && cp "$backend_file" "$T/pinned-home"; }
+check_pins() {
+  local expected=$1
+  check "$expected home pin survives $2 byte-for-byte" "$(cmp -s "$backend_file" "$T/pinned-home" && printf unchanged)" unchanged
+  check "$expected env pin survives $2 byte-for-byte" "$(cmp -s "$env_file" "$T/pinned-env" && printf unchanged)" unchanged
+  check "$expected still selected in the home after $2" "$(cat "$backend_file")" "$expected"
+  has "$expected still selected in the launcher env after $2" "$(cat "$env_file")" "FM_BACKEND=\"$expected\""
+  has "update verifies $expected without drift" "$(cat "$T/update.out")" 'verify: 0 drift item(s), 0 failure(s)'
+}
 
 case $2 in
   happy)
+    snapshot_pins || exit 1
+    mv "$T/stubs/herdr" "$T/herdr"
     printf '\nRequire explicit approval before committing.\n' >> "$FMHOME/data/captain.md"
     cp "$FMHOME/data/captain.md" "$T/old-preferences"
     push_change "$OFFICIAL_REMOTE" AGENTS.md 'official firstmate v2'
@@ -46,6 +59,7 @@ case $2 in
     check 'pulled config is reconciled in the same run' \
       "$(cd "$HOME/.omp/agent/agents" && cd -P "$(dirname "$(readlink fm-new-role.md)")" && pwd -P)" "$FMC/roles/new-role"
     has 'update reports completion' "$(cat "$T/update.out")" 'fm update complete'
+    check_pins hc 'fast-forward and verify'
     check 'update preserves the existing pre-commit preference file' \
       "$(cmp -s "$FMHOME/data/captain.md" "$T/old-preferences" && printf unchanged)" unchanged
     upstream_policy=$(git -C "$CONFIG_REMOTE" rev-parse "main:$policy_path")
@@ -62,6 +76,27 @@ case $2 in
     run_update; status=$?
     check 'a repeated update is a clean no-op' "$status" 0
     check 'repeated update does not merge either checkout again' "$(tr '\n' ' ' < "$T/order.log")" 'firstmate firstmate-config '
+    check_pins hc 'repeated update and verify'
+    check 'update never invokes hc' "$(cat "$HC_LOG" 2>/dev/null)" ''
+    ;;
+  classic_pin)
+    printf 'herdr\n' > "$backend_file"
+    printf '# Written by firstmate-config/install.sh. Machine-local: never commit this.\nFIRSTMATE_ROOT="%s"\nFM_CONFIG_ROOT="%s"\nFM_HOME="%s"\nFM_BACKEND="herdr"\nexport FIRSTMATE_ROOT FM_CONFIG_ROOT FM_HOME FM_BACKEND\n' \
+      "$OFFICIAL" "$CONFIG" "$FMHOME" > "$env_file"
+    snapshot_pins || exit 1
+    push_change "$CONFIG_REMOTE" note 'new config'
+    run_update; status=$?
+    check 'classic pin survives update with hc available' "$status" 0
+    check_pins herdr 'fast-forward and verify'
+    mv "$T/stubs/hc" "$T/hc"
+    run_update; status=$?
+    check 'classic pin survives repeated update without hc' "$status" 0
+    check_pins herdr 'repeated update and verify'
+    out=$("$HOME/.local/bin/fm" --check 2>&1); status=$?
+    check 'classic pin starts after repeated updates' "$status" 0
+    has 'launcher still selects classic' "$out" 'FM_BACKEND=herdr'
+    check 'classic updates never invoke either backend' \
+      "$([ ! -s "$HC_LOG" ] && [ ! -s "$HERDR_LOG" ] && printf untouched)" untouched
     ;;
   dirty_config)
     push_change "$OFFICIAL_REMOTE" AGENTS.md 'official firstmate v2'

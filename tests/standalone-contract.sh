@@ -10,6 +10,7 @@ make_world || exit 1
 out=$("$FMC/install.sh" --verify 2>&1); status=$?
 check 'fresh verify succeeds as a drift report' "$status" 0
 has 'fresh verify reports drift' "$out" DRIFT
+has 'fresh verify says when backend tools could not be checked' "$out" 'backend tools were not checked'
 check 'verify creates no operational home' "$([ -e "$FMHOME" ] && printf yes || printf no)" no
 check 'verify creates no shared skills directory' "$([ -e "$HOME/.agents" ] && printf yes || printf no)" no
 check 'verify creates no environment file' "$([ -e "$HOME/.config/firstmate-config/env" ] && printf yes || printf no)" no
