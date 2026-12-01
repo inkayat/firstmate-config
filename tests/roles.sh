@@ -74,39 +74,45 @@ check 'role frontmatter: all roles found' "$(role_names | wc -l | tr -d ' ')" "$
 
 # --- 2. the lint fails on each defect ---------------------------------------------
 LINT_FIX="$T/lint-fixture"
+# BSD and GNU sed both accept an attached, nonempty backup suffix.
+edit_lint_fixture() { sed -i.bak "$1" "$2" && rm -f "$2.bak"; }
 fresh_fixture() {
   rm -rf "$LINT_FIX"; mkdir -p "$LINT_FIX/skills/local-skill" "$LINT_FIX/roles/alpha" "$LINT_FIX/firstmate"
   printf -- '---\nname: local-skill\ndescription: x\n---\n' > "$LINT_FIX/skills/local-skill/SKILL.md"
   printf '# lock\nfx:ext\trepo\tsha\tskills/ext-skill\text-skill\n' > "$LINT_FIX/skills/external.lock"
   printf -- '---\nname: fm-alpha\ndescription: "a"\nautoloadSkills:\n  - local-skill\n  - ext-skill\n---\n# alpha\n' > "$LINT_FIX/roles/alpha/ROLE.md"
   printf -- '- `alpha` - fixture\n\nOperator skills (Captain/operator only): `none-here`.\n' > "$LINT_FIX/firstmate/policy.md"
-  sed -i 's/`none-here`/`local-op`/' "$LINT_FIX/firstmate/policy.md"
+  edit_lint_fixture 's/`none-here`/`local-op`/' "$LINT_FIX/firstmate/policy.md"
   mkdir -p "$LINT_FIX/skills/local-op"; printf -- '---\nname: local-op\n---\n' > "$LINT_FIX/skills/local-op/SKILL.md"
 }
 lint_fix() { lint_roles "$LINT_FIX" "$LINT_FIX/firstmate/policy.md"; }
 fresh_fixture
 check 'lint fixture: a clean fixture passes' "$(lint_fix)" ''
-fresh_fixture; sed -i 's/  - ext-skill/  - ghost-skill/' "$LINT_FIX/roles/alpha/ROLE.md"
+fresh_fixture; edit_lint_fixture 's/  - ext-skill/  - ghost-skill/' "$LINT_FIX/roles/alpha/ROLE.md"
 has 'lint fails on an autoloaded skill whose path does not exist' "$(lint_fix)" 'ghost-skill is not a managed skill'
-fresh_fixture; sed -i 's/  - ext-skill/  - local-skill/' "$LINT_FIX/roles/alpha/ROLE.md"
+fresh_fixture; edit_lint_fixture 's/  - ext-skill/  - local-skill/' "$LINT_FIX/roles/alpha/ROLE.md"
 has 'lint fails on a duplicate autoloaded skill' "$(lint_fix)" 'duplicate autoloaded skill local-skill'
 fresh_fixture; mkdir -p "$LINT_FIX/skills/orphan"; printf -- '---\nname: orphan\n---\n' > "$LINT_FIX/skills/orphan/SKILL.md"
 has 'lint fails on a managed skill no role autoloads and the policy does not list' "$(lint_fix)" 'orphan is autoloaded by no role'
 fresh_fixture; printf 'fx:spare\trepo\tsha\tskills/spare\tspare-skill\n' >> "$LINT_FIX/skills/external.lock"
 check 'lint allows an external pin that no role autoloads' "$(lint_fix)" ''
-fresh_fixture; sed -i 's/  - ext-skill/  - ext-skill\n  - local-op\n  - x1/' "$LINT_FIX/roles/alpha/ROLE.md"
+fresh_fixture; edit_lint_fixture 's/  - ext-skill/  - ext-skill\
+  - local-op\
+  - x1/' "$LINT_FIX/roles/alpha/ROLE.md"
 has 'lint fails when a role carries an operator skill' "$(lint_fix)" 'autoloads operator skill local-op'
-fresh_fixture; sed -i 's/  - ext-skill/  - ext-skill\n  - a\n  - b/' "$LINT_FIX/roles/alpha/ROLE.md"
+fresh_fixture; edit_lint_fixture 's/  - ext-skill/  - ext-skill\
+  - a\
+  - b/' "$LINT_FIX/roles/alpha/ROLE.md"
 has 'lint fails above the three-skill budget' "$(lint_fix)" '4 autoloaded skills (max 3)'
 fresh_fixture; printf -- 'name: fm-alpha\n' > "$LINT_FIX/roles/alpha/ROLE.md"
 has 'lint fails on a role without a closed frontmatter block' "$(lint_fix)" 'frontmatter is missing or not closed'
-fresh_fixture; sed -i 's/^autoloadSkills:/autoloadSkills: local-skill/; /^  - /d' "$LINT_FIX/roles/alpha/ROLE.md"
+fresh_fixture; edit_lint_fixture 's/^autoloadSkills:/autoloadSkills: local-skill/; /^  - /d' "$LINT_FIX/roles/alpha/ROLE.md"
 has 'lint fails on a non-list autoloadSkills' "$(lint_fix)" 'not a plain block list'
 fresh_fixture; mkdir -p "$LINT_FIX/roles/beta"; cp "$LINT_FIX/roles/alpha/ROLE.md" "$LINT_FIX/roles/beta/ROLE.md"
 has 'lint fails on a role the policy does not list and whose name mismatches' "$(lint_fix)" 'role beta: not listed in policy section 4'
 fresh_fixture; printf -- '- `alpha` - f\n- `ghost` - f\nOperator skills (x): `local-op`.\n' > "$LINT_FIX/firstmate/policy.md"
 has 'lint fails on a policy role with no ROLE.md' "$(lint_fix)" 'policy lists role ghost'
-fresh_fixture; sed -i 's/autoloadSkills:/autoloadSkills: []/; /^  - /d' "$LINT_FIX/roles/alpha/ROLE.md"
+fresh_fixture; edit_lint_fixture 's/autoloadSkills:/autoloadSkills: []/; /^  - /d' "$LINT_FIX/roles/alpha/ROLE.md"
 check 'a role with autoloadSkills: [] is valid and skill-less' "$(lint_roles "$LINT_FIX" "$LINT_FIX/firstmate/policy.md" | grep -v 'autoloaded by no role' || true)" ''
 
 # --- 3. the handoff expansion yields exactly the role's skills -----------------------
