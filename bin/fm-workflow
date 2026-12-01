@@ -9,6 +9,7 @@
 #
 # Usage:
 #   fm-workflow list                         every workflow: name, version, description, when
+#   fm-workflow show <workflow|file>         print the fully resolved JSON definition
 #   fm-workflow select [<kind>] --delivery <direct-pr|local-only|no-mistakes> | --none <reason>
 #                                            which workflow a kind of task MUST run (workflows/selection.json;
 #                                            --delivery is required for a kind that runs a workflow), or the
@@ -842,6 +843,14 @@ cmd_list() {
   [ "$found" -eq 1 ] || printf 'no workflows in %s\n' "$WORKFLOWS_ROOT"
 }
 
+cmd_show() {
+  [ "$#" -eq 1 ] || usage
+  local file
+  file=$(def_file "$1")
+  [ -f "$file" ] || die "no such workflow: $1"
+  workflow_definition "$file"
+}
+
 cmd_block() { # <verdict|result|risk> <report-file>
   [ "$#" -eq 2 ] || usage
   [ -f "$2" ] || { printf 'fm-workflow: cannot read %s\n' "$2" >&2; exit 2; }
@@ -1199,6 +1208,7 @@ cmd=$1
 shift
 case $cmd in
   list) [ "$#" -eq 0 ] || usage; cmd_list ;;
+  show) cmd_show "$@" ;;
   select) cmd_select "$@" ;;
   validate) cmd_validate "$@" ;;
   check) cmd_check "$@" ;;
