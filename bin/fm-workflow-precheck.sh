@@ -110,10 +110,10 @@ precheck_delta() ( # <object-only git dir> <task dir> <old base> <old head> <new
     '{oldBase:$ob, oldHead:$oh, newBase:$nb, newHead:$nh, rangeDiff:$r, upstreamDiff:$u}'
 )
 
-# Prefer the judge's last comparison point. A newly required judge has no
-# verdict to compare against, so give it the rebase input, not a prior approval.
+# Use the judge's last comparison point if it has one. Otherwise, the
+# pre-rebase branch explains what moved but does not scope the first review.
 precheck_judge_deltas() {
-  local gitdir=$1 dir=$2 state=$3 jobs judge ob oh nb nh cached
+  local gitdir=$1 dir=$2 state=$3 jobs judge ob oh nb nh supplemental cached
   jobs=$(jq -cr '
     . as $st
     | (if .current==.definition.parallel.steps[0] then .definition.parallel.steps[] else .current end) as $judge
@@ -121,17 +121,18 @@ precheck_judge_deltas() {
     | ([.history[] | select(.step==$judge and .base!=null and .commit!=null and .outcome!="redo")] | last) as $prior
     | ($prior.base // .deterministic.rebaseFrom.base) as $ob
     | select($ob!=null and $ob!=.change.base)
-    | [$judge,$ob,($prior.commit // .deterministic.rebaseFrom.head),.change.base,.change.head] | @tsv
+    | [$judge,$ob,($prior.commit // .deterministic.rebaseFrom.head),.change.base,.change.head,($prior==null)] | @tsv
   ' <<<"$state") || return
   if [ -n "$jobs" ]; then
-    while IFS=$'\t' read -r judge ob oh nb nh; do
+    while IFS=$'\t' read -r judge ob oh nb nh supplemental; do
       cached=$(jq -c --arg ob "$ob" --arg oh "$oh" --arg nb "$nb" --arg nh "$nh" '
         [.deterministic.deltas[]? | select([.oldBase,.oldHead,.newBase,.newHead]==[$ob,$oh,$nb,$nh])] | first // empty
       ' <<<"$state") || return
       if [ -z "$cached" ]; then
         cached=$(precheck_delta "$gitdir" "$dir" "$ob" "$oh" "$nb" "$nh") || die "cannot derive rebase delta for $judge"
       fi
-      state=$(jq --arg judge "$judge" --argjson delta "$cached" '.deterministic.deltas[$judge]=$delta' <<<"$state") || return
+      state=$(jq --arg judge "$judge" --argjson delta "$cached" --argjson supplemental "$supplemental" \
+        '.deterministic.deltas[$judge]=$delta + {supplemental:$supplemental}' <<<"$state") || return
     done <<<"$jobs"
   fi
   printf '%s\n' "$state"

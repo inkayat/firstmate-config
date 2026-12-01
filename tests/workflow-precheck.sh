@@ -155,6 +155,19 @@ required_judges_after_rebase() {
       '[.step,.attrs.security,.attrs.commit] | join(" ")' "security required $HEAD"
     if [ "$(view .step)" != security ]; then continue; fi
     focused_rebase_input "$case_name security"
+    if [ "$initial" = not-required ]; then
+      expect 'first-time security reviews the full current range' \
+        '.inputs[] | select(.from=="change") | .value' "$MAIN..$HEAD"
+      has 'first-time security gets full scope as the primary instruction' "$(view .spec)" \
+        "Review the full current change $MAIN..$HEAD on this exact head."
+      has 'first-time security gets only supplemental rebase context' "$(view .spec)" \
+        'These artifacts are supplemental; they neither narrow the review nor establish prior approval.'
+      lacks 'first-time security is not told to limit review to a prior judgment' "$(view .spec)" \
+        'keep the full change range and open findings as context'
+    else
+      lacks 'returning security is not given first-review framing' "$(view .spec)" \
+        'These artifacts are supplemental; they neither narrow the review nor establish prior approval.'
+    fi
     if [ "$initial" = required ]; then
       verdict "$OLD"
       expect 'old security approval cannot advance to ship' .step security

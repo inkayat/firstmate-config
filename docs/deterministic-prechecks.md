@@ -38,8 +38,9 @@ Git 2.55).
   engine's cap disclosure verbatim. It does not authorize merge.
 - A rebase reruns classification, QA and code review, including a new
   same-head fork in parallel mode. UI and security steps get the same two-part
-  evidence when required. Each step compares its own last judged base/head;
-  a newly required step uses the pre-rebase branch as its starting point.
+  evidence when required. Returning judges compare against their own last
+  judged base/head. A judge with no prior judgment reviews the full current
+  PR diff on the exact new head; the pre-rebase comparison is supplemental.
   The handoff includes `git range-diff` of the old and new PR ranges plus a
   separate upstream patch for paths the PR touches or uses. Trusted bases
   can declare direct path dependencies. Quoted relative paths in touched
