@@ -19,9 +19,14 @@
 #   fm-retro eval patterns [--file <patterns.json>] [--config-root <dir>]
 #       Check that the roles and workflows still carry the protection each recorded
 #       failure pattern needs. Exit 1 when any pattern fails.
-#   fm-retro eval replay <cases-dir> <outputs-dir> [--min-final-recall <0..1>] [--max-control-fp <n>]
-#       Score recorded finder outputs against known-incident cases (tuning and test
-#       sets apart) and clean controls. Exit 1 on a threshold miss or a broken fixture.
+#   fm-retro eval replay <cases-dir> <outputs-dir> [--min-final-recall <0..1>]
+#                       [--min-final-blocking-recall <0..1>] [--max-control-fp <n>]
+#       Score any-severity and blocking recall by stage, with tuning and test sets apart.
+#       BLOCKER, IMPORTANT and omitted severity count as blocking; OPTIONAL and
+#       PRE-EXISTING do not. Other explicit severities are invalid. The two
+#       recall floors select any-severity or blocking final recall on the test
+#       set, respectively; clean controls count only blocking findings.
+#       Exit 1 on a threshold miss or a broken fixture.
 #
 # Needs bash and jq (any jq 1.6+). No network, no telemetry.
 set -u
@@ -410,18 +415,20 @@ cmd_eval_patterns() {
 # ---------------------------------------------------------------- eval replay
 cmd_eval_replay() {
   [ "$#" -ge 2 ] || usage
-  local cases=$1 outs=$2 min=0 maxfp=-1
+  local cases=$1 outs=$2 min=0 min_blocking=0 maxfp=-1
   shift 2
   while [ "$#" -gt 0 ]; do
     [ "$#" -ge 2 ] || die "$1 needs a value"
     case $1 in
       --min-final-recall) min=$2 ;;
+      --min-final-blocking-recall) min_blocking=$2 ;;
       --max-control-fp) maxfp=$2 ;;
       *) die "unknown option for eval replay: $1" ;;
     esac
     shift 2
   done
   jq -ne --argjson m "$min" '$m | type == "number" and . >= 0 and . <= 1' >/dev/null 2>&1 || die '--min-final-recall must be a number between 0 and 1'
+  jq -ne --argjson m "$min_blocking" '$m | type == "number" and . >= 0 and . <= 1' >/dev/null 2>&1 || die '--min-final-blocking-recall must be a number between 0 and 1'
   case $maxfp in -1|[0-9]*) ;; *) die '--max-control-fp must be a non-negative integer' ;; esac
   [ -d "$cases" ] || die "no cases directory: $cases"
 
@@ -434,12 +441,22 @@ cmd_eval_replay() {
         . as $c | ($o[0] // {}) as $out
         | def hit($f): ((($f.what // "") | ascii_downcase) as $w | ($c.keywords // []) | all(. as $k | $w | contains($k | ascii_downcase)))
             and (($c.where // "") == "" or (($f.where // "") | test($c.where)));
-        def stage($s): [($out[$s] // [])[] | select(hit(.))] | length;
-        def total($s): ($out[$s] // []) | length;
-        { case: $dir, id: $c.id, set: $c.set, kw: (($c.keywords // []) | length),
-          raw: (stage("raw") > 0), verified: (stage("verified") > 0), final: (stage("final") > 0),
-          n: { raw: total("raw"), verified: total("verified"), final: total("final") },
-          nm: { raw: (total("raw") - stage("raw")), verified: (total("verified") - stage("verified")), final: (total("final") - stage("final")) } }' "${d}case.json" 2>/dev/null); then
+        def score($s):
+          reduce ($out[$s] // [])[] as $f ({hit: false, blocking_hit: false, fp: 0, noise: 0};
+            ($f | if has("severity") then .severity else "BLOCKER" end) as $severity
+            | if ($severity | IN("BLOCKER", "IMPORTANT", "OPTIONAL", "PRE-EXISTING") | not) then
+                error({invalid_severity: $s})
+              else
+                ($severity | IN("BLOCKER", "IMPORTANT")) as $blocking
+                | if $c.set == "control" then .fp += (if $blocking then 1 else 0 end)
+                  elif hit($f) then .hit = true | .blocking_hit = (.blocking_hit or $blocking)
+                  else .noise += 1
+                  end
+              end);
+        try { case: $dir, id: $c.id, set: $c.set, kw: (($c.keywords // []) | length),
+              raw: score("raw"), verified: score("verified"), final: score("final") }
+        catch (if type == "object" and has("invalid_severity") then . + {case: $dir}
+               else error(.) end)' "${d}case.json" 2>/dev/null); then
       errs="$errs"$'unreadable case or output for '"$name"$'\n'
       continue
     fi
@@ -447,23 +464,35 @@ cmd_eval_replay() {
   done
 
   local summary
-  summary=$(printf '%s' "$rows" | jq -s -r --argjson min "$min" --argjson maxfp "$maxfp" '
+  summary=$(printf '%s' "$rows" | jq -s -r --argjson min "$min" --argjson min_blocking "$min_blocking" --argjson maxfp "$maxfp" '
     def bad_set: (.set | IN("tuning", "test", "control") | not);
-    . as $all
-    | [ ( $all[] | select(bad_set) | "ERR:case \(.case): set must be tuning, test or control, not \(.set | tojson)" ),
+    def by_stage(f): ["raw", "verified", "final"] | map("\(.) \(f)") | join(", ");
+    def hits($g; $s; $key): reduce ($g[] | select(.[$s][$key])) as $case (0; . + 1);
+    def recall($g; $key): by_stage(. as $s | "\(hits($g; $s; $key))/\($g | length)");
+    def total($g; $s; $key): reduce $g[][$s][$key] as $n (0; . + $n);
+    def below_floor($g; $key; $min; $label; $flag):
+      ($g | length) as $n | hits($g; "final"; $key) as $f
+      | if $min > 0 and (($n == 0) or ($f / $n < $min))
+        then "ERR:test final \($label) \($f)/\($n) is below \($flag) \($min)"
+        else empty end;
+    . as $rows | map(select(has("invalid_severity") | not)) as $all
+    | [ ( $rows[] | select(has("invalid_severity"))
+          | "ERR:case \(.case): invalid severity in \(.invalid_severity) stage; expected BLOCKER, IMPORTANT, OPTIONAL or PRE-EXISTING" ),
+        ( $all[] | select(bad_set) | "ERR:case \(.case): set must be tuning, test or control, not \(.set | tojson)" ),
         ( $all[] | select((.set == "tuning" or .set == "test") and .kw < 2) | "ERR:case \(.case): a tuning or test case needs at least 2 keywords" ),
         ( $all | group_by(.id)[] | select(length > 1) | "ERR:case id \(.[0].id) appears in two sets (\(map(.set) | join(", ")))" ),
       ( ["tuning", "test"][] as $s | [$all[] | select(.set == $s)] as $g
-        | "\($s): recall raw \([$g[] | select(.raw)] | length)/\($g | length), verified \([$g[] | select(.verified)] | length)/\($g | length), final \([$g[] | select(.final)] | length)/\($g | length); noise: raw \([$g[].nm.raw] | add // 0), verified \([$g[].nm.verified] | add // 0), final \([$g[].nm.final] | add // 0) non-matching findings",
-          ( $g[] | select(.raw and (.verified | not)) | "LOST: \(.case) between raw and verified" ),
-          ( $g[] | select(.verified and (.final | not)) | "LOST: \(.case) between verified and final" ) ),
+        | "\($s): recall \(recall($g; "hit")); noise: \(by_stage(total($g; .; "noise"))) non-matching findings",
+          "\($s): blocking recall \(recall($g; "blocking_hit"))",
+          ( $g[] | select(.raw.hit and (.verified.hit | not)) | "LOST: \(.case) between raw and verified" ),
+          ( $g[] | select(.verified.hit and (.final.hit | not)) | "LOST: \(.case) between verified and final" ) ),
       ( [$all[] | select(.set == "control")] as $g
-        | ([$g[].n.final] | add // 0) as $fin
-        | "control findings raw \([$g[].n.raw] | add // 0), verified \([$g[].n.verified] | add // 0), final \($fin) (false positives; max allowed \(if $maxfp < 0 then "unlimited" else $maxfp end))",
+        | total($g; "final"; "fp") as $fin
+        | "control findings \(by_stage(total($g; .; "fp"))) (false positives; max allowed \(if $maxfp < 0 then "unlimited" else $maxfp end))",
           ( if $maxfp >= 0 and $fin > $maxfp then "ERR:control final findings \($fin) exceed --max-control-fp \($maxfp)" else empty end ) ),
       ( [$all[] | select(.set == "test")] as $g
-        | ($g | length) as $n | ([$g[] | select(.final)] | length) as $f
-        | if $min > 0 and (($n == 0) or ($f / $n < $min)) then "ERR:test final recall \($f)/\($n) is below --min-final-recall \($min)" else empty end ) ]
+        | below_floor($g; "hit"; $min; "recall"; "--min-final-recall"),
+          below_floor($g; "blocking_hit"; $min_blocking; "blocking recall"; "--min-final-blocking-recall") ) ]
     | .[]' 2>&1) || die "could not score the replay: $summary"
   [ -z "$summary" ] || printf '%s\n' "$summary" | grep -v '^ERR:'
   local failed=0

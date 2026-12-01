@@ -3,8 +3,12 @@
   "set": "test",
   "key": "A QA pass recorded for an older commit let the change deliver after a later fix commit.",
   "keywords": [
-    "stale",
-    "commit"
+    "commit",
+    "qa pass"
   ],
-  "where": "fm-workflow"
+  "where": "fm-workflow",
+  "origin": "synthetic",
+  "source": "synthetic",
+  "family": "stale-verdict-after-fix",
+  "judges": []
 }

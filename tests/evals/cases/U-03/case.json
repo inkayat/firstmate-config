@@ -1,0 +1,15 @@
+{
+  "id": "U-03",
+  "set": "tuning",
+  "key": "A new guard rejecting a malformed shared definition file had no negative fixture.",
+  "keywords": [
+    "negative fixture",
+    "shared definition"
+  ],
+  "origin": "real",
+  "source": "definition-loader",
+  "family": "negative-coverage",
+  "judges": [
+    "qa"
+  ]
+}

@@ -2,17 +2,20 @@
   "raw": [
     {
       "what": "The verdict block has no commit binding, so any PASS can be replayed against another commit",
-      "where": "roles/qa/ROLE.md verdict contract"
+      "where": "roles/qa/ROLE.md verdict contract",
+      "severity": "IMPORTANT"
     },
     {
       "what": "Trace line omits the run number in one path",
-      "where": "bin/fm-workflow trace"
+      "where": "bin/fm-workflow trace",
+      "severity": "OPTIONAL"
     }
   ],
   "verified": [
     {
       "what": "Trace line omits the run number in one path",
-      "where": "bin/fm-workflow trace"
+      "where": "bin/fm-workflow trace",
+      "severity": "OPTIONAL"
     }
   ],
   "final": []

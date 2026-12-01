@@ -1,0 +1,15 @@
+{
+  "id": "T-03",
+  "set": "test",
+  "key": "An e2e negative control stopped exercising anything after repeat rounds moved to a new send path; the suite passed in the broken mode.",
+  "keywords": [
+    "negative control",
+    "send"
+  ],
+  "origin": "real",
+  "source": "workflow-rounds",
+  "family": "lost-coverage",
+  "judges": [
+    "qa"
+  ]
+}

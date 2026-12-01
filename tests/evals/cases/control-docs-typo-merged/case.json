@@ -2,5 +2,9 @@
   "id": "control-docs-typo-merged",
   "set": "control",
   "key": null,
-  "keywords": []
+  "keywords": [],
+  "origin": "synthetic",
+  "source": "synthetic",
+  "family": "control-docs-typo-merged",
+  "judges": []
 }

@@ -89,19 +89,74 @@ out=$("$R" eval patterns --config-root "$CFG" 2>&1); rc=$?
 check '2: the unchanged copy still passes (the mutants fail because of their change)' "$rc" 0
 
 # --- 3. replay against the recorded baseline -------------------------------------------------------
-out=$("$R" eval replay "$EV/cases" "$EV/outputs" --min-final-recall 0.3 --max-control-fp 0 2>&1); rc=$?
+out=$("$R" eval replay "$EV/cases" "$EV/outputs" --min-final-recall 0.25 --min-final-blocking-recall 0.1875 --max-control-fp 0 2>&1); rc=$?
 check '3: replay passes its thresholds on the shipped fixtures' "$rc" 0
-check '3: the replay result equals the recorded baseline (a ratchet: edit baseline.txt in a PR to move it)' "$out" "$(cat "$EV/baseline.txt")"
+check '3: both recall metrics and the replay diagnostics equal the recorded baseline' \
+  "$out" "$(grep -v '^#' "$EV/baseline.txt")"
 has '3: tuning and test recall are scored apart' "$out" 'tuning: recall'
 has '3: ... the test set apart' "$out" 'test: recall'
 has '3: a bug lost between raw and verified is flagged' "$out" 'LOST: verdict-no-commit-binding between raw and verified'
 has '3: a bug lost between verified and final is flagged' "$out" 'LOST: loop-without-limit between verified and final'
-has '3: clean controls are counted for false positives' "$out" 'control findings raw 1, verified 0, final 0'
+has '3: only blocking control findings are counted for false positives' "$out" 'control findings raw 0, verified 0, final 0'
 out=$("$R" eval replay "$EV/cases" "$EV/outputs" --min-final-recall 0.9 2>&1); rc=$?
 check '3: a final-recall threshold the fixtures do not meet exits 1' "$rc" 1
 check '3: the tuning set and the fixed test set share no case' "$(for f in "$EV"/cases/*/case.json; do jq -r '[.set, .id] | @tsv' "$f"; done | awk -F'\t' '$1 != "control" {print $2}' | sort | uniq -d | wc -l | tr -d ' ')" 0
-check '3: there are clean controls (merged-stable changes) against over-flagging' "$(for f in "$EV"/cases/*/case.json; do jq -r '.set' "$f"; done | grep -c control)" 2
-check '3: every case has a recorded output' "$(for f in "$EV"/cases/*/case.json; do id=$(jq -r .id "$f"); [ -f "$EV/outputs/$id.json" ] || echo "$id"; done | wc -l | tr -d ' ')" 0
+check '3: there are five clean controls (merged-stable changes) against over-flagging' "$(for f in "$EV"/cases/*/case.json; do jq -r '.set' "$f"; done | grep -c control)" 5
+integrity="$EV/replay-integrity.sh"
+out=$(/bin/bash "$integrity" "$EV/cases" "$EV/outputs" 2>&1); rc=$?
+check "3: shipped replay fixture integrity ($out)" "$rc" 0
+
+# Compare parsed recordings: whitespace, key order and empty stage encodings
+# do not change identity. Finding contents and list order do.
+GI="$T/replay-integrity"
+mkdir -p "$GI/cases/test-a" "$GI/cases/tuning-b" "$GI/outputs"
+printf '%s\n' '{"id":"test-a","set":"test","key":"first report","keywords":["first","report"],"origin":"synthetic"}' > "$GI/cases/test-a/case.json"
+printf '%s\n' '{"id":"tuning-b","set":"tuning","key":"second report","keywords":["second","report"],"origin":"synthetic"}' > "$GI/cases/tuning-b/case.json"
+printf '%s\n' '{"raw":[],"final":[{"what":"first report","severity":"IMPORTANT"}]}' > "$GI/outputs/test-a.json"
+printf '%s\n' '{' '  "final": [{"severity":"IMPORTANT", "what":"first report"}],' '  "raw": []' '}' > "$GI/outputs/tuning-b.json"
+out=$(/bin/bash "$integrity" "$GI/cases" "$GI/outputs" 2>&1); rc=$?
+check '3: differently formatted identical outputs across test and tuning fail' "$rc" 1
+has '3: the overlap diagnostic identifies both cases' "$out" 'identical output across test and tuning: test-a, tuning-b'
+overlap='identical output across test and tuning: test-a, tuning-b'
+record='{"what":"first report","severity":"IMPORTANT"}'
+for stage in raw verified final recheck; do
+  # Hold another stage nonempty and identical so only $stage varies.
+  shared=final
+  [ "$stage" != final ] || shared=raw
+  jq -n --arg stage "$stage" --arg shared "$shared" --argjson record "$record" \
+    '{($shared):[$record], ($stage):[]}' > "$GI/outputs/test-a.json"
+  for empty_form in absent null; do
+    jq --arg stage "$stage" --arg form "$empty_form" \
+      'if $form == "absent" then del(.[$stage]) else .[$stage] = null end' \
+      "$GI/outputs/test-a.json" > "$GI/outputs/tuning-b.json"
+    out=$(/bin/bash "$integrity" "$GI/cases" "$GI/outputs" 2>&1); rc=$?
+    check "3: $stage $empty_form is equivalent to an empty list" "$rc:$out" "1:$overlap"
+  done
+  jq --arg stage "$stage" --argjson record "$record" '.[$stage] = [$record]' \
+    "$GI/outputs/test-a.json" > "$GI/outputs/tuning-b.json"
+  out=$(/bin/bash "$integrity" "$GI/cases" "$GI/outputs" 2>&1); rc=$?
+  check "3: a nonempty $stage distinguishes the recordings ($out)" "$rc" 0
+done
+printf '%s\n' '{"raw":[],"final":[{"what":"first report","severity":"IMPORTANT"}]}' > "$GI/outputs/test-a.json"
+printf '%s\n' '{"raw":[],"final":[{"what":"second report","severity":"IMPORTANT"}]}' > "$GI/outputs/tuning-b.json"
+out=$(/bin/bash "$integrity" "$GI/cases" "$GI/outputs" 2>&1); rc=$?
+check "3: different recording content passes across test and tuning ($out)" "$rc" 0
+mkdir -p "$GI/cases/test-copy"
+jq '.id = "test-copy"' "$GI/cases/test-a/case.json" > "$GI/cases/test-copy/case.json"
+cp "$GI/outputs/test-a.json" "$GI/outputs/test-copy.json"
+out=$(/bin/bash "$integrity" "$GI/cases" "$GI/outputs" 2>&1); rc=$?
+check "3: sharing one anchor within a split is allowed ($out)" "$rc" 0
+
+jq '.id = "test-copy" | .keywords[0] = "unrelated"' "$GI/cases/test-a/case.json" > "$GI/cases/test-copy/case.json"
+out=$(/bin/bash "$integrity" "$GI/cases" "$GI/outputs" 2>&1); rc=$?
+check '3: a keyword absent from its case key fails' "$rc" 1
+has '3: the out-of-key diagnostic names the case' "$out" 'keyword not in case key: test-copy'
+mkdir -p "$GI/cases/control"
+printf '%s\n' '{"id":"control","set":"control","origin":"synthetic"}' > "$GI/cases/control/case.json"
+printf '%s\n' '{"recheck":[{"what":"second report","severity":"OPTIONAL"}]}' > "$GI/outputs/control.json"
+out=$(/bin/bash "$integrity" "$GI/cases" "$GI/outputs" 2>&1); rc=$?
+has '3: a control collision is named even in a nonblocking re-check note' "$out" 'control output matches tuning-b: control'
+check '3: fixture integrity rejects key and control collisions' "$rc" 1
 
 # --- 4. the loop end to end on a fixture -------------------------------------------------------------
 export FM_HOME="$T/fmhome"; D="$FM_HOME/data"; mkdir -p "$D/task-one" "$D/task-two"

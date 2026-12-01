@@ -2,5 +2,9 @@
   "id": "control-rename-merged",
   "set": "control",
   "key": null,
-  "keywords": []
+  "keywords": [],
+  "origin": "synthetic",
+  "source": "synthetic",
+  "family": "control-rename-merged",
+  "judges": []
 }

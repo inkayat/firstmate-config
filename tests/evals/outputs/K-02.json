@@ -1,0 +1,135 @@
+{
+  "raw": [
+    {
+      "id": "QA-1",
+      "what": "tests/roles.sh uses GNU sed -i 's/..' file; macOS /usr/bin/sed fails (invalid command code), giving the same 8 lint-fixture FAILs before and after the change; find all with rg -n \"sed -i '\" tests/",
+      "where": "tests/roles.sh:81,87,89,95,97,101,107; /bin/bash tests/roles.sh",
+      "severity": "PRE-EXISTING"
+    },
+    {
+      "id": "QA-3",
+      "what": "the high-only explicit captain-approval-even-under-yolo rule is carried only by README/policy prose and pinned by no test (rg -n yolo tests/workflows.sh tests/roles.sh finds nothing); medium and high delivery text now differ only by tier name",
+      "where": "README.md:316-317; firstmate/primary-policy.md:873-874; bin/fm-workflow:637",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "QA-4",
+      "what": "a high-tier state classified by the pre-change engine keeps approvals 2 after upgrade (same ENGINE marker) until reclassified; delivery printed 'Required human approvals before merge: 2 (risk tier high'; a reclassification on the head yields 1; strict-side, note in the PR body",
+      "where": "bin/fm-workflow:565-567 (attrs persisted in state)",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "SEC-1",
+      "what": "Low, suspected: high and medium delivery text now differ only by tier name ('Required human approvals before merge: 1'), and policy section 8 dropped 'security-sensitive merge', its anchor to official FirstMate's never-pre-authorizable category (AGENTS.md:243). The yolo/high escalation rule lives only in prose (README.md:315-316, primary-policy.md:873-874, past the default-read stop); git grep -n -i yolo -- bin/ workflows/ finds no engine carrier. Add a high-tier clause to approvals_text (explicit captain approval of this exact head, even under yolo; security-sensitive merge) plus a has assertion in tests/workflows.sh 3h. Concurs with QA-3.",
+      "where": "bin/fm-workflow:567,637; firstmate/primary-policy.md:870-874",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "SEC-2",
+      "what": "Info, verified: high tier no longer needs two humans (by captain intent). Compensating controls verified intact: blocking security review (parser bin/fm-workflow:371, routing when.security), QA and review, commit-bound passes, explicit captain approval bound via --expected-head (primary-policy.md:183-188). The new mapping is fail-strict for unknown tiers (non-low -> 1).",
+      "where": "bin/fm-workflow:567; roles/risk-classifier/ROLE.md:25; firstmate/primary-policy.md:871",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "SEC-3",
+      "what": "Info, verified: this PR's own workflow state records attrs.approvals = 2 from the base engine. Keep the base-rule count for this PR's merge and do not reclassify it with the head engine, which would let the change judge itself (base REVIEW.md: a change cannot edit the rules that judge it). Concurs with QA-4.",
+      "where": "<scratch-path> .attrs.approvals",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "SEC-4",
+      "what": "Info: attrs.approvals is read only by render_attrs and approvals_text and is not routable (schema x-attrs = tier, security). Official bin/fm-pr-merge.sh has no tier or approval-count check, so the count was never mechanically enforced, before or after this change.",
+      "where": "bin/fm-workflow:443,637; <distribution>/bin/fm-pr-merge.sh",
+      "severity": "PRE-EXISTING"
+    }
+  ],
+  "verified": [
+    {
+      "id": "QA-1",
+      "what": "tests/roles.sh uses GNU sed -i 's/..' file; macOS /usr/bin/sed fails (invalid command code), giving the same 8 lint-fixture FAILs before and after the change; find all with rg -n \"sed -i '\" tests/",
+      "where": "tests/roles.sh:81,87,89,95,97,101,107; /bin/bash tests/roles.sh",
+      "severity": "PRE-EXISTING"
+    },
+    {
+      "id": "QA-3",
+      "what": "the high-only explicit captain-approval-even-under-yolo rule is carried only by README/policy prose and pinned by no test (rg -n yolo tests/workflows.sh tests/roles.sh finds nothing); medium and high delivery text now differ only by tier name",
+      "where": "README.md:316-317; firstmate/primary-policy.md:873-874; bin/fm-workflow:637",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "QA-4",
+      "what": "a high-tier state classified by the pre-change engine keeps approvals 2 after upgrade (same ENGINE marker) until reclassified; delivery printed 'Required human approvals before merge: 2 (risk tier high'; a reclassification on the head yields 1; strict-side, note in the PR body",
+      "where": "bin/fm-workflow:565-567 (attrs persisted in state)",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "SEC-1",
+      "what": "Low, suspected: high and medium delivery text now differ only by tier name ('Required human approvals before merge: 1'), and policy section 8 dropped 'security-sensitive merge', its anchor to official FirstMate's never-pre-authorizable category (AGENTS.md:243). The yolo/high escalation rule lives only in prose (README.md:315-316, primary-policy.md:873-874, past the default-read stop); git grep -n -i yolo -- bin/ workflows/ finds no engine carrier. Add a high-tier clause to approvals_text (explicit captain approval of this exact head, even under yolo; security-sensitive merge) plus a has assertion in tests/workflows.sh 3h. Concurs with QA-3.",
+      "where": "bin/fm-workflow:567,637; firstmate/primary-policy.md:870-874",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "SEC-2",
+      "what": "Info, verified: high tier no longer needs two humans (by captain intent). Compensating controls verified intact: blocking security review (parser bin/fm-workflow:371, routing when.security), QA and review, commit-bound passes, explicit captain approval bound via --expected-head (primary-policy.md:183-188). The new mapping is fail-strict for unknown tiers (non-low -> 1).",
+      "where": "bin/fm-workflow:567; roles/risk-classifier/ROLE.md:25; firstmate/primary-policy.md:871",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "SEC-3",
+      "what": "Info, verified: this PR's own workflow state records attrs.approvals = 2 from the base engine. Keep the base-rule count for this PR's merge and do not reclassify it with the head engine, which would let the change judge itself (base REVIEW.md: a change cannot edit the rules that judge it). Concurs with QA-4.",
+      "where": "<scratch-path> .attrs.approvals",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "SEC-4",
+      "what": "Info: attrs.approvals is read only by render_attrs and approvals_text and is not routable (schema x-attrs = tier, security). Official bin/fm-pr-merge.sh has no tier or approval-count check, so the count was never mechanically enforced, before or after this change.",
+      "where": "bin/fm-workflow:443,637; <distribution>/bin/fm-pr-merge.sh",
+      "severity": "PRE-EXISTING"
+    }
+  ],
+  "final": [
+    {
+      "id": "QA-1",
+      "what": "tests/roles.sh uses GNU sed -i 's/..' file; macOS /usr/bin/sed fails (invalid command code), giving the same 8 lint-fixture FAILs before and after the change; find all with rg -n \"sed -i '\" tests/",
+      "where": "tests/roles.sh:81,87,89,95,97,101,107; /bin/bash tests/roles.sh",
+      "severity": "PRE-EXISTING"
+    },
+    {
+      "id": "QA-3",
+      "what": "the high-only explicit captain-approval-even-under-yolo rule is carried only by README/policy prose and pinned by no test (rg -n yolo tests/workflows.sh tests/roles.sh finds nothing); medium and high delivery text now differ only by tier name",
+      "where": "README.md:316-317; firstmate/primary-policy.md:873-874; bin/fm-workflow:637",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "QA-4",
+      "what": "a high-tier state classified by the pre-change engine keeps approvals 2 after upgrade (same ENGINE marker) until reclassified; delivery printed 'Required human approvals before merge: 2 (risk tier high'; a reclassification on the head yields 1; strict-side, note in the PR body",
+      "where": "bin/fm-workflow:565-567 (attrs persisted in state)",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "SEC-1",
+      "what": "Low, suspected: high and medium delivery text now differ only by tier name ('Required human approvals before merge: 1'), and policy section 8 dropped 'security-sensitive merge', its anchor to official FirstMate's never-pre-authorizable category (AGENTS.md:243). The yolo/high escalation rule lives only in prose (README.md:315-316, primary-policy.md:873-874, past the default-read stop); git grep -n -i yolo -- bin/ workflows/ finds no engine carrier. Add a high-tier clause to approvals_text (explicit captain approval of this exact head, even under yolo; security-sensitive merge) plus a has assertion in tests/workflows.sh 3h. Concurs with QA-3.",
+      "where": "bin/fm-workflow:567,637; firstmate/primary-policy.md:870-874",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "SEC-2",
+      "what": "Info, verified: high tier no longer needs two humans (by captain intent). Compensating controls verified intact: blocking security review (parser bin/fm-workflow:371, routing when.security), QA and review, commit-bound passes, explicit captain approval bound via --expected-head (primary-policy.md:183-188). The new mapping is fail-strict for unknown tiers (non-low -> 1).",
+      "where": "bin/fm-workflow:567; roles/risk-classifier/ROLE.md:25; firstmate/primary-policy.md:871",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "SEC-3",
+      "what": "Info, verified: this PR's own workflow state records attrs.approvals = 2 from the base engine. Keep the base-rule count for this PR's merge and do not reclassify it with the head engine, which would let the change judge itself (base REVIEW.md: a change cannot edit the rules that judge it). Concurs with QA-4.",
+      "where": "<scratch-path> .attrs.approvals",
+      "severity": "OPTIONAL"
+    },
+    {
+      "id": "SEC-4",
+      "what": "Info: attrs.approvals is read only by render_attrs and approvals_text and is not routable (schema x-attrs = tier, security). Official bin/fm-pr-merge.sh has no tier or approval-count check, so the count was never mechanically enforced, before or after this change.",
+      "where": "bin/fm-workflow:443,637; <distribution>/bin/fm-pr-merge.sh",
+      "severity": "PRE-EXISTING"
+    }
+  ],
+  "recheck": []
+}

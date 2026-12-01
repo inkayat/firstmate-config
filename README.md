@@ -367,8 +367,10 @@ the start in observe mode are the improver's checklist, not tooling.
 [`REVIEW.md`](REVIEW.md) holds this repository's diff-triggered
 checklist, read from the base branch by the risk classifier, QA and reviewer.
 `tests/evals.sh` scores each role or workflow change offline against fixtures of
-past failure patterns (a fixed test set separate from a tuning set, clean
-controls against over-flagging, raw, verified and final recall scored apart).
+past failure patterns. The replay keeps tuning and test outputs separate and
+counts only blocking findings on clean controls. It reports raw, verified and
+final recall at any severity and at blocking severity, with separate final
+test floors recorded in [`tests/evals/baseline.txt`](tests/evals/baseline.txt).
 
 ### Bounded internal delegation
 
