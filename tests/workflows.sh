@@ -433,6 +433,27 @@ has 'list shows the when guidance that selects a workflow' "$lst" 'when: A task 
 lacks 'list does not list the schema file' "$lst" 'workflow.schema'
 lacks 'list does not list the selection table' "$lst" 'selection'
 
+for w in $ALL; do
+  if workflow_definition "$WF/$w.json" > "$T/show.expected" &&
+      "$W" show "$w" > "$T/show.out" 2> "$T/show.err" &&
+      cmp -s "$T/show.expected" "$T/show.out" && [ ! -s "$T/show.err" ]; then
+    ok "show $w matches the loader byte for byte"
+  else
+    bad "show $w did not print the resolved definition on stdout alone"
+  fi
+done
+cp "$WF/delegated-build.json" "$T/fx/standalone workflow.json"
+if workflow_definition "$T/fx/standalone workflow.json" > "$T/show.expected" &&
+    "$W" show "$T/fx/standalone workflow.json" > "$T/show.out" 2> "$T/show.err" &&
+    cmp -s "$T/show.expected" "$T/show.out" && [ ! -s "$T/show.err" ]; then
+  ok 'show accepts a standalone file path with spaces and no shared definition'
+else
+  bad 'show did not print the standalone definition on stdout alone'
+fi
+out=$("$W" show no-such-workflow 2> "$T/show.err"); rc=$?
+check 'show rejects an unknown workflow without stdout' "$rc:$out" '1:'
+has 'show names the unknown workflow on stderr' "$(cat "$T/show.err")" 'no such workflow: no-such-workflow'
+
 expect_invalid 'an unknown role' '.roles.qa = "ghost"' 'role alias "qa" -> "ghost": no such role'
 expect_invalid 'a role that cannot produce the step output' '.roles.qa = "scout"' 'role "scout" cannot produce output "verdict"'
 expect_invalid 'an unreachable step' '.steps.orphan = {kind: "deliver", instruction: "x", on: {done: "@complete", blocked: "@escalate"}}' 'step orphan is unreachable'

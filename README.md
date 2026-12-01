@@ -334,6 +334,7 @@ An empty step object uses the shared step unchanged; local fields override share
 | Command | Purpose |
 | --- | --- |
 | `fm-workflow list` | Each workflow with its `when` guidance |
+| `fm-workflow show <workflow\|file>` | Print the fully resolved JSON definition, including inherited steps, without starting a workflow |
 | `fm-workflow select [<kind>] (--delivery <mode> \| --none <why>)` | The workflow a kind of task must run, or its exception; `--delivery` is required where the delivery path decides the workflow; no kind prints the closed table |
 | `fm-workflow validate <workflow\|file>` | Schema, roles exist and can produce each step's output, every outcome routed, every step reachable, every cycle passes a limited loop |
 | `fm-workflow check` | The whole army: workflows validate, the selection table resolves, the manifest matches the roles, the call graph has one level, every role is reachable or documented ad hoc |
