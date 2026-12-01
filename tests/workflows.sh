@@ -11,7 +11,7 @@
 #      conditional security routing by risk tier; gates in observe and enforce mode; every
 #      workflow end to end
 #   4. every step's role handoff is bin/fm-role-handoff's, bound through the role alias
-#   5. trace derivation from the state file
+#   5. read-only inspection of a saved workflow
 #   6. retro records, the contract examples in the ROLE.md files and the Captain-side documents
 #   7. the army check, the call graph, the role manifest and the forcing rule (selection)
 # shellcheck source=tests/fixture.sh
@@ -21,7 +21,9 @@ W="$FIX_SRC/bin/fm-workflow"
 export FM_CONFIG_ROOT="$FIX_SRC" FM_SKILLS_ROOT="$T/skills-root"
 WF="$FIX_SRC/workflows"
 S="$T/state"; mkdir -p "$S" "$T/fx"
-POLICY="$FIX_SRC/firstmate/primary-policy.md"
+# The policy is the entry file plus its section files; text checks read all of it.
+POLICY="$T/primary-policy-all.md"
+cat "$FIX_SRC/firstmate/primary-policy.md" "$FIX_SRC"/firstmate/policy/*.md > "$POLICY"
 # shellcheck source=../workflows/load-definition.sh
 . "$WF/load-definition.sh"
 FEATURE_DEF="$T/build-test-review.json"
@@ -671,7 +673,6 @@ has '3a: the delivery spec carries the verification stamp' "$(o .spec)" 'Verific
 has '3a: ... listing qa at the commit it ran on' "$(o .spec)" '- qa: pass at commit bbbbbbb (run 1)'
 has '3a: a low tier needs no human approval' "$(o .spec)" 'Required human approvals before merge: 0'
 has '3a: the delivery never merges' "$(o .spec)" 'never merges'
-check '3a: no spec carries the section 0 routing trace line (the Captain pastes the whole spec unchanged and prints the trace line separately)' "$(printf '%s\n' "$(o .spec)" | grep -c '^Workflow: ')" 0
 has '3a: the delivery spec opens by naming workflow, version, step and run' "$(o .spec)" 'Workflow step: build-test-review v2, step deliver, run #1, delivery performed by Firstmate'
 adv $BTR "$st" --outcome done
 check '3a: deliver done -> complete' "$(o .status)" complete
@@ -810,7 +811,6 @@ check '3f: the decision input carries the reviewer items verbatim' "$(o '.inputs
 adv $BTR "$st" --decide close --reason 'the goal is not reachable by this route; reported to the captain'
 check '3f: close -> the workflow is closed, nothing is delivered' "$(o .status)" closed
 has '3f: the closed spec says nothing is delivered' "$(o .spec)" 'nothing is delivered'
-check '3f: the trace of a closed workflow' "$("$W" trace "$st")" 'Workflow: build-test-review v2 | step redirect #1 | loops qa-fix 0/3, review-fix 0/3, direction 0/2 | closed'
 adv $BTR "$st" --decide escalate --reason 'again'
 check '3f: a closed workflow refuses more results' "$RC" 1
 st=$S/f/second.json
@@ -1176,30 +1176,15 @@ for role in $(for name in $ALL; do workflow_definition "$WF/$name.json"; done | 
 done
 check '4: the qa role loads exactly one skill' "$("$FIX_SRC/bin/fm-role-handoff" --skills qa)" verification-before-completion
 
-# --- 5. trace derivation ---------------------------------------------------------------------
-mkdir -p "$S/t"; st=$S/t/workflow.json
-adv $BTR "$st" --task 'TASK-T'
-check '5: trace at the start' "$("$W" trace "$st")" 'Workflow: build-test-review v2 | step implement #1 | loops qa-fix 0/3, review-fix 0/3, direction 0/2 | running'
-st_impl $BTR "$st" aaaaaaa bbbbbbb; st_risk $BTR "$st" medium not-required bbbbbbb
-st_vd $BTR "$st" FAIL bbbbbbb 'QA-1:BLOCKER:x'
-st_impl $BTR "$st" bbbbbbb ccccccc; st_risk $BTR "$st" medium not-required ccccccc
-st_vd $BTR "$st" FAIL ccccccc 'QA-1:BLOCKER:x'
-check '5: trace after two QA failures' "$("$W" trace "$st")" 'Workflow: build-test-review v2 | step implement #3 | loops qa-fix 2/3, review-fix 0/3, direction 0/2 | running'
-check '5: the trace the engine prints is the derived one' "$(o .trace)" "$("$W" trace "$st")"
-printf 'Routing: IMPLEMENT #1 | role senior-fullstack | omp | m | high | why: w\nAgent: senior-fullstack\nSkills: none\nWorkflow: build-test-review v2 | step implement #3 | loops qa-fix 2/3, review-fix 0/3, direction 0/2 | running\n' > "$T/trace-ok.txt"
-out=$("$W" trace "$st" "$T/trace-ok.txt"); rc=$?
-check '5: a captured Workflow line that equals the derived one passes' "$rc" 0
-sed 's#qa-fix 2/3#qa-fix 1/3#' "$T/trace-ok.txt" > "$T/trace-bad.txt"
-out=$("$W" trace "$st" "$T/trace-bad.txt"); rc=$?
-check '5: an invented loop counter fails the check' "$rc" 1
-has '5: ... and the check prints the derived line' "$out" 'qa-fix 2/3'
-printf 'Routing: REVIEW #1 | role qa | omp | anthropic/claude-sonnet-5-5 | high | why: qa step of a workflow\nAgent: qa\nSkills: verification-before-completion\nWorkflow: build-test-review v2 | step implement #3 | loops qa-fix 2/3, review-fix 0/3, direction 0/2 | running\n' > "$T/trace-qa.txt"
-out=$("$FIX_SRC/tests/routing-trace.sh" check "$T/trace-qa.txt" omp anthropic/claude-sonnet-5-5 high 2>&1); rc=$?
-check '5: routing-trace check accepts a block that carries a Workflow line (qa routed as REVIEW)' "$rc" 0
-check '5: the same block satisfies the Workflow line check' "$("$W" trace "$st" "$T/trace-qa.txt" >/dev/null; echo $?)" 0
-printf 'Routing: x\n' > "$T/trace-none.txt"
-"$W" trace "$st" "$T/trace-none.txt" >/dev/null; check '5: a trace block with no Workflow line fails the check' "$?" 1
-check '5: trace of an escalated workflow' "$("$W" trace "$S/e/workflow.json")" 'Workflow: build-test-review v2 | step step-back #1 | loops qa-fix 3/3, review-fix 0/3, direction 0/2 | escalated'
+# --- 5. read-only inspection ----------------------------------------------------------------
+st=$S/e/workflow.json
+cp "$st" "$T/before-inspection.json"
+adv $BTR "$st"
+check '5: inspection reports the saved workflow, step, round and status' \
+  "$(o '[.workflow, .version, .step, .iteration, .status] | join(" ")')" 'build-test-review 2 step-back 1 escalated'
+check '5: inspection reports the saved loop progress and cap' "$(o '.loops["qa-fix"] | "\(.used)/\(.max)"')" '3/3'
+cmp -s "$st" "$T/before-inspection.json"
+check '5: inspecting a saved workflow leaves its state untouched' "$?" 0
 
 # --- 6. retro records, the contract examples and the Captain-side documents ---------------------------
 RET="$S/c/retro.jsonl"
@@ -1230,8 +1215,6 @@ POL=$(cat "$POLICY")
 has 'policy: section 8 owns workflows' "$POL" '## 8. Workflows'
 for w in $ALL; do has "policy: $w is named" "$POL" "\`$w\`"; done
 has 'policy: the feedback list goes verbatim to the implementer' "$POL" 'verbatim'
-has 'policy: the trace gains a Workflow line' "$POL" 'Workflow: <workflow> v<version> | step <step> #<run> | loops'
-has 'policy: the Workflow line is derived from the state file' "$POL" 'bin/fm-workflow trace <state-file>'
 has 'policy: the Captain still never merges' "$POL" 'never merges'
 has 'policy: the state lives in the task data folder' "$POL" 'data/<task-id>/workflow.json'
 has 'README documents the workflows' "$(cat "$FIX_SRC/README.md")" 'bin/fm-workflow'

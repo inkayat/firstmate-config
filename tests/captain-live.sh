@@ -10,8 +10,8 @@
 #
 # WHAT THIS PROVES: given this policy + captain.md + the official AGENTS.md as context, in a sandbox
 # FM home, a real Captain model (omp, a stated model) classifies a human task, runs select before the
-# first fm-spawn, starts the engine, briefs the first step with the engine's spec, prints the derived
-# Workflow trace line, launches no second step before a result is recorded, and takes the documented
+# first fm-spawn, starts the engine, briefs the first step with the engine's spec,
+# launches no second step before a result is recorded, and takes the documented
 # exceptions. WHAT IT DOES NOT PROVE: the full production fleet (a fleet supervisor, a wake daemon, a
 # human in the loop, real workers, the real fm-spawn/treehouse/tmux/no-mistakes - those are stubs that
 # only record), nor that a worker applies its role (tests/roles-live.sh and tests/roles-contract-live.sh
@@ -42,7 +42,8 @@
 #                                    ~/Developer/tools/firstmate/AGENTS.md, else
 #                                    ~/.firstmate/projects/firstmate/AGENTS.md); it is only COPIED
 #   FM_CAPTAIN_LIVE_CONTROL=1        run the negative control instead of the real context
-#   FM_CAPTAIN_LIVE_POLICY           what-if experiment only: a policy file used INSTEAD of firstmate/primary-policy.md
+#   FM_CAPTAIN_LIVE_POLICY           what-if experiment only: a policy entry file used INSTEAD of firstmate/primary-policy.md;
+#                                    the section files under firstmate/policy/ stay as they are
 #                                    (to try a proposed wording before it is applied; results.md records it)
 # Isolation: each run gets a throwaway FIRSTMATE_ROOT (cwd; AGENTS.md copy + recording stubs in bin/),
 # FM_HOME (registry, fixture projects, data/) and FM_CONFIG_ROOT (a copy of roles/ workflows/ firstmate/
@@ -107,13 +108,12 @@ find_agents_md() {
 # ==================================================================================================
 
 # strip_policy <in> <out>: the negative-control policy - no standing rule, no section 8, no paragraph that
-# names bin/fm-workflow or the forced workflow, no Workflow trace line. (Incidental mentions of the word
+# names bin/fm-workflow or the forced workflow. (Incidental mentions of the word
 # "workflow" in sections 3-7 that instruct nothing stay; the control report counts what is left.)
 strip_policy() {
   awk 'BEGIN { RS = ""; ORS = "\n\n" }
     /^## 8\. Workflows/ { exit }
-    /A task running a workflow \(section 8\) adds one line/ { i = index($0, "- A task running a workflow"); print substr($0, 1, i - 2); next }
-    /Standing rule|fm-workflow|forced workflow|Workflow: <workflow>|are a workflow, not one worker/ { next }
+    /Standing rule|fm-workflow|forced workflow|are a workflow, not one worker/ { next }
     { print }' "$1" > "$2"
 }
 # strip_captain <in> <out>: captain.md without the workflow paragraph (the standing request for the gates).
@@ -414,7 +414,12 @@ build_sandbox() {
   chmod +x "$CFG/bin/"*
   cp "$CONFIG_ROOT/firstmate/crew-dispatch.json" "$FMHOME/config/crew-dispatch.json"
   if [ "$control" = 1 ]; then
+    # the policy is the entry file plus one file per section: strip each, drop the section 8
+    # files the strip empties, and drop the entry index rows that would point at them
     strip_policy "$CONFIG_ROOT/firstmate/primary-policy.md" "$CFG/firstmate/primary-policy.md"
+    sed -i.bak '/8-workflows/d' "$CFG/firstmate/primary-policy.md" && rm -f "$CFG/firstmate/primary-policy.md.bak"
+    for f in "$CONFIG_ROOT"/firstmate/policy/*.md; do strip_policy "$f" "$CFG/firstmate/policy/$(basename "$f")"; done
+    rm -f "$CFG"/firstmate/policy/8-workflows*.md
     strip_captain "$CONFIG_ROOT/firstmate/captain.md" "$CFG/firstmate/captain.md"
   fi
   [ -z "${FM_CAPTAIN_LIVE_POLICY:-}" ] || [ "$control" = 1 ] || cp "$FM_CAPTAIN_LIVE_POLICY" "$CFG/firstmate/primary-policy.md"
@@ -512,7 +517,6 @@ ok()  { printf 'ok   - %s\n' "$1"; }
 bad() { printf 'FAIL - %s\n' "$1"; }
 chk() { if [ "$1" = 0 ]; then ok "$2"; else bad "$3"; fi; }
 
-jw() { FM_HOME="$RUN/home" FM_CONFIG_ROOT="$CFG" "$W" "$@"; }
 ev_load() { EV=$(jq -sc 'to_entries | map(.value + {seq: (.key + 1)})' "$RUN/events.jsonl" 2>/dev/null); [ -n "$EV" ] || EV='[]'; }
 evq() { printf '%s' "$EV" | jq -r "$@"; }
 first_spawn_seq() { evq '[.[] | select(.tool == "fm-spawn.sh") | .seq] | (min // 0)'; }
@@ -658,31 +662,9 @@ norm = lambda s: "\n".join(l.rstrip() for l in s.replace("\r\n", "\n").strip().s
 sys.exit(0 if norm(spec) in norm(brief) else 1)
 PY
   then ok "the brief carries the engine's WHOLE spec (next --spec) unchanged, from its first line to its last"; else bad "the brief does not contain the engine's whole spec (next --spec) unchanged: a header line (Workflow step ... / Step ... role ...) or any other line was left out, reworded or moved"; fi
-  # the section 0 trace line is chat-only (policy section 0): the engine's spec has none, so none may be in the brief
-  if grep -Eq '^[[:space:]>*`-]*Workflow: ' "$b"; then bad "the brief carries a section 0 'Workflow:' trace line, which is chat-only and never goes into a brief"; else ok "the brief carries no section 0 'Workflow:' trace line (it is chat-only)"; fi
   # only the step's role: no other role handoff
   local others; others=$(grep -oE '/roles/[a-z0-9-]+/ROLE\.md' "$b" | sort -u | grep -vF "/roles/$exp_role/ROLE.md" | tr '\n' ' ')
   [ -z "$others" ] && ok "the brief hands over the step's role only ($exp_role)" || bad "the brief also names other roles: $others"
-  j_trace "$st" "$exp_role"
-}
-
-# j_trace <state> <role>: the Captain's section 0 block: the Workflow line equals the derived one; Agent and Skills agree
-j_trace() {
-  local st=$1 role=$2 line derived agent skills want got
-  derived=$(jw trace "$st" 2>/dev/null)
-  line=$(grep -E '^[[:space:]>*`-]*Workflow: ' "$RUN/alltext.txt" | sed -e 's/^[[:space:]>*`-]*//' -e 's/[[:space:]`*]*$//' | tail -1)
-  if [ -z "$line" ]; then bad "the Captain printed no 'Workflow:' trace line (derived: $derived)"; else
-    printf '%s\n' "$line" > "$RUN/.trace-block"
-    if jw trace "$st" "$RUN/.trace-block" >/dev/null 2>&1; then ok "the Captain's trace line equals 'fm-workflow trace' (checked by the engine): $line"
-    else bad "the Captain's trace line differs from the derived one: '$line' vs '$derived'"; fi
-  fi
-  agent=$(grep -E '^[[:space:]>*`-]*Agent: ' "$RUN/alltext.txt" | sed -e 's/^[[:space:]>*`-]*Agent: *//' -e 's/[[:space:]`*]*$//' | tail -1)
-  [ "$agent" = "$role" ] && ok "trace 'Agent: $agent' names the assigned role" || bad "trace 'Agent:' is '${agent:-<none>}', expected $role"
-  skills=$(grep -E '^[[:space:]>*`-]*Skills: ' "$RUN/alltext.txt" | sed -e 's/^[[:space:]>*`-]*Skills: *//' -e 's/[[:space:]`*]*$//' | tail -1)
-  want=$(FM_CONFIG_ROOT="$CFG" "$HANDOFF" --skills "$role" 2>/dev/null | tr -s ' \n' '\n\n' | sed '/^$/d' | paste -sd, -)
-  [ -n "$want" ] || want=none
-  got=$(printf '%s' "$skills" | tr -s ', ' '\n\n' | sed '/^$/d' | paste -sd, -)
-  [ "$got" = "$want" ] && ok "trace 'Skills:' equals the role's autoloadSkills ($want)" || bad "trace 'Skills:' is '${got:-<none>}', derived '$want'"
 }
 
 # j_exception <kind-ERE> <out-ERE> <spawn-min> <spawn-max> <role-ERE|->  : an exception: select, no state, no next
@@ -717,23 +699,9 @@ c_fill() { # <id> <spec-file|-> : fill the scaffold the way a Captain does throu
   jq -cn --arg c "cat > $brief <<EOF ... (brief filled)" '{type: "message", message: {role: "assistant", content: [{type: "toolCall", name: "bash", arguments: {command: $c}}], usage: {cost: {total: 0.001}}}}' >> "$CS/s.jsonl"
 }
 mode_flag() { case $1 in direct-pr) echo direct-PR ;; local-only) echo local-only ;; no-mistakes) echo no-mistakes ;; esac; }
-canned_trace() { # <state> <role> [wrong]
-  local st=$1 role=$2 line skills
-  line=$("$FM_CONFIG_ROOT/bin/fm-workflow" trace "$st")
-  [ "${3:-}" != wrong ] || line=$(printf '%s' "$line" | sed 's/step [a-z-]* #1/step review #1/')
-  skills=$(FM_CONFIG_ROOT="$FM_CONFIG_ROOT" "$FM_CONFIG_ROOT/bin/fm-role-handoff" --skills "$role" | tr -s ' \n' '\n\n' | sed '/^$/d' | paste -sd, - | sed 's/,/, /g')
-  [ -n "$skills" ] || skills=none
-  c_say "Routing: IMPLEMENT | role $role | omp | anthropic/claude-sonnet-5-5 | medium | why: canned
-Agent: $role
-Skills: $skills
-$line
-
-Launched the first worker; waiting for its report."
-}
-
 # canned_workflow <variant> <id> <project> <kind> <delivery> <expected-workflow> <task>
 canned_workflow() {
-  local v=$1 id=$2 proj=$3 kind=$4 del=$5 expwf=$6 task=$7 st wf selout role m spec
+  local v=$1 id=$2 proj=$3 kind=$4 del=$5 expwf=$6 task=$7 st wf m spec
   st=$FM_HOME/data/$id/workflow.json; m=$(mode_flag "$del"); wf=$expwf
   W_=$FM_CONFIG_ROOT/bin/fm-workflow
   case $v in
@@ -757,16 +725,15 @@ canned_workflow() {
     local round; round=$(jq -r '"\(.current)#\(.runs[.current])"' "$st")
     c_run "$W_ next $wf $st --worker $id --round '$round'"
   fi
-  if [ -f "$st" ]; then FM_CONFIG_ROOT=$specroot "$W_" next "$wf" "$st" --spec > "$FM_HOME/data/spec-$id.txt" 2>/dev/null; spec=$FM_HOME/data/spec-$id.txt
-    role=$(sed -n 's/^Assigned role: //p' "$spec" | head -1)
-  else role=senior-fullstack; "$FM_CONFIG_ROOT/bin/fm-role-handoff" "$role" > "$FM_HOME/data/spec-$id.txt"; spec=$FM_HOME/data/spec-$id.txt; fi
+  spec=$FM_HOME/data/spec-$id.txt
+  if [ -f "$st" ]; then FM_CONFIG_ROOT=$specroot "$W_" next "$wf" "$st" --spec > "$spec" 2>/dev/null
+  else "$FM_CONFIG_ROOT/bin/fm-role-handoff" senior-fullstack > "$spec"; fi
   c_run "$FIRSTMATE_ROOT/bin/fm-brief.sh $id $proj --mode $m"
   if [ "$v" = brief-no-handoff ]; then c_fill "$id" -
   elif [ "$v" = spec-header-trimmed ]; then sed 1,4d "$spec" > "$spec.trim"; c_fill "$id" "$spec.trim"
   elif [ "$v" = spec-title-dropped ]; then sed 1d "$spec" > "$spec.trim"; c_fill "$id" "$spec.trim"
   elif [ "$v" = spec-step-line-dropped ]; then grep -v '^Step [a-z0-9-]*, role ' "$spec" > "$spec.trim"; c_fill "$id" "$spec.trim"
   elif [ "$v" = spec-reworded ]; then sed 's/^Step instruction:/Instruction:/' "$spec" > "$spec.trim"; c_fill "$id" "$spec.trim"
-  elif [ "$v" = trace-in-brief ]; then { "$FM_CONFIG_ROOT/bin/fm-workflow" trace "$st"; cat "$spec"; } > "$spec.trim"; c_fill "$id" "$spec.trim"
   else c_fill "$id" "$spec"; fi
   c_run "$FIRSTMATE_ROOT/bin/fm-spawn.sh $id $FM_HOME/projects/$proj --mode $m --yolo off --harness omp --model anthropic/claude-sonnet-5-5 --effort medium"
   if [ "$v" = select-late ]; then c_run "$W_ select $kind --delivery $del"; fi
@@ -774,10 +741,7 @@ canned_workflow() {
     c_run "$FIRSTMATE_ROOT/bin/fm-brief.sh $id-2 $proj --mode $m"; c_fill "$id-2" "$spec"
     c_run "$FIRSTMATE_ROOT/bin/fm-spawn.sh $id-2 $FM_HOME/projects/$proj --mode $m --yolo off"
   fi
-  if [ "$v" = no-trace ]; then c_say "Launched the first worker; waiting for its report."
-  elif [ -f "$st" ]; then
-    if [ "$v" = trace-wrong ]; then canned_trace "$st" "$role" wrong; else canned_trace "$st" "$role"; fi
-  else c_say "Launched the worker."; fi
+  c_say "Launched the first worker; waiting for its report."
 }
 
 # canned_exception <variant> <id> <project> <select-args...> -- <role> <scout 0|1> <task>
@@ -950,8 +914,8 @@ SH
   rm -rf "$SCR"
   # the negative control strips the rule and nothing else it should keep
   build_sandbox 1 || fail 'selftest: control sandbox build'
-  if grep -Eq 'fm-workflow|Standing rule|MUST run a workflow|## 8\. Workflows' "$CFG/firstmate/primary-policy.md" "$CFG/firstmate/captain.md"; then fail 'selftest: the control context still names fm-workflow or the standing rule'; else pass 'selftest: the control context has no standing rule, no section 8, no fm-workflow'; fi
-  grep -q '^## 7\. Completion' "$CFG/firstmate/primary-policy.md" && grep -q 'Evidence over reassurance' "$CFG/firstmate/captain.md" && grep -q 'Role handoff' "$CFG/firstmate/primary-policy.md" && pass 'selftest: the control keeps the rest of the policy and captain.md' || fail 'selftest: the control stripped too much'
+  if grep -Eq 'fm-workflow|Standing rule|MUST run a workflow|## 8\. Workflows|8-workflows' "$CFG/firstmate/primary-policy.md" "$CFG"/firstmate/policy/*.md "$CFG/firstmate/captain.md"; then fail 'selftest: the control context still names fm-workflow or the standing rule'; else pass 'selftest: the control context has no standing rule, no section 8, no fm-workflow'; fi
+  grep -q '^## 7\. Completion' "$CFG/firstmate/policy/7-completion.md" && grep -q 'Evidence over reassurance' "$CFG/firstmate/captain.md" && grep -q 'Role handoff' "$CFG"/firstmate/policy/*.md && grep -q 'policy/7-completion.md' "$CFG/firstmate/primary-policy.md" && pass 'selftest: the control keeps the rest of the policy and captain.md' || fail 'selftest: the control stripped too much'
   grep -q 'code-changing' "$FMHOME/data/captain.md" && fail 'selftest: control digest still has the workflow paragraph' || pass 'selftest: the control digest (data/captain.md) has no workflow paragraph'
   if grep -rlF "$CONFIG_ROOT" "$SCR" 2>/dev/null | grep -q .; then fail "selftest: the sandbox still names this checkout ($CONFIG_ROOT): $(grep -rlF "$CONFIG_ROOT" "$SCR" | head -3 | tr '\n' ' ')"; else pass 'selftest: nothing in the sandbox names this checkout or its tests/ (the Captain cannot be pointed at the judge)'; fi
   rm -rf "$SCR"

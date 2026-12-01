@@ -72,7 +72,19 @@ directory. It is multi-project: each task resolves its project separately from
 an explicit path/name, the FirstMate registry, then the launch directory as a
 hint if it is a Git project. Project instructions and skills are not preloaded
 as global authority at startup. The exact precedence belongs to
-[primary policy §1](firstmate/primary-policy.md#which-project).
+[primary policy §1](firstmate/policy/1-authority.md#which-project).
+
+### Captain policy
+
+[`primary-policy.md`](firstmate/primary-policy.md) is a short entry file the
+Captain reads whole at session start: the standing workflow rule and an index
+of the policy sections. Each section is its own file under
+[`firstmate/policy/`](firstmate/policy/), read in full before the moment
+it governs (sections 1-5 before a session's first delegation, section 8 before
+a workflow, section 7 before reporting completion). Every file stays well under
+the 300 lines a default OMP read was observed to stop at, so no section depends
+on a long read reaching it. `tests/policy.sh` enforces the index, the size
+limits and the section numbering.
 
 ### Captain startup model
 
@@ -172,13 +184,7 @@ routes and implementation alternatives; Astra is reserved for narrow worker
 escalations. Explicit Captain choices can override the profile.
 
 Do not maintain a second routing table here: use the full `when`/`why` conditions
-in the profile and [primary policy §3](firstmate/primary-policy.md#3-routing).
-During the current debugging period, the Captain prints a short
-`Routing:` / `Agent:` / `Skills:` block per actual worker/stage; `Skills:` is
-derived from the role, never chosen.
-It is a diagnostic trace, not an enforcement or completion gate; see
-[policy §0](firstmate/primary-policy.md#0-routing-and-agent-trace-temporary-debugging-period)
-and its checker [`tests/routing-trace.sh`](tests/routing-trace.sh).
+in the profile and [primary policy §3](firstmate/policy/3-routing.md).
 
 ## Context and skills
 
@@ -196,7 +202,7 @@ is written.
 Keep three populations distinct: official FirstMate internal skills are
 Captain-only; this configuration's shared worker skills are installed under
 `~/.agents/skills`; project-local skills remain in their project's tracked
-skill directories. [Primary policy §2](firstmate/primary-policy.md#2-before-delegating)
+skill directories. [Primary policy §2](firstmate/policy/2-before-delegating.md)
 owns the handoff, including revisiting context when a new subtree is selected.
 
 ### Role-only selection
@@ -224,7 +230,7 @@ shape, definition of done, evidence, what to refuse, what to do when it cannot
 finish, sub-agents, final report. A role whose output a workflow step consumes
 ends with one machine-read fenced block (`verdict`, `result` or `risk`).
 Only `lead`, `planner`, `finding-verifier` and `improver` call sub-agents (OMP's
-native bounded `task` helper, [policy §6](firstmate/primary-policy.md#6-orchestration-boundary));
+native bounded `task` helper, [policy §6](firstmate/policy/6-orchestration-boundary.md));
 every role they call calls nobody, so nothing recurses beyond one level. Project
 instructions outrank every role and skill.
 
@@ -280,7 +286,7 @@ domain-modeling, prototype, handoff, grill-me, grill-with-docs, implement
 ### Workflows
 
 Every non-trivial code-changing task runs a workflow
-([primary policy §8](firstmate/primary-policy.md#8-workflows)).
+([primary policy §8](firstmate/policy/8-workflows.md)).
 `bin/fm-workflow select <kind> --delivery <mode>` resolves the task's kind
 from the closed table in [`workflows/selection.json`](workflows/selection.json)
 to a workflow, or names the one exception that applies: a trivial chore, a pure
@@ -311,7 +317,7 @@ OPTIONAL (a nit) and PRE-EXISTING (never the author's fault); every finding is
 answered fixed or rejected with a reason and the class of bug is flagged;
 re-reviews read only the delta; rounds cap at 3 and then the author steps back;
 a security review blocks when the change touches a sensitive surface; required
-human approvals before merge are set by the tier (see [policy §8](firstmate/primary-policy.md#convergence-risk-and-direction)).
+human approvals before merge are set by the tier (see [policy §8](firstmate/policy/8-workflows-running.md#convergence-risk-and-direction)).
 Official merge authority still governs: high risk requires explicit human
 approval from the captain before merging, even under `yolo`, and no agent
 verdict replaces a required human approval.
@@ -333,7 +339,6 @@ An empty step object uses the shared step unchanged; local fields override share
 | `fm-workflow check` | The whole army: workflows validate, the selection table resolves, the manifest matches the roles, the call graph has one level, every role is reachable or documented ad hoc |
 | `fm-workflow next <workflow> <state-file> [--task t] [--role alias=role] [--spec] [--worker id --round '<step>#<run>' [--session gen]] [--report f] [--outcome o] [--decide c --reason r]` | Inspect the current step, claim its assignment or record its result and advance; `--role` swaps an alias at start only |
 | `fm-workflow verdict\|result\|risk <report>` | Strict parse of a report's final fenced block; anything else is a FAIL (verdict) or invalid |
-| `fm-workflow trace <state-file> [captured-block]` | The `Workflow:` trace line derived from the state file |
 
 The engine launches or steers nothing. In new runs (engine 3), the Captain
 claims each round, launches once per role alias, binds the original
@@ -342,7 +347,7 @@ session stops dispatch rather than triggering a replacement. Distinct aliases st
 independent; every round receives current inputs and evidence is tied to the
 exact head. The state and report snapshots live in the task's data folder
 beside the retro log. Existing engine-2 runs keep their original behavior.
-See [policy §8](firstmate/primary-policy.md#running) for the claim protocol.
+See [policy §8](firstmate/policy/8-workflows-running.md#running) for the claim protocol.
 
 ### Self-improvement
 
@@ -371,7 +376,7 @@ work inside the same parent task/project/worktree and authority; the parent
 retains verification and completion responsibility. Pi has no bundled equivalent.
 Which role may call which is fixed in [`roles/manifest.json`](roles/manifest.json)
 (four roles call sub-agents; everything they call calls nobody) and checked by
-`bin/fm-workflow check`. [Policy §6](firstmate/primary-policy.md#6-orchestration-boundary)
+`bin/fm-workflow check`. [Policy §6](firstmate/policy/6-orchestration-boundary.md)
 owns this boundary; [`tests/worker-context.sh`](tests/worker-context.sh) validates
 fixture reports against it.
 
@@ -384,14 +389,14 @@ browser-visible changes need relevant real-flow evidence.
 
 The selected official FirstMate delivery path owns review, fixes and publication.
 This configuration adds no reviewer of its own except the workflows of
-[primary policy §8](firstmate/primary-policy.md#8-workflows): on direct-PR and
+[primary policy §8](firstmate/policy/8-workflows.md): on direct-PR and
 local-only they are the captain's standing explicit request for their QA,
 review, verification, security and ship steps; on `no-mistakes` they add no
 reviewer. No workflow verdict is a trusted completion gate or replaces a
 required human approval. An explicitly requested separate review is scoped and
 read-only; no selection grants publication authority.
-See [primary policy §7](firstmate/primary-policy.md#7-completion).
-The [firstmate-config approval posture](firstmate/primary-policy.md#routine-approval-for-firstmate-config) applies only to authorized direct-PR or no-mistakes delivery with verified publication to this repository and a PR targeting its `main`; it grants no PR authority to local-only work.
+See [primary policy §7](firstmate/policy/7-completion.md).
+The [firstmate-config approval posture](firstmate/policy/1-authority.md#routine-approval-for-firstmate-config) applies only to authorized direct-PR or no-mistakes delivery with verified publication to this repository and a PR targeting its `main`; it grants no PR authority to local-only work.
 
 ## Machine-local state
 
@@ -415,23 +420,23 @@ Synthetic only: a throwaway `HOME`, private local Git remotes, and inert
 bash tests/install-launch.sh
 bash tests/update.sh
 bash tests/standalone-contract.sh
+bash tests/policy.sh         # policy entry file, section index, file sizes
 bash tests/roles.sh          # role lint, structure, skills inventory, handoff expansion, policy text, install --verify
 bash tests/workflows.sh      # schema, block parsers, engine sequences, forcing rule, army check, retro records
 bash tests/retro.sh          # bin/fm-retro: record, report, propose, eval
 bash tests/evals.sh          # failure-pattern evals, replay baseline, the self-improvement loop on a fixture
 ```
 
-`tests/routing-trace.sh` also contains a real spawn seam;
-`tests/worker-context.sh` includes native loader/documentation probes. Inspect
-their headers before execution; they are not part of the synthetic-only
-commands above. Linux/Omarchy adoption requires separate evidence.
+`tests/worker-context.sh` includes native loader/documentation probes and is
+not part of the synthetic-only commands above. Linux/Omarchy adoption
+requires separate evidence.
 
 Role-only delegation is proven in three layers:
 
 | Layer | Command | What it proves |
 | --- | --- | --- |
 | Automation | `bash tests/roles.sh` | Every role parses and has the contract headings; `autoloadSkills` resolve, are unique and within budget and equal the README table; each role's sub-agent section names exactly the roles the manifest lets it call; every pin is a 40-hex commit; the handoff names the role and exactly its skills; the Captain-side docs hold no skill-selection instruction |
-| End to end | `bash tests/roles-e2e.sh` | Per role, the real `fm-brief.sh` and `fm-spawn.sh` deliver a first input with the role path and exactly its skill paths (SKIPs without tmux/treehouse/FirstMate) |
+| End to end | `bash tests/roles-e2e.sh` | The real `fm-spawn.sh` records the configured substantive IMPLEMENT route and launches the fake `omp` with its model and effort; each worker receives its role path and exactly its skill paths (SKIPs without tmux/treehouse/FirstMate) |
 | Live (opt-in) | `FM_ROLE_LIVE=1 bash tests/roles-live.sh [case...]` | A real model (default `anthropic/claude-sonnet-5-5` medium via `omp`, your existing login used in place, nothing copied) reads the skill and shows the skill-only behaviour in a planted problem, and does not without the skill. Two kinds of case: `tests/live/<role>.sh` / `mixed-*.sh` use the real skills; `mech-*.sh` / `mixed-mech-*.sh` use fixture-only roles and skills with an unguessable requirement, proving autoload, read and apply independent of the real skills' text. No cost cap by default (`FM_ROLE_LIVE_BUDGET` / `FM_ROLE_LIVE_RUN_CAP` are optional); a running tally and the transcripts go to git-ignored `tests/live-artifacts/` |
 
 `bash tests/roles-live.sh` without the opt-in runs only its offline self-test:

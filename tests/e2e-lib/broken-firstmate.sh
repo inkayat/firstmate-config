@@ -16,7 +16,6 @@
 #   leak-review-wording  the repeat implementer inbox receives raw wording alongside verified feedback
 #   drop-spec-header     the Workflow step header, the first line of the spec, is missing
 #   trim-spec            a line of the spec is missing (the spec is not pasted whole)
-#   trace-line           the chat-only Workflow: trace line is pasted into the brief
 #   leak-home            a tmux call runs with the real HOME
 #   leak-socket          a tmux call runs against a socket outside the lab (TMUX names another server)
 #   leak-fleet-tool      a fleet tool (the first installed of gh, gh-axi, no-mistakes, herdr) is called
@@ -27,7 +26,7 @@ mode=${1:-}
 dest=${2:-}
 real="${FIRSTMATE_ROOT:-$HOME/Developer/tools/firstmate}"
 case $mode in
-  pass|drop-handoff|drop-skills|wrong-role-path|extra-skill|drop-feedback|wrong-feedback|leak-review-wording|drop-spec-header|trim-spec|trace-line|leak-home|leak-socket|leak-fleet-tool) ;;
+  pass|drop-handoff|drop-skills|wrong-role-path|extra-skill|drop-feedback|wrong-feedback|leak-review-wording|drop-spec-header|trim-spec|leak-home|leak-socket|leak-fleet-tool) ;;
   *) sed -n '2,/^set -u/p' "$0" | sed 's/^# \{0,1\}//' | sed '$d' >&2; exit 2 ;;
 esac
 [ -n "$dest" ] || { echo 'broken-firstmate: a destination directory is required' >&2; exit 2; }
@@ -67,7 +66,6 @@ case $MODE in
   wrong-feedback) mut sed 's/"id":"QA-1"/"id":"QA-9"/; s/"id":"REV-1"/"id":"REV-9"/' ;;
   drop-spec-header) mut awk '!d && /^Workflow step: / {d = 1; next} {print}' ;;
   trim-spec) mut awk '!d && /^Output: / {d = 1; next} {print}' ;;
-  trace-line) mut awk '{print} !d && /^Workflow step: / {d = 1; print "Workflow: x v1 | step y #1 | loops none | running"}' ;;
   leak-home) env HOME="$REALHOME" tmux ls >/dev/null 2>&1 || true ;;
   leak-socket) env TMUX=/tmp/e2e-no-such-fleet/default,1,0 tmux ls >/dev/null 2>&1 || true ;;
   leak-fleet-tool) "$FLEETTOOL" --version >/dev/null 2>&1 || true ;;

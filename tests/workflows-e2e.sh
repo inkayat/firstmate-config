@@ -14,11 +14,11 @@
 # for the role the step binds; the role's autoloadSkills paths and no other skill path;
 # the COMPLETE `next ... --spec` output arrives unchanged, its first line being the
 # `Workflow step: <workflow> v<version>, step <step>, run #<n>` header built from the
-# state file, and no `Workflow:` trace line (chat-only, never in a brief); and the
-# feedback block is EXACTLY the list the definition hands that step (QA's failure
-# straight to the implementer; the reviewer's blocking list to the verifier; the
-# verifier's confirmed list, never the raw review, to the implementer), or absent when
-# the step has none; and the change/risk/plan inputs.
+# state file. The feedback block is EXACTLY the list the definition hands
+# that step (QA's failure straight to the implementer; the reviewer's blocking
+# list to the verifier; the verifier's confirmed list, never the raw review,
+# to the implementer), or absent when the step has none.
+# The brief also carries the change/risk/plan inputs.
 #
 # What this proves: the briefs a real spawn delivers carry the right role handoff and
 # exactly the feedback of the engine's routing, in the order the definition says, and
@@ -226,7 +226,6 @@ dispatch() {
   has "$label: the Assigned role is $role" "$first" "Assigned role: $role"
   check "$label: the engine's spec starts with the header built from the state file" "$(printf '%s\n' "$spec" | sed -n 1p)" "$head"
   has "$label: the COMPLETE next --spec output travels unchanged, first line to last" "$first" "$spec"
-  check "$label: the chat-only Workflow: trace line is not in the brief" "$(printf '%s\n' "$first" | grep -c 'Workflow:')" 0
   has "$label: the task text travels" "$first" "$TASK_TEXT"
   if [ "$want_fb" = none ]; then
     lacks "$label: no feedback input (none is open)" "$first" '- feedback:'
