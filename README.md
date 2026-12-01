@@ -424,10 +424,23 @@ the start in observe mode are the improver's checklist, not tooling.
 [`REVIEW.md`](REVIEW.md) holds this repository's diff-triggered
 checklist, read from the base branch by the risk classifier, QA and reviewer.
 `tests/evals.sh` scores each role or workflow change offline against fixtures of
-past failure patterns. The replay keeps tuning and test outputs separate and
-counts only blocking findings on clean controls. It reports raw, verified and
+past failure patterns. Test and tuning may share a family, but not a source
+run or a recorded output. The fixture integrity check uses `source` for the
+run identity; the generic `synthetic` label does not identify a run. Replay
+counts only blocking findings on clean controls and reports raw, verified and
 final recall at any severity and at blocking severity, with separate final
 test floors recorded in [`tests/evals/baseline.txt`](tests/evals/baseline.txt).
+
+For changes that affect a case family, report family recall alongside overall
+recall. The family report does not change set membership or floors:
+
+```sh
+bin/fm-retro eval replay tests/evals/cases tests/evals/outputs --family negative-coverage
+```
+
+`U-03` is the only tuning case in `negative-coverage`. Its three test cases
+(`T-04`, `T-05`, `T-12`) stay in the comparison. Treat family results as
+indicative until more independent cases are added.
 
 ### Bounded internal delegation
 

@@ -98,6 +98,16 @@ has '3: ... the test set apart' "$out" 'test: recall'
 has '3: a bug lost between raw and verified is flagged' "$out" 'LOST: verdict-no-commit-binding between raw and verified'
 has '3: a bug lost between verified and final is flagged' "$out" 'LOST: loop-without-limit between verified and final'
 has '3: only blocking control findings are counted for false positives' "$out" 'control findings raw 0, verified 0, final 0'
+
+out=$("$R" eval replay "$EV/cases" "$EV/outputs" --family negative-coverage 2>&1); rc=$?
+check '3: family reporting scores the shipped fixtures' "$rc" 0
+has '3: family reporting retains overall test recall' "$out" 'test: recall raw 5/16, verified 5/16, final 4/16'
+has '3: family reporting counts all three held-out cases' "$out" 'family "negative-coverage" test: recall raw 1/3, verified 1/3, final 1/3; blocking recall raw 1/3, verified 1/3, final 1/3'
+has '3: family reporting scores tuning separately' "$out" 'family "negative-coverage" tuning: recall raw 0/1, verified 0/1, final 0/1'
+has '3: family reporting identifies its sole tuning example and caveat' "$out" 'tuning cases: ["U-03"]; indicative only until more independent cases are added'
+out=$("$R" eval replay "$EV/cases" "$EV/outputs" --family unknown-family 2>&1); rc=$?
+check '3: an unknown family is refused rather than reported as zero recall' "$rc" 1
+has '3: unknown family refusal names the requested family' "$out" 'no test or tuning cases for family "unknown-family"'
 out=$("$R" eval replay "$EV/cases" "$EV/outputs" --min-final-recall 0.9 2>&1); rc=$?
 check '3: a final-recall threshold the fixtures do not meet exits 1' "$rc" 1
 check '3: the tuning set and the fixed test set share no case' "$(for f in "$EV"/cases/*/case.json; do jq -r '[.set, .id] | @tsv' "$f"; done | awk -F'\t' '$1 != "control" {print $2}' | sort | uniq -d | wc -l | tr -d ' ')" 0
@@ -110,8 +120,8 @@ check "3: shipped replay fixture integrity ($out)" "$rc" 0
 # do not change identity. Finding contents and list order do.
 GI="$T/replay-integrity"
 mkdir -p "$GI/cases/test-a" "$GI/cases/tuning-b" "$GI/outputs"
-printf '%s\n' '{"id":"test-a","set":"test","key":"first report","keywords":["first","report"],"origin":"synthetic"}' > "$GI/cases/test-a/case.json"
-printf '%s\n' '{"id":"tuning-b","set":"tuning","key":"second report","keywords":["second","report"],"origin":"synthetic"}' > "$GI/cases/tuning-b/case.json"
+printf '%s\n' '{"id":"test-a","set":"test","key":"first report","keywords":["first","report"],"origin":"synthetic","source":"synthetic"}' > "$GI/cases/test-a/case.json"
+printf '%s\n' '{"id":"tuning-b","set":"tuning","key":"second report","keywords":["second","report"],"origin":"synthetic","source":"synthetic"}' > "$GI/cases/tuning-b/case.json"
 printf '%s\n' '{"raw":[],"final":[{"what":"first report","severity":"IMPORTANT"}]}' > "$GI/outputs/test-a.json"
 printf '%s\n' '{' '  "final": [{"severity":"IMPORTANT", "what":"first report"}],' '  "raw": []' '}' > "$GI/outputs/tuning-b.json"
 out=$(/bin/bash "$integrity" "$GI/cases" "$GI/outputs" 2>&1); rc=$?
@@ -140,12 +150,28 @@ done
 printf '%s\n' '{"raw":[],"final":[{"what":"first report","severity":"IMPORTANT"}]}' > "$GI/outputs/test-a.json"
 printf '%s\n' '{"raw":[],"final":[{"what":"second report","severity":"IMPORTANT"}]}' > "$GI/outputs/tuning-b.json"
 out=$(/bin/bash "$integrity" "$GI/cases" "$GI/outputs" 2>&1); rc=$?
-check "3: different recording content passes across test and tuning ($out)" "$rc" 0
+check "3: different recordings with only a generic synthetic source label pass ($out)" "$rc" 0
+
+jq '.family = "shared-family" | .source = "run-a"' "$GI/cases/test-a/case.json" > "$GI/test-run.json"
+jq '.family = "shared-family" | .source = "run-b"' "$GI/cases/tuning-b/case.json" > "$GI/tuning-run.json"
+cp "$GI/test-run.json" "$GI/cases/test-a/case.json"
+cp "$GI/tuning-run.json" "$GI/cases/tuning-b/case.json"
+out=$(/bin/bash "$integrity" "$GI/cases" "$GI/outputs" 2>&1); rc=$?
+check "3: one family may span distinct runs in test and tuning ($out)" "$rc" 0
+jq '.source = "run-a" | .family = "different-family"' "$GI/tuning-run.json" > "$GI/cases/tuning-b/case.json"
+out=$(/bin/bash "$integrity" "$GI/cases" "$GI/outputs" 2>&1); rc=$?
+check '3: one run cannot span test and tuning even with different recordings and families' "$rc" 1
+has '3: run overlap identifies the run and both cases' "$out" 'same source run across test and tuning: run-a (test-a, tuning-b)'
+jq '.origin = "real" | del(.source)' "$GI/tuning-run.json" > "$GI/cases/tuning-b/case.json"
+out=$(/bin/bash "$integrity" "$GI/cases" "$GI/outputs" 2>&1); rc=$?
+check '3: a real case cannot bypass run provenance by omitting it' "$rc" 1
+has '3: missing run provenance names the case' "$out" 'missing source run: tuning-b'
+cp "$GI/tuning-run.json" "$GI/cases/tuning-b/case.json"
 mkdir -p "$GI/cases/test-copy"
 jq '.id = "test-copy"' "$GI/cases/test-a/case.json" > "$GI/cases/test-copy/case.json"
 cp "$GI/outputs/test-a.json" "$GI/outputs/test-copy.json"
 out=$(/bin/bash "$integrity" "$GI/cases" "$GI/outputs" 2>&1); rc=$?
-check "3: sharing one anchor within a split is allowed ($out)" "$rc" 0
+check "3: sharing one run and recording within a split is allowed ($out)" "$rc" 0
 
 jq '.id = "test-copy" | .keywords[0] = "unrelated"' "$GI/cases/test-a/case.json" > "$GI/cases/test-copy/case.json"
 out=$(/bin/bash "$integrity" "$GI/cases" "$GI/outputs" 2>&1); rc=$?
