@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[3]
 EVAL = ROOT / "tests" / "evals"
@@ -20,6 +21,8 @@ class OfflineReplayTest(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.scratch = Path(temporary.name).resolve()
         self.out = self.scratch / "run"
+        # Direct oracle calls must not select a definition from the caller's FirstMate home.
+        self.oracle_env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": str(self.scratch)}
 
     def cli(self, out, *options, env=None):
         return subprocess.run(
@@ -57,19 +60,34 @@ class OfflineReplayTest(unittest.TestCase):
             outputs = self.out / "private" / arm / "rep-1" / "outputs"
             scored = subprocess.run(
                 [ROOT / "bin" / "fm-retro", "eval", "replay", self.out / "private" / "cases", outputs],
-                check=True, text=True, capture_output=True,
+                check=True, text=True, capture_output=True, env=self.oracle_env,
             ).stdout
             self.assertEqual(summary["arms"][arm]["score"], scored)
             self.assertIn(f"test: blocking recall raw {hits}, verified {hits}, final {hits}", scored)
 
-    def test_prompt_spec_uses_qa_instruction_and_synthetic_change(self):
-        self.replay()
+    def qa_instruction(self, env):
         definition = subprocess.run(
             [ROOT / "bin" / "fm-workflow", "show", "plan-build-test-review"],
-            check=True, text=True, capture_output=True,
+            check=True, text=True, capture_output=True, env=env,
         )
+        return json.loads(definition.stdout)["steps"]["qa"]["instruction"]
+
+    def test_prompt_spec_ignores_ambient_workflow_overrides(self):
+        workflows = self.scratch / "workflows"
+        workflows.mkdir()
+        alternate = "Check the synthetic orchard inventory."
+        (workflows / "plan-build-test-review.json").write_text(
+            json.dumps({"steps": {"qa": {"instruction": alternate}}}), encoding="utf-8",
+        )
+        overrides = {"FM_CONFIG_ROOT": str(self.scratch), "FM_WORKFLOWS_ROOT": str(workflows)}
+        self.assertEqual(self.qa_instruction({**self.oracle_env, **overrides}), alternate)
+
+        with patch.dict(os.environ, overrides):
+            expected = self.qa_instruction(self.oracle_env)
+            self.replay()
         prompt = (self.out / "private" / "prompt.md").read_text()
-        self.assertIn(json.loads(definition.stdout)["steps"]["qa"]["instruction"], prompt)
+        self.assertIn(expected, prompt)
+        self.assertNotIn(alternate, prompt)
         self.assertIn("Change: synthetic-base..synthetic-anchor", prompt)
 
     def test_out_refusals_do_not_create_or_overwrite(self):
