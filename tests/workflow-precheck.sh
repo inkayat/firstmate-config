@@ -302,6 +302,16 @@ expect 'without isolation the independent ship check is not run, not passed' \
   '[.deterministic.shipChecks.results.lint.status,.deterministic.shipChecks.results.lint.reason] | join(": ")' \
   'NOT_RUN: isolated launcher unavailable'
 has 'shipper must retain normal independent checks with no host fallback' "$(view .spec)" 'Do not run candidate commands on the host'
+has 'the direct ship instruction defers cheap reruns to its check policy' "$(view .instruction)" \
+  'Use the check policy in this handoff when provided'
+has 'launcher absence is disclosed, not a delivery blocker by itself' "$(view .spec)" \
+  'NOT_RUN for these cheap checks is not a pass and does not by itself block delivery.'
+has 'separately required verification remains a gate' "$(view .spec)" \
+  'Verification separately required by trusted base rules or task acceptance remains mandatory'
+lacks 'shipper is not instructed to escalate on unavailable cheap checks alone' "$(view .spec)" \
+  'report BLOCKED if required evidence is unavailable'
+verdict "$OLD"
+expect 'without isolation, stale ship approval still cannot advance' '[.step,.deliveryReady] | join(" ")' 'ship false'
 verdict "$HEAD"
 expect 'ship verdict alone does not authorize publication' .deliveryReady false
 if next --outcome 'done' >/dev/null 2>&1; then bad 'delivery needs a fresh guard'; else ok 'delivery needs a fresh guard'; fi
@@ -314,6 +324,8 @@ classify; verdict "$HEAD"; verdict "$HEAD"; verdict "$HEAD"
 OUT=$(next --prepare-delivery)
 expect 'fresh exact-head delivery is authorized' .deliveryReady true
 has 'publication proof reports NOT_RUN explicitly' "$(view .spec)" 'lint: NOT_RUN'
+has 'publication proof keeps the missing launcher reason' "$(view .spec)" \
+  'lint: NOT_RUN (argv ["fixture-ship-lint"]) (isolated launcher unavailable)'
 OUT=$(next --outcome 'done')
 expect 'delivery can be recorded after the guard' .status complete
 

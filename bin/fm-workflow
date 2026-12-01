@@ -458,6 +458,14 @@ def checks_text($st):
     else "Deterministic fast checks (observe only; base \($c.base), head \($c.head)):\n"
       + ([$c.results | to_entries[] | "- \(.key): \(.value.status)" + (if .value.reason then " (\(.value.reason))" else "" end)] | join("\n"))
     end;
+def ship_checks_text($st):
+  ($st.deterministic.shipChecks | if .head == $st.change.head then . else null end) as $c
+  | if $c == null then "Independent ship checks: NOT_RUN (no current-head receipt)."
+    else "Independent ship checks (base \($c.base), head \($c.head)):\n"
+      + ([$c.results | to_entries[] | "- \(.key): \(.value.status)"
+             + (if .value.argv then " (argv \(.value.argv | tojson))" else "" end)
+             + (if .value.reason then " (\(.value.reason))" else "" end)] | join("\n"))
+    end;
 def step_round($n): "\($n)#\(.runs[$n])";
 def selected_step($round):
   if .fork != null and $round != "" then
@@ -1011,19 +1019,14 @@ fork_view as $fork
       "\n\nReclassify the exact current head using the full current change and both scoped rebase artifacts. Apply the trusted base rules to the new context: if relevant upstream changes expose a sensitive surface, require security review even when the previous classification did not."
    else "" end) as $risk_delta_note
 | (if $st | special_ship then
-      "\n\nKeep the ordinary independent ship checks. The workflow freshly runs the base-declared `shipChecks` in the approved isolated guest on this exact head; use those results and cover any other required checks in approved isolation. Do not run candidate commands on the host. A required ship check that cannot safely run is NOT_RUN, not a pass; report BLOCKED if required evidence is unavailable. An ordinary ship failure follows the normal ship verdict rules.\n"
-      + (if $st.deterministic.shipChecks.head == $st.change.head then
-          "Independent ship checks (base \($st.deterministic.shipChecks.base), head \($st.change.head)):\n"
-          + ([$st.deterministic.shipChecks.results | to_entries[] | "- \(.key): \(.value.status)"
-                 + (if .value.argv then " (argv \(.value.argv | tojson))" else "" end)
-                 + (if .value.reason then " (\(.value.reason))" else "" end)] | join("\n"))
-        else "Independent ship checks: NOT_RUN (no current-head receipt)." end)
+      "\n\nShip check policy for this direct workflow: use the fresh receipt from attempting the base-declared `shipChecks` on this exact head in approved isolation. Do not run candidate commands on the host. NOT_RUN for these cheap checks is not a pass and does not by itself block delivery. List each NOT_RUN as unchecked and give its reason. A ship check that ran and failed follows the normal ship verdict rules. Verification separately required by trusted base rules or task acceptance remains mandatory; obtain it in approved isolation or report it missing under the normal ship verdict rules.\n"
+      + ship_checks_text($st)
       + "\n\nDeterministic observations are separate: their FAIL or NOT_RUN is neither a pass nor by itself a reason to block. If current-head review or security raised findings and its same-head verifier passed, read the verification report to establish closure. \(checks_text($st))"
    else "" end) as $prechecknote
 | ($st.deterministic.delivery != null and $st.deterministic.delivery.head == $st.change.head and $st.status == "running" and $st.current == "deliver") as $ready
 | (if $st.status == "complete" then
      "Workflow complete\n\nEvery step passed. Report the delivery per the task delivery mode; merging stays the captain word.\n\n\(stamp_text($st))\n\n\(approvals_text($st))\n\n\(notes_text($st))"
-     + (if $st.deterministic != null then "\n\n\(checks_text($st))" else "" end)
+     + (if $st.deterministic != null then "\n\n\(checks_text($st))\n\n\(ship_checks_text($st))" else "" end)
    elif $st.status == "closed" then
      "Workflow closed\n\nThe task was closed deliberately: nothing is delivered. Report the closing reason" + (if ($last.reason // null) != null then " (\($last.reason))" else "" end) + " and the accumulated feedback:\n\(feedback_dump($st))"
    elif $st.status == "escalated" then
@@ -1057,7 +1060,7 @@ fork_view as $fork
      + (if $st.deterministic != null then
           (if $ready then "\n\nDirect delivery authorized for head \($st.deterministic.delivery.head) against target \($st.deterministic.delivery.base). Publish only this exact head."
            else "\n\nDo not publish yet. Refresh the authorized target ref, then run `next ... --prepare-delivery`. Deliver only when it returns `deliveryReady: true`." end)
-          + "\n\n" + checks_text($st)
+          + "\n\n\(checks_text($st))\n\n\(ship_checks_text($st))"
           + (if $ready and $st.deterministic.disclosure != null then "\n\nInclude this disclosure verbatim in the PR body: \($st.deterministic.disclosure)" else "" end)
         elif $d.directPrecheck then "\n\nThis is a local-only run and does not authorize direct publication."
         else "" end)

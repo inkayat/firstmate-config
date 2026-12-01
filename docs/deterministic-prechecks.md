@@ -81,14 +81,17 @@ checks are `NOT_RUN`, not pass. All three statuses are reported; `FAIL` and
 `NOT_RUN` are observe-only. Independent QA and review still judge the change.
 
 The ordinary ship gate is separate. Before dispatching the shipper, the
-engine reruns the base's `shipChecks` on the exact candidate head through
+engine attempts the base's `shipChecks` on the exact candidate head through
 the same isolated runner. Declare the project's regular cheap ship commands
 here (`build`, `lint`, `typecheck`, `test`); there is no substitution from
-the fast `checks`. The shipper uses the fresh receipts in its verdict and
-must obtain any other required evidence in approved isolation. A required
-check without evidence is `NOT_RUN`, not a pass; ordinary ship verdict rules
-still apply. Neither a missing runner nor dirty local state authorizes host
-execution. These receipts do not count as deterministic fast-check attempts.
+the fast `checks`. If the launcher or a cheap check is unavailable, ship and
+delivery report it as `NOT_RUN` with its reason: it is not a pass, and does
+not by itself stop delivery. A ship check that ran and failed follows normal
+ship verdict rules. Verification separately required by trusted base rules
+or task acceptance still needs evidence from approved isolation. Conflict
+and exact-head QA, code review, and any required UI and security verdicts
+remain mandatory. There is no host fallback. Ship receipts do not count as
+deterministic fast-check attempts.
 
 On repository-bound rounds, report committing `base`/`commit` and judged
 `commit` as full 40-character lowercase Git SHAs. An abbreviated committing
