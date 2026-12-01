@@ -316,6 +316,13 @@ run "$R" eval replay "$CF/cases" "$CF/outputs" --max-control-fp 0
 check 'a surviving control finding without severity exceeds the cap' "$RC" 1
 has 'the control overrun is named' "$OUT" 'exceed --max-control-fp 0'
 has 'missing severity counts as blocking in controls' "$OUT" 'control findings raw 1, verified 0, final 1'
+
+jq '.final = [{"what":"heading level skips","where":"README.md","severity":"IMPORTANT"}]' \
+  "$OUTS/control-docs-typo-merged.json" > "$CF/outputs/control-docs-typo-merged.json"
+run "$R" eval replay "$CF/cases" "$CF/outputs" --max-control-fp 0
+check 'an IMPORTANT final control finding exceeds the false-positive cap' "$RC" 1
+has 'the IMPORTANT control finding is named in the cap error' "$OUT" \
+  'ERROR: control final findings 1 exceed --max-control-fp 0'
 # missing output
 rm "$CF/outputs/loop-without-limit.json"
 run "$R" eval replay "$CF/cases" "$CF/outputs"
