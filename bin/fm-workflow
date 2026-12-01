@@ -655,6 +655,7 @@ def record_result($cur; $ev; $at; $strict):
       | .feedback |= (map(if .step == $cur and .outcome == "redo" then .open = false else . end) + [{step: $cur, run: $run, outcome: "redo", open: true, items: $items}])
       | (if $gate_redo then reduce ($gatelog[] | select(.status == "blocked") | .gate) as $g (.; .gateBlocks[$cur][$g] = ((.gateBlocks[$cur][$g] // 0) + 1)) else . end)
       | (if $format_redo then .redos[$cur] = ((.redos[$cur] // 0) + 1) else . end)
+      | (if packet_for($cur) != null then .packet.round = ($run + 1) else . end)
       | .runs[$cur] = ($run + 1)
       | .emit += ($gate_emit + (if $format_redo then [{event: "gate", step: $cur, run: $run, role: $rn, detail: {gate: "format", mode: "enforce", status: "blocked", problems: $p.problems}}] else [] end)) )
   else

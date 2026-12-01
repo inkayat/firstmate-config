@@ -45,12 +45,43 @@ pverify() {
   precord "$round" verifier "$f"
 }
 
+parallel_implement_retry_case() {
+  local ps="$S/parallel-implement-retry/workflow.json" f iteration
+  parallel_start || return
+  pv 'qa#1' qa FAIL bbbbbbb 'QA-1:IMPORTANT:Acceptance check fails'
+  pv 'review#1' reviewer FAIL bbbbbbb 'REV-1:BLOCKER:Independent scenario fails'
+  pverify 'verify-review#1' FAIL bbbbbbb "$(items_json 'review/REV-1:IMPORTANT:Verifier reproduces review scenario')" '[]'
+  check 'parallel retry: first fix receives both original findings' \
+    "$(o '[.inputs[].items[]?.id] | join(" ")')" 'qa/QA-1 review/REV-1'
+  f=$(nf); printf 'missing result block\n' > "$f"
+  for iteration in 3 4; do
+    adv build-test-review "$ps" --report "$f"
+    check 'parallel retry: report refusal advances only the implementer report round' \
+      "$(o '[.step,.iteration,.change.head,.loops["qa-fix"].used,.loops["review-fix"].used] | join(" ")')" "implement $iteration bbbbbbb 1 1"
+    pclaim "implement#$iteration" implementer
+    check 'parallel retry: bound implementer gets the same sourced items and original IDs' \
+      "$(o '[.inputs[].items[]? | [.id,.originalId,.source.step,.source.run,.source.commit]] | @json')" \
+      '[["qa/QA-1","QA-1","qa",1,"bbbbbbb"],["review/REV-1","REV-1","review",1,"bbbbbbb"]]'
+    has 'parallel retry: report-only spec requires independent assessment' "$(o .spec)" 'Independently reproduce or trace each finding'
+    has 'parallel retry: report-only spec still requires a post-QA review check' "$(o .spec)" 'after your QA fixes'
+    has 'parallel retry: source edits remain forbidden while correcting the report' "$(o .spec)" 'without changing the work'
+  done
+  st_impl build-test-review "$ps" aaaaaaa ccccccc \
+    '[{"id":"review/REV-1","status":"rejected","reason":"intended by contract","evidence":"review scenario confirms the contract"}]'
+  check 'parallel retry: accepted correction advances to classification without spending a fix' \
+    "$(o '[.step,.change.head,.loops["qa-fix"].used,.loops["review-fix"].used] | join(" ")')" 'classify ccccccc 1 1'
+  check 'parallel retry: omitting the QA disposition still triggers the answers gate' \
+    "$(o '[.gates[] | select(.gate == "answers") | .status, .problems[]] | join(": ")')" \
+    'would-block: feedback qa/QA-1 is not answered'
+}
+
 parallel_cases() {
   local ps="$S/parallel-forward/workflow.json" f dir order head alias i
   local kept dropped answers
   kept=$(items_json 'review/F-1:IMPORTANT:Verifier reproduces review defect')
   dropped='[{"id":"review/REV-2","reason":"not-reproducible","evidence":"second probe passes"}]'
   answers='[{"id":"qa/F-1","status":"fixed","evidence":"QA scenario now passes"},{"id":"review/F-1","status":"fixed","evidence":"the QA fix also passes the independent review scenario"}]'
+  parallel_implement_retry_case
   parallel_start || return
   check 'parallel: marker 4 embeds exactly the declared pair' "$(jq -c '[.engine,.definition.parallel.steps]' "$ps")" '[4,["qa","review"]]'
   check 'parallel: both member rounds are ready on the first inspection' "$(o '[.fork.members[].round] | join(" ")')" 'qa#1 review#1'
@@ -242,6 +273,13 @@ parallel_cases() {
 
 parallel_definition_cases() {
   local army="$T/parallel-mutable-role" out rc
+  local other="$T/fx/parallel-on-bug-fix/bug-fix.json"
+  mkdir -p "$(dirname "$other")"
+  workflow_definition "$WF/bug-fix.json" | jq --slurpfile feature "$FEATURE_DEF" \
+    '.parallel = $feature[0].parallel' > "$other"
+  out=$("$W" validate "$other" 2>&1); rc=$?
+  check 'validate rejects a parallel declaration on another workflow' "$rc" 1
+  has 'validate explains which workflow can declare parallel QA' "$out" 'parallel is only supported by build-test-review'
   expect_invalid 'parallel unknown step' '.parallel.steps[1] = "unknown"' 'unknown step'
   expect_invalid 'parallel one step' '.parallel.steps |= .[:1]' 'exactly two'
   expect_invalid 'parallel three steps' '.parallel.steps += ["ship"]' 'exactly two'
@@ -255,6 +293,8 @@ parallel_definition_cases() {
   expect_invalid 'parallel not adjacent' '.parallel.steps[1] = "ship"' 'pass must route straight'
   expect_invalid 'parallel starts at member' '.start = "qa"' 'must not be the start'
   expect_invalid 'parallel skips verifier' '.steps.review.on.fail = "ship"' 'must route straight to its verifier'
+  expect_invalid 'parallel verifier sharing the reviewer slot' '.steps["verify-review"].role = "reviewer"' 'verifier must use an independent slot'
+  expect_invalid 'parallel verifier sharing the QA fix loop' '.steps["verify-review"].on.fail.loop = "qa-fix"' 'must use distinct loops'
   expect_invalid 'parallel different fix routes' '.steps.qa.on.fail.to = "classify"' 'same fix step'
   expect_invalid 'parallel blank instruction' '.parallel.fixInstruction = " "' 'fixInstruction must not be blank'
   expect_invalid 'parallel unknown key' '.parallel.extra = true' 'parallel.extra is an unknown key'
