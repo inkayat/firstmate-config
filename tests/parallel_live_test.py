@@ -77,6 +77,9 @@ def check_sandbox(out):
         return
     step = out / "parallel" / "1-code-reviewer"
     repo, common = step / "repo", out / "visible"
+    # Keep the alias in the profile inputs to test their normalization.
+    # Once inside Seatbelt, even traversing the external alias can be denied.
+    peer_kit = out / "parallel" / "1-qa" / "kit" / "kit.py"
     result = pilot.run(*pilot.sandbox(step, common, repo, read_only=True), "/bin/bash", "-c", r'''
 set -eu
 test -r "$1/roles/qa/ROLE.md"
@@ -87,7 +90,7 @@ for path in "$3" "$4"; do
     if /bin/cat "$path" >/dev/null 2>&1; then exit 1; fi
 done
 if (printf forbidden >> store.py) 2>/dev/null; then exit 1; fi
-''', "_", common, step, out / "parallel" / "1-qa" / "kit" / "kit.py", pilot.CASE, cwd=repo, check=False)
+''', "_", common.resolve(), step.resolve(), peer_kit.resolve(), pilot.CASE, cwd=repo.resolve(), check=False)
     assert result.returncode == 0, result.stderr
     print("ok - native sandbox denies peer kit, source judge and judge worktree writes")
 
@@ -96,6 +99,8 @@ def selftest():
     with tempfile.TemporaryDirectory(prefix="fm-parallel-self-") as temp:
         out = Path(temp) / "good"
         summary = pilot.run_pair(out, Canned())
+        assert summary["arm_order"] == ["serial", "parallel"]
+        assert summary["serial"]["label"] == "pilot serial"
         serial, parallel = summary["serial"], summary["parallel"]
         assert serial["rounds"][0]["head"] == parallel["rounds"][0]["head"] == summary["seed"]
         assert serial["fixes"] == 2 and parallel["fixes"] == 1
@@ -109,6 +114,18 @@ def selftest():
         print("ok - exact seed; serial 2 fixes without overlap, parallel 1 fix with overlap; both final judges pass")
         print("ok - combined feedback retains actionable sources and verifier disagreement")
         check_sandbox(out)
+        alias = Path(temp) / "scratch-alias"
+        alias.symlink_to(out.resolve(), target_is_directory=True)
+        check_sandbox(alias)
+        reverse = Path(temp) / "reverse"
+        pilot.run_pair(reverse, Canned(), arm_order="parallel-first")
+        observed = json.loads((reverse / "summary.json").read_text())
+        assert observed["arm_order"] == ["parallel", "serial"]
+        for earlier, later in ((out / "serial", out / "parallel"), (reverse / "parallel", reverse / "serial")):
+            end = max(json.loads(path.read_text())["end_ns"] for path in earlier.glob("*/measurement.json"))
+            start = min(json.loads(path.read_text())["start_ns"] for path in later.glob("*/measurement.json"))
+            assert end <= start, f"{later.name} started before {earlier.name} finished"
+        print("ok - both arm orders recorded and observed in worker intervals; serial is labeled pilot serial")
         for mutation, message in (("stale-head", "stale head"), ("lost-id", "verifier coverage mismatch"),
                                   ("missing-verifier", "finding-verifier produced no report"),
                                   ("missing-answer", "answer coverage mismatch"), ("hidden-escape", "hidden acceptance failed")):

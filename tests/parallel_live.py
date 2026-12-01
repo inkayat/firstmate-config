@@ -4,13 +4,15 @@
 Offline: python3 -B tests/parallel_live_test.py
 After approval, confirm the current Codex login has quota and no paid fallback:
   FM_PARALLEL_LIVE=1 FM_PARALLEL_SUBSCRIPTION_ONLY=1 \
-    python3 -B tests/parallel_live.py /absolute/absent/output
+    python3 -B tests/parallel_live.py --arm-order serial-first /absolute/absent/output
 
-One pair (serial first), two fixes per arm, 300s per worker and a $0.75
+One pair (use parallel-first for a second pair if authorized). The pilot
+serial arm is not the production workflow engine. Two fixes per arm, 300s per worker and a $0.75
 estimated per-session cutoff (not a billing limit). The worker's fixture and
 own scratch are isolated with macOS Seatbelt. This is not a network sandbox.
 """
 
+import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -26,6 +28,7 @@ CASE = ROOT / "tests/live-workflows/review-loop.sh"
 ENGINE = ROOT / "bin/fm-workflow"
 HANDOFF = ROOT / "bin/fm-role-handoff"
 MODEL, THINKING = "openai-codex/gpt-6.2-sol", "medium"
+ARM_ORDERS = {"serial-first": ("serial", "parallel"), "parallel-first": ("parallel", "serial")}
 ROLES = {"qa": "qa", "code-reviewer": "review", "finding-verifier": "verify-review", "senior-fullstack": "implement"}
 BLOCKING = {"IMPORTANT", "BLOCKER"}
 SEVERITY = ("PRE-EXISTING", "OPTIONAL", "IMPORTANT", "BLOCKER")
@@ -144,7 +147,8 @@ def feedback(n, head, qa, review, verified):
             "disagreements": [dict(item, source=f"review#{n}", commit=head) for item in verified["dropped"]] if verified else []}
 
 
-def run_pair(out, launch, skill_source=None):
+def run_pair(out, launch, skill_source=None, *, arm_order="serial-first"):
+    order = ARM_ORDERS[arm_order]
     out = out.resolve()
     require(out != ROOT and ROOT not in out.parents and not out.exists(), "output must be an absent directory outside checkout")
     out.mkdir(mode=0o700)
@@ -225,7 +229,8 @@ def run_pair(out, launch, skill_source=None):
                 fixture('case_kit_setup "$1"', kit)
                 outcome = fixture('case_hidden "$1" "$2"', source, kit, env=dict(ENV, RUN=str(dest)), check=False)
                 require(outcome.returncode == 0, f"{name} hidden acceptance failed on {head}; see {dest / 'hidden.last'}")
-                return {"rounds": rounds, "fixes": n - 1, "quality": "pass", "final_head": head, "workers": len(metrics),
+                return {"label": f"pilot {name}", "rounds": rounds, "fixes": n - 1, "quality": "pass",
+                        "final_head": head, "workers": len(metrics),
                         "elapsed_s": (time.monotonic_ns() - start) / 1e9,
                         "tokens": sum(row["tokens"] for row in metrics), "usd": sum(row["usd"] for row in metrics)}
             require(n < 3, f"{name} exceeded two fix commits")
@@ -241,7 +246,9 @@ def run_pair(out, launch, skill_source=None):
                            (("qa", qa), ("code-reviewer", review), ("finding-verifier", verified)) if record)
             source, head = new_repo, result["commit"]
 
-    summary = {"base": base, "seed": initial, "serial": arm("serial"), "parallel": arm("parallel")}
+    summary = {"base": base, "seed": initial, "arm_order": list(order)}
+    for name in order:
+        summary[name] = arm(name)
     save(out / "summary.json", summary)
     return summary
 
@@ -256,7 +263,7 @@ def sandbox(step, common, repo, read_only):
     paths = {"ROOT": ROOT, "PILOT": common.parent, "FM": Path.home() / ".firstmate", "POOL": Path.home() / ".treehouse",
              "OWN": step, "COMMON": common, "REPO": repo}
     profile = SANDBOX + ('\n(deny file-write* (subpath (param "REPO")))' if read_only else "")
-    return ["/usr/bin/sandbox-exec", *[f"-D{k}={v}" for k, v in paths.items()], "-p", profile]
+    return ["/usr/bin/sandbox-exec", *[f"-D{k}={v.resolve()}" for k, v in paths.items()], "-p", profile]
 
 
 def live_worker(role, repo, step, common):
@@ -296,11 +303,15 @@ def main():
     if sys.platform != "darwin" or missing:
         print(f"SKIP - live parallel pilot needs macOS sandbox-exec and local tools; missing: {', '.join(missing)}")
         return 0
-    require(len(sys.argv) == 2 and Path(sys.argv[1]).is_absolute(), "supply an absolute absent output path outside checkout")
+    parser = argparse.ArgumentParser(description="Run one opt-in QA/review pilot pair")
+    parser.add_argument("--arm-order", choices=ARM_ORDERS, default="serial-first")
+    parser.add_argument("output", type=Path)
+    args = parser.parse_args()
+    require(args.output.is_absolute(), "supply an absolute absent output path outside checkout")
     sys.dont_write_bytecode = True
     from parallel_live_test import selftest
     selftest()
-    summary = run_pair(Path(sys.argv[1]), live_worker, Path.home() / ".agents/skills")
+    summary = run_pair(args.output, live_worker, Path.home() / ".agents/skills", arm_order=args.arm_order)
     print(json.dumps(summary, indent=2))
     return 0
 
