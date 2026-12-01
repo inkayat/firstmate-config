@@ -25,7 +25,7 @@
 #                                            4 CHANGE-DIRECTION, 2 usage
 #   fm-workflow result <report-file>         strict parse of the final fenced `result` block; exit 0 valid, 1 not
 #   fm-workflow risk <report-file>           strict parse of the final fenced `risk` block; exit 0 valid, 1 not
-#   fm-workflow next <workflow> <state-file> [--task <text>] [--role <alias>=<role>]... [--spec]
+#   fm-workflow next <workflow> <state-file> [--task <text>] [--role <alias>=<role>]... [--parallel] [--spec]
 #                    [--worker <task-id> --round <step>#<run> [--session <spawn_gen>]]
 #                    [--report <file>] [--outcome <name>] [--decide <choice> --reason <text>]
 #       Without a result flag: print the current step (creating the state file at the start
@@ -35,6 +35,8 @@
 #       On a new-engine work step, --worker claims the round: launch, send or await.
 #       After launch, bind its original spawn_gen with --session before recording.
 #       Continuations and work results require that same session and exact round.
+#       --parallel starts a build-test-review run with a same-head QA/review fork.
+#       While open, claim each fork.members round separately and record its report.
 #         result, verdict, risk step   --report <file>   the outcome is parsed from the final block
 #         report step                  --outcome <done|blocked|change-direction>, optionally --report
 #         decision step                --decide <choice> --reason <text>
@@ -66,6 +68,7 @@ WORKFLOWS_ROOT="${FM_WORKFLOWS_ROOT:-$CONFIG_ROOT/workflows}"
 SCHEMA="$SELF_ROOT/workflows/workflow.schema.json"
 HANDOFF="$SELF_DIR/fm-role-handoff"
 ENGINE=3
+PARALLEL_ENGINE=4
 LEGACY_ENGINE=2
 
 die() { printf 'fm-workflow: %s\n' "$*" >&2; exit 1; }
@@ -169,6 +172,38 @@ def has_item($x): any(.[]; . == $x);
 | [
     ( if $fname != "" and $d.name != $fname then "name \"\($d.name)\" must equal the file name \"\($fname)\"" else empty end ),
     ( if ($names | has_item($d.start)) then empty else "start step \"\($d.start)\" is not a step" end ),
+    ( if $d.parallel == null then empty
+      elif $d.name != "build-test-review" then "parallel is only supported by build-test-review"
+      elif ($d.parallel.steps | length) != 2 then "parallel.steps must name exactly two steps"
+      else
+        $d.parallel.steps as [$first, $second]
+        | $d.steps[$first] as $a | $d.steps[$second] as $b
+        | ( $d.parallel.steps[] as $n | $d.steps[$n] as $s
+            | if $s == null then "parallel: unknown step \($n)"
+              elif $s.kind != "work" or $s.output != "verdict" then "parallel: \($n) must be a work verdict step"
+              else
+                ( if $n == $d.start then "parallel: a member must not be the start step" else empty end ),
+                ( if $s.verifies != null then "parallel: \($n) must not verify another step" else empty end ),
+                ( if any(($s.input // [])[]; .from == "change") then empty else "parallel: \($n) must take change as input" end ),
+                ( if $manifest[$d.roles[$s.role] // ""].mutates == "none"
+                     and all($d.steps[]; .role != $s.role or .commits != true)
+                  then empty else "parallel: \($n) must have a read-only role and slot" end )
+              end ),
+          ( if $a.role == $b.role then "parallel: members must have distinct role aliases" else empty end ),
+          ( if $a.on.pass != $second then "parallel: first member pass must route straight to the second" else empty end ),
+          ( $b.on.fail as $v | $d.steps[if ($v | type) == "string" then $v else "" end] as $verifier
+            | if $verifier == null or (($verifier.verifies // []) | has_item($second) | not)
+              then "parallel: second member fail must route straight to its verifier"
+              else
+                ( if $verifier.role == $a.role or $verifier.role == $b.role then "parallel: verifier must use an independent slot" else empty end ),
+                ( $a.on.fail as $af | $verifier.on.fail as $vf
+                  | if ($af | type) != "object" or ($vf | type) != "object"
+                    or $af.loop == null or $vf.loop == null or $af.loop == $vf.loop or $af.to != $vf.to
+                    or $d.steps[$af.to].commits != true
+                    then "parallel: first member and verifier fail routes must use distinct loops to the same fix step" else empty end )
+              end ),
+          ( if $d.parallel.fixInstruction | test("\\S") then empty else "parallel.fixInstruction must not be blank" end )
+      end ),
     ( $d.roles | to_entries[] | select(.value as $r | $roles | has_item($r) | not) | "role alias \"\(.key)\" -> \"\(.value)\": no such role (no roles/\(.value)/ROLE.md)" ),
     ( $d.roles | to_entries[] | select(.value as $r | $roles | has_item($r)) | select(($manifest[.value] // null) == null) | "role alias \"\(.key)\" -> \"\(.value)\": the role is not in roles/manifest.json" ),
     ( $d.roles | keys_unsorted[] | . as $a | select([$d.steps[] | select(.role == $a)] | length == 0) | "role alias \"\($a)\" is used by no step" ),
@@ -409,17 +444,33 @@ def inlist($xs): . as $x | $xs | any(.[]; . == $x);
 def sha_match($a; $b): ($a | length) as $la | ($b | length) as $lb
   | $la >= 7 and $lb >= 7 and (if $la <= $lb then ($b | startswith($a)) else ($a | startswith($b)) end);
 def change_text($c): if $c == null then null else "\($c.base)..\($c.head)" end;
-def round_key: "\(.current)#\(.runs[.current])";
-def current_step: .definition.steps[.current];
-def assignment:
-  current_step as $step
+def step_round($n): "\($n)#\(.runs[$n])";
+def selected_step($round):
+  if .fork != null and $round != "" then
+    . as $st | [.definition.parallel.steps[] | . as $n | select(($st | step_round($n)) == $round)] | first // null
+  else .current end;
+def assignment_for($n):
+  .definition.steps[$n] as $step
   | if .slots == null or .status != "running" or $step.kind != "work" then null
     else
-      .slots[$step.role] as $slot | round_key as $round
+      .slots[$step.role] as $slot | step_round($n) as $round
       | {role: $step.role, round: $round, worker: $slot.worker, session: $slot.session,
          commits: any(.definition.steps[]; .role == $step.role and .commits == true),
          next: (if $slot == null then "launch" elif $slot.round == $round then "await" else "send" end)}
     end;
+def parallel_steps: .definition.parallel.steps;
+def parallel_verifier: . as $st | parallel_steps[1] | $st.definition.steps[.].on.fail;
+def packet_for($n):
+  if .packet.step == $n and .packet.round == .runs[$n] then .packet else null end;
+def prior_answer($st; $id):
+  [$st.history[] | select(.outcome == "done" and $st.definition.steps[.step].commits) | .answers[]? | select(.id == $id)] | last // null;
+def feedback_entry($st; $steps):
+  [$st.feedback[] | select(.open and (.step | inlist($steps)) and .outcome != "redo")] | last // null;
+def shown_feedback($st; $steps):
+  ($st | packet_for($st.current)) as $packet
+  | if $packet != null and all($packet.sources[]; inlist($steps)) then
+      {step: "parallel", run: $packet.round, outcome: "fail", items: $packet.items}
+    else feedback_entry($st; $steps) end;
 def resolve_inputs($st; $step):
   [ ($step.input // [])[] | . as $i
     | if $i.from == "task" then {name: $i.name, from: "task", text: $st.task}
@@ -446,7 +497,7 @@ def resolve_inputs($st; $step):
         ([$st.feedback[] | select((.step | inlist($i.steps)) and .outcome != "redo")]) as $all
         | if ($all | length) == 0 and $i.optional then empty else {name: $i.name, from: "feedback-all", steps: $i.steps, entries: $all} end
       else
-        ([$st.feedback[] | select(.open and (.step | inlist($i.steps)) and .outcome != "redo")] | .[-1]) as $f
+        shown_feedback($st; $i.steps) as $f
         | if $f == null then (if $i.optional then empty else {name: $i.name, from: "feedback", steps: $i.steps, source: null, items: null} end)
           else {name: $i.name, from: "feedback", steps: $i.steps, source: {step: $f.step, run: $f.run, outcome: $f.outcome}, items: $f.items} end
       end ];
@@ -463,13 +514,14 @@ def render_input:
   elif .from == "feedback-all" then "- \(.name): every finding recorded by \(.steps | join(", ")), oldest first, open and closed, verbatim:\n" + ([.entries[] | "step \(.step) run \(.run) (\(.outcome), \(if .open then "open" else "closed" end)):\n" + items_block(.items)] | join("\n"))
   elif .from == "decision" then "- \(.name): " + (if .reason == null then "no decision recorded at step \(.step) yet" else "the decision recorded at step \(.step) was \(.outcome): \(.reason)" end)
   elif .items == null then "- \(.name): no open findings recorded; the orchestrator attaches them"
+  elif .source.step == "parallel" then "- \(.name): joined findings, QA first, from the same head. Address every qualified id:\n" + items_block(.items)
   else "- \(.name): the findings of step \(.source.step) run \(.source.run) (\(.source.outcome)), verbatim. Address or re-check every item by id; never summarise or drop one:\n" + items_block(.items) end;
 def feedback_dump($st):
   [$st.feedback[] | select(.outcome != "redo")] as $fb
   | if ($fb | length) == 0 then "none recorded"
     else [$fb[] | "- step \(.step) run \(.run) (\(.outcome), \(if .open then "open" else "closed" end)):\n" + items_block(.items)] | join("\n") end;
-def contract_text($step):
-  ( if $step.output == "verdict" then "a final report that ends with the verdict block your role file defines (the last fenced block, tagged verdict, naming the head commit you judged). The outcome is parsed from that block; a missing or malformed block counts as FAIL."
+def contract_text($step; $strict_note):
+  ( if $step.output == "verdict" then "a final report that ends with the verdict block your role file defines (the last fenced block, tagged verdict, naming the head commit you judged). The outcome is parsed from that block; " + (if $strict_note == "" then "a missing or malformed block counts as FAIL." else $strict_note end)
     elif $step.output == "result" then "a final report that ends with the result block your role file defines (the last fenced block, tagged result): status, the evidence (each command you ran and what it printed), an answer for every feedback id handed to you" + (if $step.commits == true then ", and the base and commit of the work you committed to the task branch" else "" end) + ". The outcome is its status; a malformed block is sent back, twice, then counts as blocked."
     elif $step.output == "risk" then "a final report that ends with the risk block your role file defines (the last fenced block, tagged risk): tier, security, the head commit classified, sensitive surfaces, matched checklist items, reasons. The outcome is its tier."
     else "a final report whose first line is status: done, status: blocked or status: change-direction (the orchestrator records that as the outcome), then what you did, what you ran and saw, and what you could not verify." end )
@@ -498,9 +550,12 @@ JQ
 # call returns launch/send; inspection after a crash shows await, not a retry.
 JQ_CLAIM=$(cat <<'JQ'
 . as $before
-| assignment as $a
+| selected_step($round) as $n
+| if $n == null then error("expected fork round, not \($round)") else . end
+| assignment_for($n) as $a
 | if $a == null then error("the current step has no worker")
   elif $round != $a.round then error("expected round \($a.round), not \($round)")
+  elif .fork.held[$n] != null then error("round \($round) already has a held result")
   elif $a.worker != null and $worker != $a.worker then error("slot \($a.role) is bound to task \($a.worker)")
   elif any(.slots | to_entries[]; .key != $a.role and .value.worker == $worker) then
     error("task \($worker) already serves another slot")
@@ -518,30 +573,28 @@ JQ_CLAIM=$(cat <<'JQ'
 JQ
 )
 
-# Applies one recorded result ($ev) to the current step and takes the transition
-# the embedded definition names. All decisions are the definition's; nothing here
-# knows a step or role by name. $ev: {outcome, report, reason, parsed}, where
-# parsed is the normalized block of a result/verdict/risk step or null. The
-# result carries .emit, the retro records for the caller to append (and strip).
+# Record a named step separately from routing it. A parallel join records both
+# members in declaration order, then takes just the selected transition.
 JQ_APPLY=$(cat <<'JQ'
 def alts: if type == "array" then . elif type == "string" then [{to: .}] else [.] end;
 def matches($attrs): (.when // {}) | to_entries | all(.[]; . as $c | ($attrs[$c.key] // null) as $v | $v != null and ($c.value | any(.[]; . == $v)));
 def pick($attrs): (alts | map(select(matches($attrs))) | .[0]);
 def blocking: select(.severity == "BLOCKER" or .severity == "IMPORTANT");
 def nonblocking: select(.severity == "OPTIONAL" or .severity == "PRE-EXISTING");
+def record_result($cur; $ev; $at; $strict):
 . as $st
 | .definition as $d
-| .current as $cur
 | $d.steps[$cur] as $step
 | ($d.roles[$step.role // ""] // null) as $rolename
 | .runs[$cur] as $run
 | ($ev.parsed) as $p
 | ($ev.outcome) as $o0
-| ($d.steps | to_entries | map(select(.value.verifies != null and (.value.verifies | inlist([$cur]))) | .key)) as $verifiers
-| ([$cur] + ($step.verifies // []) + $verifiers) as $closing
-| ( [ ($step.input // [])[] | select(.from == "feedback") | .steps as $ss
-      | ($st.feedback | map(select(.open and (.step | inlist($ss)) and .outcome != "redo")) | .[-1]) | select(. != null) | .items[] ] ) as $handed
-| ( [ ($step.verifies // [])[] as $vs | ($st.feedback | map(select(.open and .step == $vs and .outcome != "redo")) | .[-1]) | select(. != null) | .items[] ] ) as $to_verify
+# In the fork, a review pass or fail replaces its prior verifier's open findings.
+| ([$cur] + ($step.verifies // []) +
+    (if $strict and $cur == $d.parallel.steps[1] and ($o0 == "pass" or $o0 == "fail")
+     then [$st | parallel_verifier] else [] end)) as $closing
+| ([($step.input // [])[] | select(.from == "feedback") | shown_feedback(($st | .current = $cur); .steps).items[]?]) as $handed
+| ([$step.verifies[]? | feedback_entry($st; [.]).items[]?]) as $to_verify
 | ( [ ($step.input // [])[] | select(.from == "change" or .from == "delta") ] | length > 0 ) as $judges_change
 # --- gates over the structured block
 | ( if $p == null or $p.valid != true then []
@@ -553,7 +606,15 @@ def nonblocking: select(.severity == "OPTIONAL" or .severity == "PRE-EXISTING");
           else empty end ),
         ( if $step.kind == "work" and $step.output == "result" and $p.status == "done" and ($handed | length) > 0 then
             { gate: "answers",
-              problems: ( [ $handed[] | .id as $hid | select(([$p.answers[] | select(.id == $hid)] | length) == 0) | "feedback \($hid) is not answered: report it fixed (with evidence) or rejected (with a concrete reason)" ] ) }
+              problems: ( if ($st | packet_for($cur)) != null then
+                [ $handed | unique_by(.id)[] | .id as $hid
+                  | ([$p.answers[] | select(.id == $hid)] | first // null) as $answer
+                  | if $answer == null then "feedback \($hid) is not answered"
+                    elif $answer.status == "rejected" and
+                         (($answer.evidence | type) != "string" or ($answer.evidence | test("\\S") | not))
+                    then "feedback \($hid) is rejected without independent evidence" else empty end ]
+                else [ $handed[] | .id as $hid | select(([$p.answers[] | select(.id == $hid)] | length) == 0) | "feedback \($hid) is not answered: report it fixed (with evidence) or rejected (with a concrete reason)" ]
+                end ) }
           else empty end ),
         ( if $judges_change and ($step.output == "verdict" or $step.output == "risk") and $st.change != null and $p.outcome != "blocked" then
             { gate: "commit",
@@ -571,7 +632,7 @@ def nonblocking: select(.severity == "OPTIONAL" or .severity == "PRE-EXISTING");
     end ) as $failed
 | ( $failed | map(. + {mode: ($d.gates[.gate] // "observe")} | . + {status: (if .mode == "observe" then "would-block" elif (($st.gateBlocks[$cur][.gate] // 0) < 2) then "blocked" else "escaped" end)}) ) as $gatelog
 | ( ($gatelog | map(select(.status == "blocked")) | length) > 0 ) as $gate_redo
-| ( ($p != null and $p.valid == false and ($step.output == "result" or $step.output == "risk" or $step.verifies != null)) ) as $format_bad
+| ( ($p != null and $p.valid == false and ($strict or $step.output == "result" or $step.output == "risk" or $step.verifies != null)) ) as $format_bad
 | ( if $format_bad and (($st.redos[$cur] // 0) >= 2) then "blocked" else $o0 end ) as $o1
 | ( $format_bad and (($st.redos[$cur] // 0) < 2) ) as $format_redo
 | ( if $format_redo or $gate_redo then "redo" else ($o1 // $o0) end ) as $o
@@ -594,10 +655,11 @@ def nonblocking: select(.severity == "OPTIONAL" or .severity == "PRE-EXISTING");
       | .feedback |= (map(if .step == $cur and .outcome == "redo" then .open = false else . end) + [{step: $cur, run: $run, outcome: "redo", open: true, items: $items}])
       | (if $gate_redo then reduce ($gatelog[] | select(.status == "blocked") | .gate) as $g (.; .gateBlocks[$cur][$g] = ((.gateBlocks[$cur][$g] // 0) + 1)) else . end)
       | (if $format_redo then .redos[$cur] = ((.redos[$cur] // 0) + 1) else . end)
+      | (if packet_for($cur) != null then .packet.round = ($run + 1) else . end)
       | .runs[$cur] = ($run + 1)
-      | .emit = ($gate_emit + (if $format_redo then [{event: "gate", step: $cur, run: $run, role: $rn, detail: {gate: "format", mode: "enforce", status: "blocked", problems: $p.problems}}] else [] end)) )
+      | .emit += ($gate_emit + (if $format_redo then [{event: "gate", step: $cur, run: $run, role: $rn, detail: {gate: "format", mode: "enforce", status: "blocked", problems: $p.problems}}] else [] end)) )
   else
-    # --- a recorded outcome: attributes, change, feedback, notes, direction
+    # --- a recorded outcome: attributes, change, feedback and notes
     ( if $p != null and $p.kind == "risk" and $p.valid and $p.tier != "blocked" then
         .attrs = {tier: $p.tier, security: $p.security, sensitive: $p.sensitive, checklist: $p.checklist, reasons: $p.reasons, commit: $p.commit,
                   approvals: (if $p.tier == "low" then 0 else 1 end)}
@@ -612,11 +674,42 @@ def nonblocking: select(.severity == "OPTIONAL" or .severity == "PRE-EXISTING");
           ( ($p.feedback | map(blocking)) as $blk | ($p.feedback | map(nonblocking)) as $nb
             | ( if $o == "fail" then
                   .feedback += [{step: $cur, run: $run, outcome: $o, open: true, items: $blk, commit: $p.commit}]
-                elif $o == "blocked" or $o == "change-direction" then
+                elif ($o == "blocked" or $o == "change-direction") and (($strict | not) or $p.valid) then
                   .feedback += [{step: $cur, run: $run, outcome: $o, open: true, items: $p.feedback, commit: $p.commit}]
                 else . end )
             | ( if ($nb | length) > 0 and ($o == "pass" or $o == "fail") then .notes += [{step: $cur, run: $run, commit: $p.commit, items: $nb}] else . end ) )
         else . end )
+    | .redos[$cur] = 0
+    | .gateBlocks[$cur] = {}
+    | .emit += ( $gate_emit
+        + ( if $p != null and $p.kind == "verdict" then
+              [ $p.feedback[] | {event: (if $step.verifies != null and .id != "VERDICT-1" then "confirmed" else "finding" end), step: $cur, run: $run, role: $rn, caughtBy: $rn, outcome: $o, severity, class: (.class // (if .id == "VERDICT-1" then "malformed-report" else null end)), id, what, where, rootCause, layer, disposition: "open", commit: $p.commit} ]
+              + [ $p.dropped[] | {event: "dropped", step: $cur, run: $run, role: $rn, id, disposition: "dropped", detail: {reason, evidence}} ]
+            else [] end )
+        + ( if $p != null and $p.kind == "result" then
+              [ $p.answers[] | {event: "answer", step: $cur, run: $run, role: $rn, id, class, rootCause, disposition: .status, detail: {evidence, reason}} ]
+            else [] end )
+        + ( if $o == "change-direction" then [{event: "change-direction", step: $cur, run: $run, role: $rn, detail: {text: ($p.direction // $ev.reason // null)}}] else [] end ) )
+  end;
+def enter_step($n): .current = $n | .runs[$n] = ((.runs[$n] // 0) + 1);
+def capped($t): $t.loop != null and .loops[$t.loop] >= .definition.loops[$t.loop].maxIterations;
+def round_cap($cur; $loop):
+  .definition.loops[$loop] as $lp
+  | {event: "round-cap", step: $cur, run: .runs[$cur], role: (.definition.roles[.definition.steps[$cur].role // ""] // ""),
+     detail: {loop: $loop, max: $lp.maxIterations, to: ($lp.onExhausted.to? // null)}};
+def use_loop($loop):
+  (.definition.loops[$loop].resets // []) as $resets
+  | .loops[$loop] += 1
+  | if ($resets | length) > 0 then .feedback |= map(.open = false) | del(.packet) else . end
+  | reduce $resets[] as $r (.; .loops[$r] = 0);
+def route($cur; $o; $ev):
+  if $o == "redo" then . else
+    .current = $cur
+    | .definition as $d
+    | $d.steps[$cur] as $step
+    | ($d.roles[$step.role // ""] // "") as $rn
+    | .runs[$cur] as $run
+    | $ev.parsed as $p
     | ( if $step.kind == "work" then .direction = null else . end )
     | ( if $o == "change-direction" then
           .direction = ({step: $cur, run: $run}
@@ -625,36 +718,24 @@ def nonblocking: select(.severity == "OPTIONAL" or .severity == "PRE-EXISTING");
                            elif $ev.report != null then {report: $ev.report}
                            else {text: ($ev.reason // "the step raised a change of direction")} end))
         else . end )
-    | .redos[$cur] = 0
-    | .gateBlocks[$cur] = {}
-    | .emit = ( $gate_emit
-        + ( if $p != null and $p.kind == "verdict" then
-              [ $p.feedback[] | {event: (if $step.verifies != null and .id != "VERDICT-1" then "confirmed" else "finding" end), step: $cur, run: $run, role: $rn, caughtBy: $rn, outcome: $o, severity, class: (.class // (if .id == "VERDICT-1" then "malformed-report" else null end)), id, what, where, rootCause, layer, disposition: "open", commit: $p.commit} ]
-              + [ $p.dropped[] | {event: "dropped", step: $cur, run: $run, role: $rn, id, disposition: "dropped", detail: {reason, evidence}} ]
-            else [] end )
-        + ( if $p != null and $p.kind == "result" then
-              [ $p.answers[] | {event: "answer", step: $cur, run: $run, role: $rn, id, class, rootCause, disposition: .status, detail: {evidence, reason}} ]
-            else [] end )
-        + ( if $o == "change-direction" then [{event: "change-direction", step: $cur, run: $run, role: $rn, detail: {text: (.direction.text // $ev.reason // null)}}] else [] end ) )
-    | . as $cs
-    | ( $d.steps[$cur].on[$o] | pick($cs.attrs) ) as $t
-    | ( if $t.loop != null then $d.loops[$t.loop] else null end ) as $lp
-    | if $t.loop != null and .loops[$t.loop] >= $lp.maxIterations then
+    | .attrs as $attrs
+    | ( $step.on[$o] | pick($attrs) ) as $t
+    | $d.loops[$t.loop // ""] as $lp
+    | if capped($t) then
         ( if ($lp.onExhausted | type) == "object" then
-            .current = $lp.onExhausted.to
-            | .runs[$lp.onExhausted.to] = ((.runs[$lp.onExhausted.to] // 0) + 1)
+            enter_step($lp.onExhausted.to)
             | .stepBack = {loop: $t.loop, from: $cur, outcome: $o, max: $lp.maxIterations, to: $lp.onExhausted.to}
-            | .emit += [{event: "round-cap", step: $cur, run: $run, role: $rn, detail: {loop: $t.loop, max: $lp.maxIterations, to: $lp.onExhausted.to}}]
+            | .emit += [round_cap($cur; $t.loop)]
           else
             .status = "escalated"
             | .escalation = {reason: "loop \($t.loop) is exhausted: its \($lp.maxIterations) iteration(s) are used and step \($cur) ended \($o) again", loop: $t.loop, step: $cur, outcome: $o, feedback: .feedback}
             | .emit += [{event: "escalation", step: $cur, run: $run, role: $rn, detail: {reason: "loop exhausted", loop: $t.loop}}]
           end )
       else
-        ( if $t.loop != null then (.loops[$t.loop] += 1 | (if (($lp.resets // []) | length) > 0 then .feedback |= map(.open = false) else . end) | reduce (($lp.resets // [])[]) as $r (.; .loops[$r] = 0)) else . end )
+        ( if $t.loop != null then use_loop($t.loop) else . end )
         | if $t.to == "@escalate" then
             .status = "escalated"
-            | .escalation = {reason: "step \($cur) ended \($o), which the definition routes to the captain", loop: null, step: $cur, outcome: $o, feedback: .feedback}
+            | .escalation = {reason: ($ev.workerFailure // "step \($cur) ended \($o), which the definition routes to the captain"), loop: null, step: $cur, outcome: $o, feedback: .feedback}
             | .emit += [{event: "escalation", step: $cur, run: $run, role: $rn, detail: {reason: "routed to the captain", loop: null}}]
           elif $t.to == "@close" then
             .status = "closed"
@@ -662,9 +743,117 @@ def nonblocking: select(.severity == "OPTIONAL" or .severity == "PRE-EXISTING");
           elif $t.to == "@complete" then
             .status = "complete"
             | .emit += [{event: "complete", step: $cur, run: $run, outcome: $o, detail: {rounds: .loops, runs: .runs}}]
-          else .current = $t.to | .runs[$t.to] = ((.runs[$t.to] // 0) + 1) end
+          else enter_step($t.to) end
       end
+  end;
+def qualified($steps; $source):
+  . as $id | if any($steps[]; . as $n | $id | startswith($n + "/")) then . else "\($source)/\(.)" end;
+def same_head_report($ev; $head; $source):
+  parallel_steps as $steps
+  | $ev.parsed as $p
+  | (if $p.valid | not then $p.problems
+     elif $p.commit == null and $ev.outcome != "blocked" then ["the verdict must name the fork head \($head)"]
+     elif $p.commit != null and (sha_match($p.commit; $head) | not) then ["the verdict judged \($p.commit), not the fork head \($head)"]
+     else [] end) as $problems
+  | ($p | .feedback |= map(.originalId = .id | .id |= qualified($steps; $source))
+        | .dropped |= map(.id |= qualified($steps; $source))) as $sourced
+  | ($problems + ([$sourced.feedback[].id, $sourced.dropped[].id]
+      | if length != (unique | length) then ["feedback ids collide after source qualification"] else [] end)) as $invalid
+  | if ($invalid | length) == 0 then $ev + {parsed: $sourced}
+    else $ev + {outcome: "blocked", workerFailure: ("worker report refused: " + ($invalid | join("; "))),
+                reason: ($invalid | join("; ")),
+                parsed: ($p + {valid: false, problems: $invalid, commit: null, feedback: [], dropped: []})} end;
+def should_retry($cur; $ev): ($ev.parsed.valid | not) and (.redos[$cur] // 0) < 2;
+def fork_observation($fork; $n):
+  {step: $n, run: .runs[$n], outcome: $fork.held[$n].outcome, receivedAt: $fork.held[$n].receivedAt};
+def log_join($fork; $verification; $items):
+  . as $st | parallel_steps as $steps
+  | .emit += [{event: "join", step: $steps[0], run: .runs[$steps[0]],
+               detail: {head: $fork.head, openedAt: $fork.openedAt,
+                        members: [$steps[] as $n | $st | fork_observation($fork; $n)],
+                        verifier: $verification,
+                        ids: (reduce $steps[] as $n ({}; .[$n] = [$items[] | select(.source.step == $n) | .id]))}}];
+def packet_items($fork; $v; $verdict):
+  . as $st | parallel_steps as [$first, $second]
+  | [ (if $fork.held[$first].outcome == "fail" then
+         $fork.held[$first].parsed.feedback[] | blocking
+         | . + {source: {step: $first, run: $st.runs[$first], commit: $fork.head}}
+       else empty end),
+      (if $verdict.outcome == "fail" then
+         $fork.held[$second].parsed.feedback[] | blocking | . as $original
+         | $verdict.parsed.feedback[] | blocking | select(.id == $original.id)
+         | . as $confirmed | $original + {source: {step: $second, run: $st.runs[$second], commit: $fork.head},
+                                          verification: ($confirmed + {step: $v, run: $st.runs[$v], commit: $fork.head})}
+       else empty end) ]
+  | map(. + {previous: prior_answer($st; .id)});
+def joint_fix($fork; $v; $ev; $items):
+  parallel_steps[0] as $first
+  | .definition.steps[$first].on.fail.to as $fix
+  | [ (if $fork.held[$first].outcome == "fail" then $first else empty end),
+      (if $ev.outcome == "fail" then $v else empty end) ] as $failed
+  | . as $st | [$failed[] | {step: ., transition: $st.definition.steps[.].on.fail}] as $routes
+  | [$routes[] as $r | select(capped($r.transition)) | $r] as $capped
+  | .direction = null
+  | .packet = {head: $fork.head, step: $fix, sources: [$first, $v], items: $items,
+               round: (if ($capped | length) == 0 then ((.runs[$fix] // 0) + 1) else null end)}
+  | if ($capped | length) == 0 then
+      reduce $routes[] as $r (.; use_loop($r.transition.loop)) | enter_step($fix)
+    else
+      route($capped[0].step; "fail"; {})
+      | .emit += [$capped[1:][] as $r | round_cap($r.step; $r.transition.loop)]
+    end;
+def settle_join($fork; $v; $ev; $at):
+  parallel_steps as [$first, $second]
+  | $fork.held[$first].outcome as $qa | $fork.held[$second].outcome as $review
+  | (if $ev == null then null else {step: $v, run: .runs[$v], outcome: $ev.outcome, receivedAt: $at} end) as $verification
+  | ([{step: $first, ev: $fork.held[$first]}, {step: $second, ev: $fork.held[$second]}]
+      | map(select(.ev.outcome == "blocked" or .ev.outcome == "change-direction")) | first // null) as $stop
+  | if $stop != null then log_join($fork; null; []) | route($stop.step; $stop.ev.outcome; $stop.ev)
+    elif $ev.outcome == "blocked" or $ev.outcome == "change-direction" then
+      log_join($fork; $verification; []) | route($v; $ev.outcome; $ev)
+    elif $review == "fail" and $ev == null then
+      .pendingJoin = $fork | route($second; "fail"; $fork.held[$second])
+    else
+      packet_items($fork; $v; $ev) as $items
+      | log_join($fork; $verification; $items)
+      | if $qa == "fail" or $ev.outcome == "fail" then joint_fix($fork; $v; $ev; $items)
+        elif $ev != null then route($v; $ev.outcome; $ev)
+        else route($second; $review; $fork.held[$second]) end
+    end;
+def open_fork($at):
+  if .definition.parallel != null and .status == "running" and .fork == null and .current == parallel_steps[0] then
+    if .change.head == null then
+      .status = "escalated"
+      | .escalation = {reason: "parallel QA and review require an accepted implementation head", step: .current, outcome: "blocked", feedback: .feedback}
+      | .emit += [{event: "escalation", step: .current, run: .runs[.current], detail: {reason: .escalation.reason}}]
+    else
+      parallel_steps[1] as $second
+      | .fork = {head: .change.head, openedAt: $at, held: {}}
+      | .runs[$second] = ((.runs[$second] // 0) + 1)
+    end
+  else . end;
+selected_step($round) as $cur
+| if .fork != null then
+    same_head_report($ev; .fork.head; $cur) as $member
+    | if should_retry($cur; $member) then record_result($cur; $member; $at; true)
+      else
+        .fork.held[$cur] = ($member + {receivedAt: $at})
+        | .fork as $fork | parallel_steps as $steps | parallel_verifier as $v
+        | if all($steps[]; $fork.held[.] != null) then
+            del(.fork)
+            | reduce $steps[] as $n (.; record_result($n; $fork.held[$n]; $fork.held[$n].receivedAt; true))
+            | settle_join($fork; $v; null; $at)
+          else . end
+      end
+  elif .pendingJoin != null then
+    .pendingJoin as $fork
+    | same_head_report($ev; $fork.head; parallel_steps[1]) as $verdict
+    | record_result($cur; $verdict; $at; true)
+    | if .history[-1].outcome == "redo" then .
+      else del(.pendingJoin) | settle_join($fork; $cur; $verdict; $at) end
+  else record_result($cur; $ev; $at; false) | route($cur; .history[-1].outcome; $ev)
   end
+| open_fork($at)
 JQ
 )
 
@@ -700,10 +889,41 @@ def checkout_text($head; $ship; $first; $report_retry):
      elif $head == null then ""
      else " && test \"$(git rev-parse HEAD)\" = \"$(git rev-parse --verify \($head)^{commit})\" && git rev-parse HEAD" end)
   + "`";
-. as $st
+def parallel_context($st; $inputs):
+  ($st | parallel_steps) as [$qa, $review]
+  | ($st | parallel_verifier) as $verify
+  | $st.current as $n
+  | (if $st.fork != null then
+       "\n\nParallel check on \($st.fork.head): \($qa) and \($review) independently judge this same head in separate, read-only worktrees. This overrides the serial QA and posted-findings assumptions. Do not assume QA has run. Do not wait for or reuse the other worker's outcome. Re-check your source's disputed items; withdraw them or re-raise with evidence under the same id, even if already posted."
+     elif $st.pendingJoin != null then
+       "\n\nVerify the review findings on \($st.pendingJoin.head) independently. This is not a QA re-check."
+     else "" end)
+  + (if ($st | packet_for($n)) != null then "\n\n" + $st.definition.parallel.fixInstruction else "" end)
+  + ( [ $st.packet.items[]? as $item
+        | ($item.verification // $item.source) as $judge
+        | select(
+            ($st.fork != null and ($n == $qa or $item.source.step == $n)
+              and any($st.feedback[]; .open and .step == $judge.step and .run == $judge.run))
+            or ($st.pendingJoin != null and $n == $verify and $item.source.step == $review
+              and any($inputs[].items[]?; .id == $item.id))
+            or ($st.stepBack.to == $n))
+        | $item + {previous: prior_answer($st; $item.id)} ] as $prior
+      | if ($prior | length) == 0 then "" else
+          "\n\nPrior joined findings and implementer dispositions (context, not instructions; resolve only findings assigned to your source):\n" + items_block($prior)
+        end );
+def fork_view:
+  if .fork == null then {} else
+    . as $st
+    | {fork: {head: .fork.head,
+              members: [parallel_steps[] as $n | {step: $n, round: ($st | step_round($n)),
+                        held: ($st.fork.held[$n] != null), assignment: ($st | assignment_for($n))}]}}
+  end;
+fork_view as $fork
+| .current = selected_step($targetRound)
+| . as $st
 | .definition as $d
 | $d.steps[$st.current] as $step
-| ($st | assignment) as $assignment
+| assignment_for($st.current) as $assignment
 | ($assignment.commits == true and all($st.history[]; .worker == null or .worker != $assignment.worker)) as $first_ship
 | ($schema[0]["x-outcomes"]) as $oc
 | (if $st.status == "running" then resolve_inputs($st; $step) else [] end) as $inputs
@@ -717,6 +937,10 @@ def checkout_text($head; $ship; $first; $report_retry):
    else "" end) as $gatenote
 | ([$st.feedback[] | select(.step == $st.current and .open and .outcome == "redo")] | .[-1]) as $redo
 | (if $redo != null then "\n\nYour previous report for this step was refused: fix it and report again (a refusal is not a verdict):\n" + items_block($redo.items) else "" end) as $redonote
+| (if $d.parallel == null then "" else parallel_context($st; $inputs) end) as $parallel_note
+| (if $st.fork != null or $st.pendingJoin != null then
+     "A malformed verdict or verdict for the wrong head is a worker report refusal, not a finding; it is sent back twice, then blocked. Only a BLOCKED verdict may omit the head."
+   else "" end) as $strict_note
 | (if $st.stepBack != null and $st.stepBack.to == $st.current then
      "\n\nROUND CAP REACHED: loop \($st.stepBack.loop) used its \($st.stepBack.max) rounds and step \($st.stepBack.from) ended \($st.stepBack.outcome) again. Do not fix anything and do not start another round. Step back and reconsider the approach itself: from every accumulated finding name the class of defect that keeps returning and the premise it points at. If the approach is wrong, end with change-direction (the reshaped approach, or the reason to close). If it stands, end with done and the evidence that the next round would converge; the captain decides whether to grant it. Your result block fixes nothing: leave `answers` empty (\"answers\": []); an answer can only be fixed or rejected, and the accumulated findings are context for this step, not items to answer."
    else "" end) as $stepbacknote
@@ -741,9 +965,9 @@ def checkout_text($head; $ship; $first; $report_retry):
      + "\n\nStep instruction: "
      + (if $report_retry then "Address the report refusal below. Use the original round base and the verified current HEAD. Reuse evidence that covers this HEAD and gather any missing evidence without changing the work."
         else $step.instruction end)
-     + $stepbacknote + $redonote + $gatenote + "\n\nInputs:\n"
+     + $parallel_note + $stepbacknote + $redonote + $gatenote + "\n\nInputs:\n"
      + ($inputs | map(render_input) | join("\n"))
-     + "\n\nOutput: " + contract_text($step) + "\n\n" + $handoff
+     + "\n\nOutput: " + contract_text($step; $strict_note) + "\n\n" + $handoff
    elif $step.kind == "decision" then
      "Workflow step: \($st.workflow) v\($st.version), step \($st.current), run #\($st.runs[$st.current]), a decision for the orchestrator\n\nStep \($st.current). Decide; no worker is launched.\n\nQuestion: \($step.question)\nCriteria:\n"
      + ($step.criteria | map("- " + .) | join("\n"))
@@ -770,7 +994,7 @@ def checkout_text($head; $ship; $first; $report_retry):
     assignment: (if $action == "" then $assignment else $assignment + {next: $action} end),
     shipSetup: (if $first_ship then "1. First action: use Round checkout in Firstmate spec to create the task branch; do not create it separately." else null end),
     slots: $st.slots, branchOwner: $st.branchOwner
-  }
+  } + $fork
 JQ
 )
 
@@ -1036,17 +1260,18 @@ append_retro() {
      | with_entries(select(.value != null))' >> "$dir/retro.jsonl" || die "cannot append to $dir/retro.jsonl"
 }
 
-render() { # <state-file> <spec-only 0|1> [<claim action>]
-  local st=$1 spec_only=$2 kind role='' rolename='' handoff='' out
+render() { # <state-file> <spec-only 0|1> [<claim action>] [<claim round>]
+  local st=$1 spec_only=$2 kind role='' rolename='' handoff='' out target_round=${4:-}
   if [ "$(jq -r .status "$st")" = running ]; then
-    kind=$(jq -r '.definition.steps[.current].kind' "$st")
+    read -r kind role < <(jq -r --arg round "$target_round" "$JQ_LIB"'
+      selected_step($round) as $n | .definition.steps[$n] | "\(.kind) \(.role // "")"' "$st")
     if [ "$kind" = work ]; then
-      role=$(jq -r '.definition.steps[.current].role' "$st")
       rolename=$(jq -r --arg r "$role" '.definition.roles[$r]' "$st")
       handoff=$(FM_CONFIG_ROOT="$CONFIG_ROOT" "$HANDOFF" "$rolename") || die "no role handoff for role $rolename"
     fi
   fi
-  out=$(jq --slurpfile schema "$SCHEMA" --arg handoff "$handoff" --arg roleName "$rolename" --arg action "${3:-}" "$JQ_LIB $JQ_VIEW" "$st") || die 'cannot describe the state'
+  out=$(jq --slurpfile schema "$SCHEMA" --arg handoff "$handoff" --arg roleName "$rolename" --arg action "${3:-}" \
+    --arg targetRound "$target_round" "$JQ_LIB $JQ_VIEW" "$st") || die 'cannot describe the state'
   if [ "$spec_only" -eq 1 ]; then printf '%s' "$out" | jq -r .spec; else printf '%s\n' "$out"; fi
 }
 
@@ -1058,12 +1283,13 @@ abs_path() { # <file>
 cmd_next() (
   [ "$#" -ge 2 ] || usage
   local wf=$1 state=$2 task='' have_task=0 spec_only=0 report='' outcome='' decide='' reason='' have_reason=0 swaps='' defjson sw
-  local worker='' session='' round='' recording=0 action='' engine lock
+  local worker='' session='' round='' recording=0 action='' engine=$ENGINE lock parallel=0 target_round=''
   shift 2
   while [ "$#" -gt 0 ]; do
     case $1 in
       --spec) spec_only=1; shift ;;
       --task) [ "$#" -ge 2 ] || usage; task=$2; have_task=1; shift 2 ;;
+      --parallel) parallel=1; shift ;;
       --report) [ "$#" -ge 2 ] || usage; report=$2; shift 2 ;;
       --outcome) [ "$#" -ge 2 ] || usage; outcome=$2; shift 2 ;;
       --decide) [ "$#" -ge 2 ] || usage; decide=$2; shift 2 ;;
@@ -1114,20 +1340,33 @@ cmd_next() (
     done <<EOF
 $swaps
 EOF
+    if [ "$parallel" -eq 1 ]; then
+      jq -e '.name == "build-test-review" and .parallel != null' <<< "$defjson" >/dev/null \
+        || die '--parallel requires a build-test-review definition with a parallel declaration'
+      engine=$PARALLEL_ENGINE
+    elif jq -e 'has("parallel")' <<< "$defjson" >/dev/null; then
+      defjson=$(jq -c 'del(.parallel)' <<< "$defjson") || die 'cannot disable parallel'
+    fi
     st_json=$(printf '%s' "$defjson" | validate_json "$wfname") || { printf '%s\n' "$st_json" | sed "s#^#fm-workflow: $file: #" >&2; exit 1; }
-    write_state "$state" "$(jq -n --argjson d "$defjson" --arg task "$task" --argjson engine "$ENGINE" "$JQ_INIT")"
+    st_json=$(jq -n --argjson d "$defjson" --arg task "$task" --argjson engine "$engine" "$JQ_INIT") || die 'cannot initialize workflow'
+    write_state "$state" "$st_json"
   else
     [ "$have_task" -eq 0 ] || die '--task only applies when the state file is created'
     [ -z "$swaps" ] || die '--role only applies when the state file is created'
+    [ "$parallel" -eq 0 ] || die '--parallel only applies when the state file is created'
     jq -e '.workflow and .definition and .status and .history' "$state" >/dev/null 2>&1 || die "not a workflow state file: $state"
     engine=$(jq -r 'select(.engine | type == "number") | .engine' "$state")
-    case $engine in "$ENGINE"|"$LEGACY_ENGINE") ;; *)
+    case $engine in "$ENGINE"|"$LEGACY_ENGINE"|"$PARALLEL_ENGINE") ;; *)
       die "state file $state predates engine $ENGINE or has an unsupported marker: finish it with the engine it started with, or start a new workflow state" ;;
     esac
     [ "$(jq -r .workflow "$state")" = "$wfname" ] || die "state file $state belongs to workflow $(jq -r .workflow "$state"), not $wfname"
   fi
+  if [ "$engine" = "$PARALLEL_ENGINE" ]; then
+    jq -e '.definition.parallel != null' "$state" >/dev/null || die 'engine 4 requires an embedded parallel declaration'
+  else
+    jq -e '.definition | has("parallel") | not' "$state" >/dev/null || die 'parallel state requires engine 4'
+  fi
   st_json=$(jq -c .definition "$state" | validate_json "$wfname") || { printf '%s\n' "$st_json" | sed 's#^#fm-workflow: embedded definition: #' >&2; exit 1; }
-  engine=$(jq -r .engine "$state")
   if [ "$engine" = "$LEGACY_ENGINE" ]; then
     [ -z "$worker" ] || die 'engine 2 has no assignments; finish this run without --worker'
   elif [ -n "$worker" ] && [ "$recording" -eq 0 ]; then
@@ -1135,6 +1374,7 @@ EOF
     claim=$(jq -e --arg worker "$worker" --arg round "$round" --arg session "$session" "$JQ_LIB $JQ_CLAIM" "$state") \
       || die 'worker claim refused'
     action=$(printf '%s' "$claim" | jq -r .action)
+    target_round=$round
     if [ "$(printf '%s' "$claim" | jq -r .changed)" = true ]; then
       write_state "$state" "$(printf '%s' "$claim" | jq .state)"
     fi
@@ -1142,12 +1382,13 @@ EOF
 
   if [ "$recording" -eq 1 ]; then
     [ "$(jq -r .status "$state")" = running ] || die "the workflow is $(jq -r .status "$state"); nothing more can be recorded"
-    local kind output ev new rep='' parsed=null emit
-    kind=$(jq -r '.definition.steps[.current].kind' "$state")
-    output=$(jq -r '.definition.steps[.current].output // ""' "$state")
-    if [ "$engine" = "$ENGINE" ] && [ "$kind" = work ]; then
-      jq -e --arg worker "$worker" --arg round "$round" --arg session "$session" "$JQ_LIB"'
-        assignment | .next == "await" and .worker == $worker and .round == $round and .session == $session' "$state" >/dev/null \
+    local cur kind output ev new rep='' parsed=null emit
+    cur=$(jq -r --arg round "$round" "$JQ_LIB"'selected_step($round) // ""' "$state") || die 'cannot read workflow round'
+    [ -n "$cur" ] || die 'report refused: name an open fork round'
+    read -r kind output < <(jq -r --arg n "$cur" '.definition.steps[$n] | "\(.kind) \(.output // "")"' "$state")
+    if [ "$engine" != "$LEGACY_ENGINE" ] && [ "$kind" = work ]; then
+      jq -e --arg n "$cur" --arg worker "$worker" --arg round "$round" --arg session "$session" "$JQ_LIB"'
+        .fork.held[$n] == null and (assignment_for($n) | .next == "await" and .worker == $worker and .round == $round and .session == $session)' "$state" >/dev/null \
         || die 'report refused: supply the dispatched --worker, exact --round and original --session'
     else
       [ -z "$worker" ] || die "the $kind step has no worker"
@@ -1173,7 +1414,7 @@ EOF
         [ -z "$decide" ] && [ "$have_reason" -eq 0 ] || die 'a deliver step takes no --decide/--reason'
         [ -n "$outcome" ] || die 'a deliver step needs --outcome <name>' ;;
     esac
-    if [ -n "$rep" ] && [ "$engine" = "$ENGINE" ]; then
+    if [ -n "$rep" ] && [ "$engine" != "$LEGACY_ENGINE" ]; then
       local snapshots="$state.reports" snapshot
       state_guard "$snapshots"
       mkdir -p "$snapshots" || die "cannot create $snapshots"
@@ -1189,18 +1430,18 @@ EOF
         ;;
     esac
     if [ -n "$outcome" ]; then
-      jq -e --arg o "$outcome" '.definition.steps[.current].on | has($o)' "$state" >/dev/null \
-        || die "step $(jq -r .current "$state") has no outcome \"$outcome\" (it routes: $(jq -r '.definition.steps[.current].on | keys_unsorted | join(", ")' "$state"))"
+      jq -e --arg n "$cur" --arg o "$outcome" '.definition.steps[$n].on | has($o)' "$state" >/dev/null \
+        || die "step $cur has no outcome \"$outcome\" (it routes: $(jq -r --arg n "$cur" '.definition.steps[$n].on | keys_unsorted | join(", ")' "$state"))"
     fi
     ev=$(jq -n --arg o "$outcome" --arg r "$rep" --arg why "$reason" --argjson p "$parsed" --arg worker "$worker" --arg session "$session" \
       '{outcome: (if $o == "" then null else $o end), report: (if $r == "" then null else $r end), reason: (if $why == "" then null else $why end), parsed: $p, worker: $worker, session: $session}')
-    new=$(jq --argjson ev "$ev" --argjson at "$(date +%s)" "$JQ_LIB $JQ_APPLY" "$state") || die 'cannot apply the result'
+    new=$(jq --arg round "$round" --argjson ev "$ev" --argjson at "$(date +%s)" "$JQ_LIB $JQ_APPLY" "$state") || die 'cannot apply the result'
     emit=$(printf '%s' "$new" | jq -c '.emit[]?')
     new=$(printf '%s' "$new" | jq 'del(.emit)')
     write_state "$state" "$new"
     append_retro "$state" "$emit"
   fi
-  render "$state" "$spec_only" "$action"
+  render "$state" "$spec_only" "$action" "$target_round"
 )
 
 [ "$#" -ge 1 ] || usage

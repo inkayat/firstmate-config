@@ -21,11 +21,13 @@
 #       failure pattern needs. Exit 1 when any pattern fails.
 #   fm-retro eval replay <cases-dir> <outputs-dir> [--min-final-recall <0..1>]
 #                       [--min-final-blocking-recall <0..1>] [--max-control-fp <n>]
+#                       [--family <name>]
 #       Score any-severity and blocking recall by stage, with tuning and test sets apart.
 #       BLOCKER, IMPORTANT and omitted severity count as blocking; OPTIONAL and
 #       PRE-EXISTING do not. Other explicit severities are invalid. The two
 #       recall floors select any-severity or blocking final recall on the test
 #       set, respectively; clean controls count only blocking findings.
+#       --family adds recall for the named family in each split, without filtering overall recall or floors.
 #       Exit 1 on a threshold miss or a broken fixture.
 #
 # Needs bash and jq (any jq 1.6+). No network, no telemetry.
@@ -415,7 +417,7 @@ cmd_eval_patterns() {
 # ---------------------------------------------------------------- eval replay
 cmd_eval_replay() {
   [ "$#" -ge 2 ] || usage
-  local cases=$1 outs=$2 min=0 min_blocking=0 maxfp=-1
+  local cases=$1 outs=$2 min=0 min_blocking=0 maxfp=-1 family=''
   shift 2
   while [ "$#" -gt 0 ]; do
     [ "$#" -ge 2 ] || die "$1 needs a value"
@@ -423,6 +425,7 @@ cmd_eval_replay() {
       --min-final-recall) min=$2 ;;
       --min-final-blocking-recall) min_blocking=$2 ;;
       --max-control-fp) maxfp=$2 ;;
+      --family) [ -n "$2" ] || die '--family needs a non-empty name'; family=$2 ;;
       *) die "unknown option for eval replay: $1" ;;
     esac
     shift 2
@@ -453,7 +456,7 @@ cmd_eval_replay() {
                   else .noise += 1
                   end
               end);
-        try { case: $dir, id: $c.id, set: $c.set, kw: (($c.keywords // []) | length),
+        try { case: $dir, id: $c.id, set: $c.set, family: $c.family, kw: (($c.keywords // []) | length),
               raw: score("raw"), verified: score("verified"), final: score("final") }
         catch (if type == "object" and has("invalid_severity") then . + {case: $dir}
                else error(.) end)' "${d}case.json" 2>/dev/null); then
@@ -464,7 +467,7 @@ cmd_eval_replay() {
   done
 
   local summary
-  summary=$(printf '%s' "$rows" | jq -s -r --argjson min "$min" --argjson min_blocking "$min_blocking" --argjson maxfp "$maxfp" '
+  summary=$(printf '%s' "$rows" | jq -s -r --argjson min "$min" --argjson min_blocking "$min_blocking" --argjson maxfp "$maxfp" --arg family "$family" '
     def bad_set: (.set | IN("tuning", "test", "control") | not);
     def by_stage(f): ["raw", "verified", "final"] | map("\(.) \(f)") | join(", ");
     def hits($g; $s; $key): reduce ($g[] | select(.[$s][$key])) as $case (0; . + 1);
@@ -486,6 +489,17 @@ cmd_eval_replay() {
           "\($s): blocking recall \(recall($g; "blocking_hit"))",
           ( $g[] | select(.raw.hit and (.verified.hit | not)) | "LOST: \(.case) between raw and verified" ),
           ( $g[] | select(.verified.hit and (.final.hit | not)) | "LOST: \(.case) between verified and final" ) ),
+      ( if $family != "" then
+          ($family | tojson) as $label
+          | [$all[] | select(.family == $family and (.set | IN("tuning", "test")))] as $family_cases
+          | if ($family_cases | length) == 0 then "ERR:no test or tuning cases for family \($label)"
+            else
+              ( ["tuning", "test"][] as $s | [$family_cases[] | select(.set == $s)] as $g
+                | "family \($label) \($s): recall \(recall($g; "hit")); blocking recall \(recall($g; "blocking_hit"))" ),
+              ( $family_cases | map(select(.set == "tuning") | .id) | sort
+                | "family \($label) tuning cases: \(tojson)\(if length <= 1 then "; indicative only until more independent cases are added" else "" end)" )
+            end
+        else empty end ),
       ( [$all[] | select(.set == "control")] as $g
         | total($g; "final"; "fp") as $fin
         | "control findings \(by_stage(total($g; .; "fp"))) (false positives; max allowed \(if $maxfp < 0 then "unlimited" else $maxfp end))",

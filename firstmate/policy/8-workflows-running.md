@@ -24,8 +24,11 @@ head under section 1.
    The state file lives only in the task's data folder, never in a repository;
    it embeds the definition it started with, so editing `workflows/` never
    changes a task in flight. Beside it the engine appends `retro.jsonl` (see
-   Self-improvement). New runs use engine 3. Engine-2 state files keep their
-   original per-step dispatch and report flags; do not migrate them in place.
+   Self-improvement). New runs use engine 3 (serial). Only on the captain's
+   explicit request for this task, add `--parallel` when starting
+   `build-test-review` to use engine 4. Never opt in after start or by default.
+   Engine-2 state files keep their original dispatch and report flags; do not
+   migrate them in place.
 2. Every `work` step belongs to one **role alias within this workflow run**,
    even across fix loops, format redos and a reshape. Different aliases use
    different tasks and sessions, even if both map to the same role.
@@ -73,6 +76,16 @@ head under section 1.
      has changed, or cannot be verified, surface that fact and stop dispatch.
      A relaunch is a replacement, not reuse. Do not reassign or edit state.
 
+   When `next` shows `fork`, use `fork.members[]` instead of the singular
+   inspection `assignment`. Claim each member that is not held by its own
+   `--round`, task id and session, and use that claim's complete `spec` (not
+   the unqualified inspection spec). Dispatch both without waiting for either
+   result. They are read-only scouts in separate worktrees at `fork.head`.
+   Keep services, ports, databases and caches isolated; worktree isolation
+   alone does not isolate those resources. If a member session is lost, stop
+   dispatch as usual; never reassign or fall back to serial. Retry a state-lock
+   refusal only after the other writer has finished.
+
    For either launch or send, paste the COMPLETE `spec` unchanged (JSON
    `spec`, or `next ... --spec` after the claim), with section 2's project and
    pre-work lines before it. It carries the role handoff and round inputs.
@@ -103,15 +116,20 @@ head under section 1.
    `slots` to reconcile them through ordinary FirstMate completion/teardown,
    preserving reports and any unlanded work. The branch owner handles task
    completion under the selected delivery mode, not on an intermediate result.
-3. Record each result. A work result in an engine-3 run also names the dispatched
+3. Record each result. In an engine-3 or engine-4 run, a work result names the dispatched
    `--worker`, `--round` and `--session`; the engine saves a copy of the submitted
    report beside the state so continuing the worker cannot overwrite history.
    A `result`, `verdict` or `risk` step takes `--report <the worker's final
    report file>`; the outcome is parsed from its final fenced
-   block by the engine, never read, inferred or overridden by the Captain. A
-   malformed review or QA verdict is a FAIL; a malformed verify-step verdict,
-   result or risk block is sent back twice, then blocked (a verifier's report
-   never silently loses the findings it was handed). A `report` step (plan,
+   block by the engine, never read, inferred or overridden by the Captain. Record
+   fork reports one at a time as they arrive, whether they pass or fail; a missing
+   member is not a FAIL. A malformed or wrong-head member/verifier report in the
+   join is returned as a worker failure to the same worker, at most twice, then
+   blocked. A BLOCKED verdict need not name a commit, but if it does, it must be
+   the fork head. In serial, a malformed review or QA verdict is a FAIL.
+   Other malformed verify-step verdicts, results and risk blocks are sent back
+   twice, then blocked (a verifier's report never silently loses the findings it
+   was handed). A `report` step (plan,
    diagnose, research, options):
    `--outcome done|blocked|change-direction` with `--report`, the status being
    the first line of the worker's report. Decision step:
@@ -132,6 +150,18 @@ head under section 1.
    as notes for the delivery. The implementer answers every handed id (fixed
    with evidence, or rejected with a reason); QA and the re-review get the same
    ids, the re-review only the delta and the findings already posted.
+
+   The one exception is an engine-4 join: the engine hands the implementer a
+   single same-head packet with QA's blocking findings first and independent
+   verifier-confirmed review findings second. Items preserve the originating
+   wording and disposition, qualified ids (e.g. `qa/QA-1`, `review/REV-1`) and
+   previous answers. Paste the packet unchanged. The implementer independently
+   validates each item, fixes QA first, then re-checks review findings on the
+   changed source and answers every id with evidence. A rejection includes its
+   reason and evidence; it does not close the finding. Firstmate sends the
+   engine's next-round spec, including disagreements, to the reporting source.
+   Never resolve or rephrase the disagreement yourself. The verifier and required
+   security steps remain independent, and the existing loop caps still apply.
 5. Every fix is a new commit, so classify, QA and review run again on it; a
    pass is valid only for the commit it ran on (a verdict names its commit; the
    verification stamp marks a stale one).
@@ -188,8 +218,8 @@ through a normal PR by a worker, approved by a human, never auto-applied and
 never by editing a role from inside a running task. `tests/evals.sh` scores each
 role or workflow change against fixtures of past failure patterns.
 
-Adding or changing a workflow is a JSON file under `workflows/` plus
-`bin/fm-workflow validate` and `check`, never an engine change. Swapping the
+Routine workflow edits belong in JSON under `workflows/`, checked with
+`bin/fm-workflow validate` and `check`. Swapping the
 agent for every task of a kind of work is one edit of the definition's `roles`
 map (a PR); for one task, `next ... --role <alias>=<role>` at the start (for
 example `implementer=lead` for one large, already-scoped step) swaps it in that

@@ -391,6 +391,10 @@ legacy_assignment_case() {
   check 'assignment: the legacy workflow completes without reassignment' "$(o .status)" complete
 }
 
+# shellcheck source=tests/workflows-parallel.sh
+. "$FIX_SRC/tests/workflows-parallel.sh"
+if [ "${1:-}" = parallel ]; then parallel_cases; finish; fi
+
 assignment_cases
 legacy_assignment_case
 assignment_guard_cases
@@ -409,12 +413,15 @@ expect_invalid() {
   has "validate rejects $label: says why" "$out" "$needle"
 }
 
+parallel_cases
+parallel_definition_cases
+
 # --- 1. definitions and negative fixtures ---------------------------------------------
 ALL='build-test-review plan-build-test-review bug-fix refactor ui-build-verify-review research-decide delegated-build'
 # shellcheck disable=SC2086
 out=$("$W" validate $ALL 2>&1); rc=$?
 check 'validate accepts every shipped workflow' "$rc" 0
-has 'validate reports build-test-review' "$out" 'build-test-review.json (v2, 11 steps'
+has 'validate reports build-test-review' "$out" 'build-test-review.json (v3, 11 steps'
 has 'validate reports plan-build-test-review' "$out" 'plan-build-test-review.json (v2, 12 steps'
 has 'validate reports bug-fix' "$out" 'bug-fix.json (v1, 13 steps'
 has 'validate reports delegated-build' "$out" 'delegated-build.json (v1, 3 steps'
@@ -694,7 +701,7 @@ has '3a: the delivery spec carries the verification stamp' "$(o .spec)" 'Verific
 has '3a: ... listing qa at the commit it ran on' "$(o .spec)" '- qa: pass at commit bbbbbbb (run 1)'
 has '3a: a low tier needs no human approval' "$(o .spec)" 'Required human approvals before merge: 0'
 has '3a: the delivery never merges' "$(o .spec)" 'never merges'
-has '3a: the delivery spec opens by naming workflow, version, step and run' "$(o .spec)" 'Workflow step: build-test-review v2, step deliver, run #1, delivery performed by Firstmate'
+has '3a: the delivery spec opens by naming workflow, version, step and run' "$(o .spec)" 'Workflow step: build-test-review v3, step deliver, run #1, delivery performed by Firstmate'
 adv $BTR "$st" --outcome done
 check '3a: deliver done -> complete' "$(o .status)" complete
 check '3a: loop counters are untouched on a straight run' "$(o '[.loops[].used] | add')" 0
@@ -1143,9 +1150,9 @@ has '... naming the engine marker' "$OUT" 'predates engine'
 mkdir -p "$T/wfroot-a"; cp "$FEATURE_DEF" "$T/wfroot-a/"
 export FM_WORKFLOWS_ROOT="$T/wfroot-a"
 adv $BTR "$S/pinned.json" --task 'TASK-P'
-jq '.steps.implement.on.done = "qa" | .version = 3' "$T/wfroot-a/build-test-review.json" > "$T/wfroot-a/x.json" && mv "$T/wfroot-a/x.json" "$T/wfroot-a/build-test-review.json"
+jq '.steps.implement.on.done = "qa" | .version += 1' "$T/wfroot-a/build-test-review.json" > "$T/wfroot-a/x.json" && mv "$T/wfroot-a/x.json" "$T/wfroot-a/build-test-review.json"
 st_impl $BTR "$S/pinned.json" aaaaaaa bbbbbbb
-check 'a task in flight keeps the definition it started with (version 2 routes implement -> classify)' "$(o '"\(.step) \(.version)"')" 'classify 2'
+check 'a task in flight keeps its original route and definition version' "$(o '"\(.step) \(.version)"')" "classify $(jq -r .version "$FEATURE_DEF")"
 unset FM_WORKFLOWS_ROOT
 # a state file must not sit in a repository that would track it
 mkdir -p "$T/repo-in-way"; git -C "$T/repo-in-way" init -q
@@ -1202,7 +1209,7 @@ st=$S/e/workflow.json
 cp "$st" "$T/before-inspection.json"
 adv $BTR "$st"
 check '5: inspection reports the saved workflow, step, round and status' \
-  "$(o '[.workflow, .version, .step, .iteration, .status] | join(" ")')" 'build-test-review 2 step-back 1 escalated'
+  "$(o '[.workflow, .version, .step, .iteration, .status] | join(" ")')" 'build-test-review 3 step-back 1 escalated'
 check '5: inspection reports the saved loop progress and cap' "$(o '.loops["qa-fix"] | "\(.used)/\(.max)"')" '3/3'
 cmp -s "$st" "$T/before-inspection.json"
 check '5: inspecting a saved workflow leaves its state untouched' "$?" 0

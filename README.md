@@ -386,16 +386,25 @@ An empty step object uses the shared step unchanged; local fields override share
 | `fm-workflow select [<kind>] (--delivery <mode> \| --none <why>)` | The workflow a kind of task must run, or its exception; `--delivery` is required where the delivery path decides the workflow; no kind prints the closed table |
 | `fm-workflow validate <workflow\|file>` | Schema, roles exist and can produce each step's output, every outcome routed, every step reachable, every cycle passes a limited loop |
 | `fm-workflow check` | The whole army: workflows validate, the selection table resolves, the manifest matches the roles, the call graph has one level, every role is reachable or documented ad hoc |
-| `fm-workflow next <workflow> <state-file> [--task t] [--role alias=role] [--spec] [--worker id --round '<step>#<run>' [--session gen]] [--report f] [--outcome o] [--decide c --reason r]` | Inspect the current step, claim its assignment or record its result and advance; `--role` swaps an alias at start only |
+| `fm-workflow next <workflow> <state-file> [--task t] [--role alias=role] [--parallel] [--spec] [--worker id --round '<step>#<run>' [--session gen]] [--report f] [--outcome o] [--decide c --reason r]` | Inspect, claim or record a round; at start only, `--role` swaps an alias and `--parallel` opts `build-test-review` into concurrent QA and code review |
 | `fm-workflow verdict\|result\|risk <report>` | Strict parse of a report's final fenced block; anything else is a FAIL (verdict) or invalid |
 
-The engine launches or steers nothing. In new runs (engine 3), the Captain
-claims each round, launches once per role alias, binds the original
+The engine launches or steers nothing. Serial runs (the default) use engine 3.
+The Captain claims each round, launches once per role alias, binds the original
 `spawn_gen`, and uses FirstMate's inbox for later rounds. A missing or changed
 session stops dispatch rather than triggering a replacement. Distinct aliases stay
 independent; every round receives current inputs and evidence is tied to the
 exact head. The state and report snapshots live in the task's data folder
 beside the retro log. Existing engine-2 runs keep their original behavior.
+
+Only an explicit per-task `--parallel` on the initial `build-test-review`
+command enables engine 4. QA and code review judge the same head independently;
+a QA failure does not discard review. An independent verifier still checks
+review findings. The engine hands the implementer one packet: validate findings
+independently, fix QA first, then re-check review findings on the changed code.
+Rejected items return with reasons and evidence to their source for re-evaluation.
+Required security review and round caps are unchanged. To stop opting in, omit
+the flag; finish existing engine-4 runs before reverting engine support.
 See [policy §8](firstmate/policy/8-workflows-running.md#running) for the claim protocol.
 
 ### Self-improvement
@@ -415,10 +424,23 @@ the start in observe mode are the improver's checklist, not tooling.
 [`REVIEW.md`](REVIEW.md) holds this repository's diff-triggered
 checklist, read from the base branch by the risk classifier, QA and reviewer.
 `tests/evals.sh` scores each role or workflow change offline against fixtures of
-past failure patterns. The replay keeps tuning and test outputs separate and
-counts only blocking findings on clean controls. It reports raw, verified and
+past failure patterns. Test and tuning may share a family, but not a source
+run or a recorded output. The fixture integrity check uses `source` for the
+run identity; the generic `synthetic` label does not identify a run. Replay
+counts only blocking findings on clean controls and reports raw, verified and
 final recall at any severity and at blocking severity, with separate final
 test floors recorded in [`tests/evals/baseline.txt`](tests/evals/baseline.txt).
+
+For changes that affect a case family, report family recall alongside overall
+recall. The family report does not change set membership or floors:
+
+```sh
+bin/fm-retro eval replay tests/evals/cases tests/evals/outputs --family negative-coverage
+```
+
+`U-03` is the only tuning case in `negative-coverage`. Its three test cases
+(`T-04`, `T-05`, `T-12`) stay in the comparison. Treat family results as
+indicative until more independent cases are added.
 
 The [paired offline replay](tests/evals/live/live_replay.py) runs two
 deterministic QA stubs on the same synthetic case. It uses the workflow's QA
