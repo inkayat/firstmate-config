@@ -41,12 +41,13 @@ machine state; foreign links are reported as failures and never overwritten.
 Reconciliation preserves an existing backend pin, including classic `herdr`.
 If only one file has a pin, it supplies the backend for both. If the pins
 disagree, the installer names both and stops without rewriting either.
-It reads literal assignments in the generated env file without executing it;
-custom shell code there is refused rather than replaced. The installer and
-launcher use FirstMate's tool presence checks for the selected backend. A
-missing tool is an error, not a reason to choose a different backend. The Core
-version and protocol checks happen upstream at spawn, not during install or
-`fm --check`.
+The installer reads literal assignments in the generated env file without
+executing it. Reconciliation removes obsolete vault fields from older
+installer-generated files; custom shell code is refused rather than replaced.
+The installer and launcher use FirstMate's tool presence checks for the
+selected backend. A missing tool is an error, not a reason to choose a
+different backend. The Core version and protocol checks happen upstream at
+spawn, not during install or `fm --check`.
 
 ```sh
 ./install.sh --verify   # read-only drift report

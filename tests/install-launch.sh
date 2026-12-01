@@ -140,12 +140,62 @@ check 'env-only literal classic pin reconciles' "$status" 0
 check 'reconcile seeds the missing home pin from the env file' "$(cat "$backend_file")" herdr
 has 'reconcile keeps the backend selected in the env' "$(cat "$env_file")" 'FM_BACKEND="herdr"'
 
+# The previous installer generated this exact shape with a literal vault path.
+{
+  printf '# Written by firstmate-config/install.sh. Machine-local: never commit this.\n'
+  printf 'FIRSTMATE_ROOT="%s"\nFM_CONFIG_ROOT="%s"\nFM_HOME="%s"\nFM_BACKEND="herdr"\n' "$OFFICIAL" "$FMC" "$FMHOME"
+  printf 'FM_SKILL_VAULT_ROOT="%s"\n' "$T/retired vault"
+  printf 'export FIRSTMATE_ROOT FM_CONFIG_ROOT FM_HOME FM_BACKEND FM_SKILL_VAULT_ROOT\n'
+} > "$env_file"
+cp "$env_file" "$T/legacy-env"
+cp "$backend_file" "$T/legacy-backend"
+out=$("$FMC/install.sh" --verify 2>&1); status=$?
+check 'verify accepts a generated legacy env as drift' "$status" 0
+has 'verify reports the legacy env rewrite as drift' "$out" 'verify: 1 drift item(s), 0 failure(s)'
+check 'verify leaves the legacy env and classic pin unchanged' \
+  "$(cmp -s "$env_file" "$T/legacy-env" && cmp -s "$backend_file" "$T/legacy-backend" && printf unchanged)" unchanged
+out=$("$FMC/install.sh" 2>&1); status=$?
+check 'reconcile accepts a generated legacy env' "$status" 0
+lacks 'reconcile drops the retired vault field and export' "$(cat "$env_file")" FM_SKILL_VAULT_ROOT
+has 'legacy reconcile retains the classic launcher pin' "$(cat "$env_file")" 'FM_BACKEND="herdr"'
+check 'legacy reconcile retains the classic home pin' "$(cat "$backend_file")" herdr
+check 'verify is drift-free after legacy reconcile' "$("$FMC/install.sh" --verify 2>&1 | tail -1)" \
+  'verify: 0 drift item(s), 0 failure(s)'
+cp "$env_file" "$T/reconciled-env"
+
+cp "$T/legacy-env" "$env_file"
 printf 'hc\n' > "$backend_file"
-printf 'printf side-effect > "%s"\nFM_BACKEND=hc\n' "$T/env-ran" > "$T/custom-env"
-out=$(FM_CONFIG_ENV="$T/custom-env" "$FMC/install.sh" --verify 2>&1); status=$?
-check 'verify refuses an env file it cannot safely reconcile' "$status" 1
-has 'unsafe env diagnostic names the unsupported file' "$out" "$T/custom-env"
-check 'verify never executes shell code from the env file' "$([ ! -e "$T/env-ran" ] && printf absent)" absent
+out=$("$FMC/install.sh" 2>&1); status=$?
+check 'legacy env does not override a conflicting home pin' "$status" 1
+has 'legacy conflict names the home pin' "$out" "conflicts with $backend_file"
+check 'legacy conflict preserves both inputs' \
+  "$(cmp -s "$env_file" "$T/legacy-env" && [ "$(cat "$backend_file")" = hc ] && printf unchanged)" unchanged
+cp "$T/legacy-backend" "$backend_file"
+cp "$T/reconciled-env" "$env_file"
+
+printf 'hc\n' > "$backend_file"
+cp "$backend_file" "$T/pre-malformed-pin"
+for malformed in 'command' 'expansion' 'foreign export'; do
+  {
+    printf 'FM_BACKEND=hc\n'
+    case $malformed in
+      command) printf 'printf private-marker > "%s"\n' "$T/env-ran" ;;
+      expansion) printf 'FM_SKILL_VAULT_ROOT="$(printf private-marker > %s)"\n' "$T/env-ran" ;;
+      'foreign export') printf 'export FM_VAULT_ROOT OTHER_PRIVATE_FIELD\n' ;;
+    esac
+  } > "$T/custom-env"
+  cp "$T/custom-env" "$T/pre-malformed-env"
+  for mode in --verify ''; do
+    out=$(FM_CONFIG_ENV="$T/custom-env" "$FMC/install.sh" ${mode:+"$mode"} 2>&1); status=$?
+    check "${mode:-install} refuses malformed env ($malformed)" "$status" 1
+    has "refusal locates the malformed line ($malformed)" "$out" "$T/custom-env:2"
+    lacks "refusal does not expose the malformed line contents ($malformed)" "$out" private-marker
+    check "malformed env and home pin remain unchanged ($malformed)" \
+      "$(cmp -s "$T/custom-env" "$T/pre-malformed-env" &&
+         cmp -s "$backend_file" "$T/pre-malformed-pin" && printf unchanged)" unchanged
+  done
+done
+check 'installer never executes shell code from the env file' "$([ ! -e "$T/env-ran" ] && printf absent)" absent
 
 printf 'FM_BACKEND=typo\n' > "$T/unknown-env"
 out=$(FM_CONFIG_ENV="$T/unknown-env" FM_HOME="$T/unpinned" "$fm" --check 2>&1); status=$?

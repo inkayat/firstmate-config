@@ -84,9 +84,17 @@ case $2 in
     printf '# Written by firstmate-config/install.sh. Machine-local: never commit this.\nFIRSTMATE_ROOT="%s"\nFM_CONFIG_ROOT="%s"\nFM_HOME="%s"\nFM_BACKEND="herdr"\nexport FIRSTMATE_ROOT FM_CONFIG_ROOT FM_HOME FM_BACKEND\n' \
       "$OFFICIAL" "$CONFIG" "$FMHOME" > "$env_file"
     snapshot_pins || exit 1
+    # Older installs exported the vault path alongside the classic backend.
+    {
+      printf '# Written by firstmate-config/install.sh. Machine-local: never commit this.\n'
+      printf 'FIRSTMATE_ROOT="%s"\nFM_CONFIG_ROOT="%s"\nFM_HOME="%s"\nFM_BACKEND="herdr"\n' "$OFFICIAL" "$CONFIG" "$FMHOME"
+      printf 'FM_VAULT_ROOT="%s"\n' "$T/old vault"
+      printf 'export FIRSTMATE_ROOT FM_CONFIG_ROOT FM_HOME FM_BACKEND FM_VAULT_ROOT\n'
+    } > "$env_file"
     push_change "$CONFIG_REMOTE" note 'new config'
     run_update; status=$?
     check 'classic pin survives update with hc available' "$status" 0
+    lacks 'update removes the retired vault assignment and export' "$(cat "$env_file")" FM_VAULT_ROOT
     check_pins herdr 'fast-forward and verify'
     mv "$T/stubs/hc" "$T/hc"
     run_update; status=$?
