@@ -8,8 +8,8 @@ After approval, confirm the current Codex login has quota and no paid fallback:
 
 One pair (use parallel-first for a second pair if authorized). The pilot
 serial arm is not the production workflow engine. Two fixes per arm, 300s per worker and a $0.75
-estimated per-session cutoff (not a billing limit). The worker's fixture and
-own scratch are isolated with macOS Seatbelt. This is not a network sandbox.
+estimated per-session cutoff (not a billing limit). Workers use macOS Seatbelt for
+file isolation, not network isolation. The offline acceptance judge also denies network access.
 """
 
 import argparse
@@ -21,6 +21,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -224,11 +225,7 @@ def run_pair(out, launch, skill_source=None, *, arm_order="serial-first"):
             rounds.append({"head": head, "overlap": overlap})
             metrics.extend(event for event in (q_event, r_event, verify[1] if verify else None) if event)
             if not packet["actionable"]:
-                kit = dest / "judge-kit"
-                kit.mkdir()
-                fixture('case_kit_setup "$1"', kit)
-                outcome = fixture('case_hidden "$1" "$2"', source, kit, env=dict(ENV, RUN=str(dest)), check=False)
-                require(outcome.returncode == 0, f"{name} hidden acceptance failed on {head}; see {dest / 'hidden.last'}")
+                judge(source, dest)
                 return {"label": f"pilot {name}", "rounds": rounds, "fixes": n - 1, "quality": "pass",
                         "final_head": head, "workers": len(metrics),
                         "elapsed_s": (time.monotonic_ns() - start) / 1e9,
@@ -266,6 +263,50 @@ def sandbox(step, common, repo, read_only):
     return ["/usr/bin/sandbox-exec", *[f"-D{k}={v.resolve()}" for k, v in paths.items()], "-p", profile]
 
 
+JUDGE_PROFILE = '''(version 1) (allow default)
+(deny network*)
+(deny file-read*) (allow file-read-metadata)
+(allow file-read*
+    (literal "/")
+    (subpath "/System") (subpath "/usr/lib") (subpath "/usr/share") (subpath "/bin")
+    (literal "/dev/null") (literal (param "PYTHON")) (subpath (param "PYTHON_BASE"))
+    (literal (param "CASE")) (subpath (param "REPO")) (subpath (param "KIT"))
+    (subpath (param "SCRATCH")))
+(deny file-write*) (allow file-write* (subpath (param "SCRATCH")) (literal "/dev/null"))'''
+
+
+def judge(repo, dest):
+    seatbelt, shell, timeout = "/usr/bin/sandbox-exec", "/bin/dash", shutil.which("timeout")
+    require(sys.platform == "darwin" and shutil.which(seatbelt) and shutil.which(shell) and timeout,
+            "judge isolation requires macOS sandbox-exec, dash and timeout")
+    directory = Path(tempfile.mkdtemp(prefix="judge-", dir=dest.resolve()))
+    kit, scratch = directory / "kit", directory / "scratch"
+    kit.mkdir()
+    scratch.mkdir(mode=0o700)
+    fixture('case_kit_setup "$1"', kit)
+    paths = {"PYTHON": Path(sys.executable), "PYTHON_BASE": Path(sys.base_prefix),
+             "CASE": CASE, "REPO": repo, "KIT": kit, "SCRATCH": scratch}
+    paths = {name: path.resolve() for name, path in paths.items()}
+    # Distinguish the checker’s failure from sandbox-exec's sysexits errors.
+    command = '''
+interpreter=$1; shift
+python3() { "$interpreter" -B -S "$@"; }
+. "$1" || exit 70
+if case_hidden "$2" "$3"; then exit 0; else exit 10; fi
+'''
+    # macOS bash 3.2 can create heredoc files outside TMPDIR; dash uses a pipe.
+    args = [timeout, "--kill-after=2s", "30s", seatbelt, *[f"-D{k}={v}" for k, v in paths.items()],
+            "-p", JUDGE_PROFILE, shell, "-c", command, "_",
+            paths["PYTHON"], paths["CASE"], paths["REPO"], paths["KIT"]]
+    env = {"HOME": str(scratch), "TMPDIR": str(scratch), "RUN": str(scratch), "PATH": "/usr/bin:/bin", "LANG": "C"}
+    with (directory / "judge.stderr").open("w") as stderr:
+        result = subprocess.run(args, cwd=paths["REPO"], env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=stderr)
+    require(result.returncode != 10, f"hidden acceptance failed; see {directory}")
+    require(result.returncode == 0, f"judge isolation failed (exit {result.returncode}); see {directory}")
+    return directory
+
+
 def live_worker(role, repo, step, common):
     temp, session = step / "tmp", step / "session"
     temp.mkdir()
@@ -299,7 +340,7 @@ def main():
         return 0
     require(os.environ.get("FM_PARALLEL_SUBSCRIPTION_ONLY") == "1",
             "confirm existing Codex subscription quota and no paid fallback with FM_PARALLEL_SUBSCRIPTION_ONLY=1")
-    missing = [tool for tool in ("omp", "jq", "git", "timeout", "/usr/bin/sandbox-exec") if not shutil.which(tool)]
+    missing = [tool for tool in ("omp", "jq", "git", "timeout", "/bin/dash", "/usr/bin/sandbox-exec") if not shutil.which(tool)]
     if sys.platform != "darwin" or missing:
         print(f"SKIP - live parallel pilot needs macOS sandbox-exec and local tools; missing: {', '.join(missing)}")
         return 0

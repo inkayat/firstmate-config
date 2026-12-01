@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 from threading import Barrier
+from unittest.mock import patch
 
 sys.dont_write_bytecode = True
 import parallel_live as pilot
@@ -80,23 +81,98 @@ def check_sandbox(out):
     # Keep the alias in the profile inputs to test their normalization.
     # Once inside Seatbelt, even traversing the external alias can be denied.
     peer_kit = out / "parallel" / "1-qa" / "kit" / "kit.py"
+    judge_kit = next((out / "parallel").glob("judge-*/kit/kit.py"))
     result = pilot.run(*pilot.sandbox(step, common, repo, read_only=True), "/bin/bash", "-c", r'''
 set -eu
 test -r "$1/roles/qa/ROLE.md"
 test -r "$2/prompt.md"
 test -r store.py
 printf private > "$2/test-scratch"
-for path in "$3" "$4"; do
+for path in "$3" "$4" "$5"; do
     if /bin/cat "$path" >/dev/null 2>&1; then exit 1; fi
 done
 if (printf forbidden >> store.py) 2>/dev/null; then exit 1; fi
-''', "_", common.resolve(), step.resolve(), peer_kit.resolve(), pilot.CASE, cwd=repo.resolve(), check=False)
+''', "_", common.resolve(), step.resolve(), peer_kit.resolve(), pilot.CASE, judge_kit.resolve(),
+                       cwd=repo.resolve(), check=False)
     assert result.returncode == 0, result.stderr
-    print("ok - native sandbox denies peer kit, source judge and judge worktree writes")
+    print("ok - native worker sandbox denies peer kit, hidden judge and kit, and judge worktree writes")
+
+
+def check_judge_policy(root):
+    root = root.resolve()
+    repo, dest = root / "repo", root / "judges"
+    repo.mkdir()
+    dest.mkdir()
+    (repo / "fixture.txt").write_text("fixture")
+    (root / "private.txt").write_text("unrelated scratch")
+    case = root / "inert-case.sh"
+    case.write_text(r'''
+case_kit_setup() { printf 'answer\n' > "$1/kit.py"; }
+case_hidden() {
+    python3 - "$1/fixture.txt" "$2/kit.py" "$1/../private.txt" <<'PY'
+import os
+from pathlib import Path
+import socket
+import sys
+
+try:
+    assert "FM_JUDGE_HOST_SENTINEL" not in os.environ
+    scratch = Path(os.environ["TMPDIR"])
+    assert scratch == Path.home() == Path(os.environ["RUN"])
+    with (scratch / "proof").open("x") as proof:
+        proof.write("private scratch")
+    for path in map(Path, sys.argv[1:3]):
+        assert path.read_text().strip() in {"fixture", "answer"}
+        try:
+            path.open("a").close()
+        except PermissionError:
+            pass
+        else:
+            raise AssertionError("judge input writable")
+    try:
+        Path(sys.argv[3]).read_text()
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError("unrelated scratch readable")
+    try:
+        with socket.socket() as test_socket:
+            test_socket.bind(("127.0.0.1", 0))
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError("judge can bind an IP socket")
+except AssertionError as error:
+    sys.exit(str(error))
+PY
+}
+''')
+    with patch.object(pilot, "CASE", case), patch.dict(pilot.os.environ, {"FM_JUDGE_HOST_SENTINEL": "inert"}):
+        first = pilot.judge(repo, dest)
+        second = pilot.judge(repo, dest)
+        assert first != second
+        for directory in (first, second):
+            assert directory.stat().st_mode & 0o777 == 0o700
+            assert (directory / "scratch/proof").read_text() == "private scratch"
+        with patch.object(pilot, "JUDGE_PROFILE", "invalid Seatbelt test profile"):
+            try:
+                pilot.judge(repo, dest)
+            except pilot.PilotError as error:
+                assert "judge isolation failed" in str(error), str(error)
+            else:
+                raise AssertionError("judge accepted a failed sandbox initialization")
+        assert len(list(dest.glob("judge-*/scratch/proof"))) == 2, "judge executed without isolation"
+    print("ok - native judge: read-only inputs, no network bind or inherited marker, private scratch and fail-closed init")
 
 
 def selftest():
+    if sys.platform != "darwin" or not Path("/usr/bin/sandbox-exec").is_file():
+        print("SKIP - paired pilot selftest requires macOS sandbox-exec")
+        return
     with tempfile.TemporaryDirectory(prefix="fm-parallel-self-") as temp:
+        policy_root = Path(temp) / "judge-policy"
+        policy_root.mkdir()
+        check_judge_policy(policy_root)
         out = Path(temp) / "good"
         summary = pilot.run_pair(out, Canned())
         assert summary["arm_order"] == ["serial", "parallel"]
