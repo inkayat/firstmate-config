@@ -1,0 +1,303 @@
+#!/usr/bin/env bash
+# Real workflow CLI and Git history; no forge, VM or project commands.
+# shellcheck source=tests/fixture.sh
+. "$(dirname "${BASH_SOURCE[0]}")/fixture.sh"
+set -e
+export FM_SKILLS_ROOT="$T/skills-root"
+W="$FIX_SRC/bin/fm-workflow"
+R="$T/project" S="$T/data/workflow/workflow.json" REP="$T/report.md"
+WF=build-test-review
+next() { "$W" next "$WF" "$S" "$@"; }
+record() { OUT=$(fixture_work_result "$W" "$WF" "$S" --report "$REP"); }
+g() { git -C "$R" "$@"; }
+view() { jq -er "$1" <<<"$OUT"; }
+expect() { check "$1" "$(view "$2")" "$3"; }
+commit_all() { g add -A; g commit -qm "$1"; }
+implement() {
+  HEAD=$(g rev-parse HEAD)
+  { printf '%s\n' '```result'; jq -nc --arg b "$1" --arg h "$HEAD" \
+    '{status:"done",base:$b,commit:$h,evidence:[{command:"fixture",observed:"inert fixture"}]}'; printf '%s\n' '```'; } > "$REP"
+  record
+}
+classify() {
+  { printf '%s\n' '```risk'; jq -nc --arg h "$HEAD" --arg s "${1:-not-required}" \
+    '{tier:"low",security:$s,commit:$h,sensitive:[],checklist:[],reasons:["fixture"]}'; printf '%s\n' '```'; } > "$REP"
+  record
+}
+verdict() {
+  write_verdict "$1" PASS
+  record
+}
+write_verdict() {
+  { printf '%s\n' '```verdict'; jq -nc --arg h "$1" --arg v "$2" --argjson f "${3:-[]}" --argjson d "${4:-[]}" \
+    '{verdict:$v,commit:$h,feedback:$f,dropped:$d}'; printf '%s\n' '```'; } > "$REP"
+}
+claim_member() {
+  local step=$1 previous info
+  info=$(jq -r --arg s "$step" '.definition.steps[$s].role as $role |
+    "\($role) \($s)#\(.runs[$s]) \(.slots[$role].round // "-")"' "$S")
+  read -r MEMBER ROUND previous <<<"$info"
+  if [ "$previous" = - ]; then next --worker "fixture-$MEMBER" --round "$ROUND" >/dev/null; fi
+  OUT=$(next --worker "fixture-$MEMBER" --round "$ROUND" --session "fixture-session-$MEMBER")
+}
+record_member() {
+  OUT=$(next --worker "fixture-$MEMBER" --round "$ROUND" --session "fixture-session-$MEMBER" --report "$REP")
+}
+judge_member() {
+  claim_member "$1"
+  write_verdict "$HEAD" "${2:-PASS}" "${3:-[]}"
+  record_member
+}
+conflict_main() {
+  g checkout -q main
+  printf '%s\n' conflicting two three four five six seven eight nine > "$R/app.txt"
+  commit_all conflict
+  MAIN=$(g rev-parse HEAD)
+  g checkout -q "$TOPIC"
+}
+advance_main() {
+  g checkout -q main
+  printf '%s\n' "$1" >> "$R/unrelated.txt"
+  commit_all "$1"
+  MAIN=$(g rev-parse HEAD)
+  g checkout -q "$TOPIC"
+}
+setup() {
+  local prefix=${2:-fm/}
+  local -a options=()
+  [ "$#" -lt 2 ] || options=(--branch-prefix "$prefix")
+  if [ "${3:-serial}" = parallel ]; then options+=(--parallel); fi
+  TOPIC="${prefix}fixture-implementer"
+  R="$T/$1-repo" S="$T/data/$1/workflow.json"
+  mkdir -p "$R"
+  g init -q -b main
+  mkdir -p "$R/.firstmate"
+  printf '%s\n' '{"checks":{"lint":["fixture-lint"],"typecheck":["fixture-typecheck"],"test":["fixture-test"]},"dependencies":{"app.txt":["dep.txt"]}}' > "$R/.firstmate/precheck.json"
+  printf '%s\n' one two three four five six seven eight nine > "$R/app.txt"
+  printf '%s\n' old > "$R/dep.txt"
+  printf '%s\n' old > "$R/literal-dep.js"
+  commit_all base
+  BASE=$(g rev-parse HEAD)
+  g checkout -qb "$TOPIC"
+  printf '%s\n' topic two three four five six seven eight nine > "$R/app.txt"
+  printf "%s\n" "import './literal-dep.js'" > "$R/client.js"
+  commit_all topic
+  OUT=$(next --task 'inert Git workflow' --repo "$R" --base-ref refs/heads/main "${options[@]+"${options[@]}"}") \
+    || { bad 'direct workflow must bind project and upstream at start'; finish; }
+}
+
+setup conflict feature/
+conflict_main
+implement "$BASE"
+expect 'conflict returns to the author without reaching classify or QA' '[.step,.iteration,.deterministic.rebases] | join(" ")' 'implement 2 1'
+has 'conflict feedback pins the rebase target' "$(view .spec)" "$MAIN"
+check 'a conflict preview never moves the author branch' "$(g rev-parse HEAD)" "$HEAD"
+check 'conflict is counted as a prevented review round' "$(jq -r 'select(.event=="merge-conflict")|.detail.preventedRounds' "${S%/*}/retro.jsonl")" 1
+
+for mode in serial parallel; do
+  setup "classify-conflict-$mode" fm/ "$mode"
+  expect "$mode: deterministic state has its own engine marker" .engine 5
+  if [ "$mode" = serial ]; then
+    jq '.engine=3' "$S" > "${S%/*}/legacy.json"
+    if msg=$("$W" next "$WF" "${S%/*}/legacy.json" 2>&1); then
+      bad 'legacy engine identity is refused for deterministic state'
+    else
+      has 'legacy engine identity is refused for deterministic state' "$msg" 'repository-bound state requires engine 5'
+    fi
+  fi
+  implement "$BASE"
+  expect "$mode: classifier is reached when the first preview is clean" .step classify
+  conflict_main
+  classify
+  expect "$mode: late conflict returns to implementer without exposing a fork or judgment" \
+    '[.step,.assignment.role,.deterministic.request.base,(.fork==null)] | join(" ")' "implement implementer $MAIN true"
+  if next --worker fixture-qa --round 'qa#1' >/dev/null 2>&1; then
+    bad "$mode: a conflicting head must not be claimable by QA"
+  else
+    ok "$mode: QA cannot claim the conflicting head"
+  fi
+done
+
+setup rebase
+implement "$BASE"
+OLD=$HEAD
+expect 'clean first implementation continues unchanged' .step classify
+classify
+expect 'first QA sees the implementation' .step qa
+verdict "$HEAD"
+expect 'first review sees the implementation' .step review
+g checkout -q main
+printf '%s\n' nine-upstream >> "$R/app.txt"
+printf '%s\n' dependency-upstream >> "$R/dep.txt"
+printf '%s\n' literal-upstream >> "$R/literal-dep.js"
+printf '%s\n' unrelated-upstream > "$R/unrelated.txt"
+commit_all advance-main
+MAIN=$(g rev-parse HEAD)
+g checkout -q "$TOPIC"
+verdict "$HEAD"
+expect 'ship base lag requests rebase instead of launching ship' '[.step,.deterministic.rebases] | join(" ")' 'implement 1'
+if next --outcome 'done' >/dev/null 2>&1; then bad 'direct delivery cannot bypass rebase'; else ok 'direct delivery cannot bypass rebase'; fi
+g rebase -q "$MAIN"
+implement "$MAIN"
+expect 'rebased head goes back to classify' .step classify
+expect 'without a launcher all declared checks are NOT_RUN' '[.deterministic.checks.results[] | .status] | unique | join(" ")' NOT_RUN
+classify
+expect 'rebased head returns to QA' .step qa
+for role in qa review; do
+  evidence='.inputs[] | select(.from=="rebase-delta")'
+  expect "$role receives its own old base and head and the rebased range" \
+    "$evidence | [.oldBase,.oldHead,.newBase,.newHead] | join(\" \")" "$BASE $OLD $MAIN $HEAD"
+  has "$role receives patch-series comparison" "$(cat "$(view "$evidence | .rangeDiff")")" topic
+  upstream=$(cat "$(view "$evidence | .upstreamDiff")")
+  has "$role receives same-file upstream changes" "$upstream" nine-upstream
+  has "$role receives declared upstream dependency changes" "$upstream" dependency-upstream
+  has "$role receives directly referenced upstream module changes" "$upstream" literal-upstream
+  lacks "$role does not receive unrelated main changes" "$upstream" unrelated-upstream
+  if [ "$role" = qa ]; then
+    verdict "$OLD"
+    expect 'stale QA pass never advances to review' .step qa
+  fi
+  verdict "$HEAD"
+done
+expect 'new QA and review permit ship' .step ship
+verdict "$HEAD"
+expect 'ship verdict alone does not authorize publication' .deliveryReady false
+if next --outcome 'done' >/dev/null 2>&1; then bad 'delivery needs a fresh guard'; else ok 'delivery needs a fresh guard'; fi
+advance_main 'target advanced after ship'
+OUT=$(next --prepare-delivery)
+expect 'final publication guard detects an advance after ship passes' '[.step,.deterministic.rebases,.deliveryReady] | join(" ")' 'implement 2 false'
+g rebase -q "$MAIN"
+implement "$MAIN"
+classify; verdict "$HEAD"; verdict "$HEAD"; verdict "$HEAD"
+OUT=$(next --prepare-delivery)
+expect 'fresh exact-head delivery is authorized' .deliveryReady true
+has 'publication proof reports NOT_RUN explicitly' "$(view .spec)" 'lint: NOT_RUN'
+OUT=$(next --outcome 'done')
+expect 'delivery can be recorded after the guard' .status complete
+
+for route in serial serial-security parallel; do
+  setup "verifier-$route" fm/ "$route"
+  implement "$BASE"
+  security=not-required
+  if [ "$route" = serial-security ]; then security=required; fi
+  classify "$security"
+  finding='[{"id":"REV-1","severity":"IMPORTANT","what":"fixture finding","where":"app.txt:1"}]'
+  if [ "$route" = parallel ]; then
+    judge_member qa
+    judge_member review FAIL "$finding"
+  else
+    verdict "$HEAD"
+    write_verdict "$HEAD" FAIL "$finding"
+    record
+  fi
+  expect "$route: review finding reaches independent verifier" .step verify-review
+  write_verdict "$HEAD" PASS '[]' '[{"id":"REV-1","reason":"not-reproducible","evidence":"fixture excludes the cited case"}]'
+  record
+  if [ "$security" = required ]; then
+    expect 'verified review routes through required security before ship' .step security
+    verdict "$HEAD"
+  fi
+  expect "$route: same-head verifier closure reaches ship" .step ship
+  expect "$route: ship receives the verifier evidence" '.inputs[] | select(.name=="review-verification") | .step' verify-review
+  verdict "$HEAD"
+  OUT=$(next --prepare-delivery)
+  expect "$route: verified review remains valid at the publication guard" .deliveryReady true
+done
+
+setup parallel-rebase fm/ parallel
+implement "$BASE"
+OLD=$HEAD
+classify
+expect 'clean head opens one fork for both judges' '.fork.head' "$OLD"
+judge_member review
+g checkout -q main
+printf '%s\n' dependency-upstream >> "$R/dep.txt"
+printf '%s\n' unrelated-upstream > "$R/unrelated.txt"
+commit_all advance-main
+MAIN=$(g rev-parse HEAD)
+g checkout -q "$TOPIC"
+judge_member qa
+expect 'after join, ship guard returns lag to the author' '.deterministic.request.reason' lagging
+g rebase -q "$MAIN"
+implement "$MAIN"
+classify
+for role in review qa; do
+  claim_member "$role"
+  evidence='.inputs[] | select(.from=="rebase-delta")'
+  expect "new $role fork claim has its own analyzed range" \
+    "$evidence | [.oldBase,.oldHead,.newBase,.newHead] | join(\" \")" "$BASE $OLD $MAIN $HEAD"
+  has "new $role fork claim receives patch-series comparison" "$(cat "$(view "$evidence | .rangeDiff")")" topic
+  upstream=$(cat "$(view "$evidence | .upstreamDiff")")
+  has "new $role fork claim sees relevant upstream edits" "$upstream" dependency-upstream
+  lacks "new $role fork claim excludes unrelated upstream edits" "$upstream" unrelated-upstream
+  if [ "$role" = review ]; then
+    write_verdict "$OLD" PASS
+    record_member
+    expect 'previous-head fork verdict is rejected without releasing the join' '[.fork.members[1].round,.fork.members[1].held] | join(" ")' 'review#3 false'
+    claim_member "$role"
+  fi
+  write_verdict "$HEAD" PASS
+  record_member
+done
+expect 'both new fork verdicts are required before ship' .step ship
+
+# Canned VM result only; the fixture executable never invokes the supplied argv.
+runner="$HOME/.local/libexec/firstmate-precheck-vz"
+mkdir -p "${runner%/*}"
+cat > "$runner" <<'SH'
+#!/bin/sh
+set -eu
+request=$(cat)
+printf '%s' "$request" | grep -q '"fixture-lint"' || exit 2
+if printf '%s' "$request" | grep -q 'untrusted-lint'; then exit 2; fi
+[ -f "$1" ] && [ -z "${HOME:-}" ] && [ -z "${FM_HOME:-}" ]
+printf '%s\n' '{"lint":"FAIL","typecheck":"PASS","test":"NOT_RUN"}'
+SH
+chmod +x "$runner"
+
+# Advance upstream at ship three times. On the fourth advance, exercise both cap outcomes.
+for cap in clean conflict; do
+  setup "cap-$cap"
+  printf '%s\n' '{"checks":{"lint":["untrusted-lint"]}}' > "$R/.firstmate/precheck.json"
+  commit_all 'candidate tries to change check declaration'
+  implement "$BASE"
+  for n in 1 2 3 4; do
+    classify; verdict "$HEAD"
+    if [ "$n" -eq 4 ] && [ "$cap" = conflict ]; then
+      g checkout -q main
+      printf '%s\n' conflicting two three four five six seven eight nine > "$R/app.txt"
+      commit_all final-conflict
+      MAIN=$(g rev-parse HEAD)
+      g checkout -q "$TOPIC"
+    else
+      advance_main "main update $n"
+    fi
+    verdict "$HEAD"
+    if [ "$n" -lt 4 ]; then
+      expect "cap-$cap: ship sends rebase $n to the author" '[.step,.deterministic.rebases] | join(" ")' "implement $n"
+      g rebase -q "$MAIN"
+      implement "$MAIN"
+      expect "cap-$cap: trusted-base FAIL and NOT_RUN do not stop the workflow" \
+        '[.step,.deterministic.checks.results.lint.status,.deterministic.checks.results.typecheck.status,.deterministic.checks.results.test.status] | join(" ")' \
+        'classify FAIL PASS NOT_RUN'
+    fi
+  done
+  if [ "$cap" = conflict ]; then
+    expect 'at the cap a conflict escalates without a fourth rebase' '[.status,.deterministic.rebases] | join(" ")' 'escalated 3'
+    retro=$("$FIX_SRC/bin/fm-retro" report --root "$T/data")
+    FM_HOME="$T" "$FIX_SRC/bin/fm-retro" record --event fast-check-adjudication --task cap-conflict \
+      --workflow "$WF" --commit "$HEAD" --detail "$(jq -nc --arg b "$(view .deterministic.checks.base)" \
+        '{base:$b,verdict:"false-failure",evidence:"canned adjudication"}')" >/dev/null
+    has 'retro includes adjudication tied to the checked base and head' "$("$FIX_SRC/bin/fm-retro" report --root "$T/data")" \
+      '1 adjudicated false failures'
+    has 'retro distinguishes counterfactual and prevented rounds' "$retro" 'counterfactual saved rounds: 6; actual prevented rounds: 3'
+  else
+    expect 'at the cap a clean branch reaches ship without a fourth rebase' '[.step,.deterministic.rebases] | join(" ")' 'ship 3'
+    has 'ship handoff reports observed failures without requiring a host retry' "$(view .spec)" 'lint: FAIL'
+    verdict "$HEAD"
+    OUT=$(next --prepare-delivery)
+    expect 'clean merge preview at the cap authorizes this exact head' .deliveryReady true
+    has 'delivery requires including the cap disclosure in the PR body' "$(view .spec)" 'Rebase limit reached'
+  fi
+done
+finish

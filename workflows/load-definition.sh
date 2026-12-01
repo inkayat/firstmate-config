@@ -22,6 +22,7 @@ workflow_definition() {
                 else error("expected one shared code-review object") end ) as $common
     | del(.codeReview, .roles, .gates, .loops, .steps) as $metadata
     | ({"$schema": $common["$schema"]} + $metadata) + {
+        directPrecheck: true,
         roles: (.roles + ($common.roles + .roles)),
         gates: ($common.gates + .gates),
         loops: ($common.loops * (.loops // {})),

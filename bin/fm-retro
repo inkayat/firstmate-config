@@ -69,8 +69,8 @@ cmd_record() {
     shift 2
   done
   [ -n "$event" ] || die '--event is required'
-  in_list "$event" finding confirmed dropped answer gate escalation change-direction closed complete revert manual round-cap \
-    || die "--event must be one of finding confirmed dropped answer gate escalation change-direction closed complete revert manual round-cap, not: $event"
+  in_list "$event" finding confirmed dropped answer gate escalation change-direction closed complete revert manual round-cap fast-check-adjudication \
+    || die "unknown event: $event"
   [ -z "$severity" ] || in_list "$severity" BLOCKER IMPORTANT OPTIONAL PRE-EXISTING \
     || die "--severity must be BLOCKER, IMPORTANT, OPTIONAL or PRE-EXISTING, not: $severity"
   [ -z "$layer" ] || in_list "$layer" author qa review security ci spec checklist \
@@ -87,6 +87,12 @@ cmd_record() {
       [ -n "$class" ] || die "--class is required for a $event record"
       [ -n "$layer" ] || die "--layer is required for a $event record" ;;
   esac
+  if [ "$event" = fast-check-adjudication ]; then
+    jq -e --arg c "$commit" '
+      ($c | test("^[0-9a-f]{40}$")) and (.base | strings | test("^[0-9a-f]{40}$")) and
+      (.verdict | IN("true-failure","false-failure")) and (.evidence | strings | length > 0)
+    ' <<<"$detail" >/dev/null || die 'fast-check-adjudication needs full commit, detail.base, detail.verdict and detail.evidence'
+  fi
 
   local file
   if [ -z "$task" ] || [ "$task" = - ]; then
@@ -188,6 +194,13 @@ JQ_REPORT=$(cat <<'JQ'
 | ([$fnd[] | select(.class == null)] | length) as $nocls
 | ($all | classed | group_by([.class, by_of])
     | map({class: .[0].class, by: (.[0] | by_of), tasks: (map(case_key) | unique | length), n: length, layers: (hist(layer_of))})) as $groups
+| ([$all[] | select(.event=="fast-check" and dget("eligible"))] | group_by([.task,.commit,dget("base")]) | map(last)) as $fast
+| ([$all[] | select(.event=="fast-check-adjudication")] | group_by([.task,.commit,dget("base")]) | map(last)) as $adjudications
+| ([$fast[] | select(any(.detail.results[]; .argv != null and .status=="NOT_RUN"))] | length) as $not_run
+| ([$fast[] | select(dget("counterfactualRounds")==1)]) as $would_save
+| ([$would_save[] as $f | $adjudications[] | select(.task==$f.task and .commit==$f.commit and .detail.base==$f.detail.base)]) as $judged
+| ([$judged[] | select(dget("verdict")=="false-failure")] | length) as $false_fail
+| ([$all[] | select(.event=="merge-conflict" or .event=="fast-check") | dget("preventedRounds") | numbers] | add // 0) as $prevented
 | [ "fm-retro report: \($ts | length) task(s), \($all | length) record(s), \($skipped) skipped line(s)" ]
   + ( if ($all | length) == 0 then ["no records yet"] else
     [ "workflows:" ]
@@ -206,6 +219,10 @@ JQ_REPORT=$(cat <<'JQ'
         "disputed (rejected answers): \($rej)/\($m)",
         "gates:" ]
     + ( [ $all | gates[] | "  \(.gate): would-block \(.wb | length), blocked \(.bl | length), escaped \(.es | length)" ] | if length == 0 then ["  none observed"] else . end )
+    + (if ($fast|length)>0 or $prevented>0 then [
+        "deterministic prechecks: \($fast|length) eligible attempts, \($not_run) with NOT_RUN (\(pct($not_run; $fast|length))), \($false_fail) adjudicated false failures, \(($would_save|length)-($judged|length)) failures unadjudicated",
+        "  counterfactual saved rounds: \($would_save|length); actual prevented rounds: \($prevented)"
+      ] else [] end)
     + [ "recurring classes (>= 2 distinct tasks):" ]
     + ( [ $groups[] | select(.tasks >= 2) | "  \(.class) (\(.by)): \(.tasks) tasks, \(.n) findings, layers \(.layers)" ] | if length == 0 then ["  none"] else . end )
     + [ "one-off classes: \([$groups[] | select(.tasks < 2)] | length)",

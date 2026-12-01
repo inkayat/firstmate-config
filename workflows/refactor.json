@@ -1,6 +1,6 @@
 {
   "name": "refactor",
-  "version": 1,
+  "version": 2,
   "description": "One behavior-preserving change proven by the same checks before and after, classified, verified independently (behavior unchanged), reviewed with verified findings, security when sensitive, ship-readiness and delivery.",
   "when": "A change meant to alter structure, naming or duplication without altering behavior: one small improvement per task. Not when behavior changes (build-test-review), not for generated, vendored or migration code, and not when no-mistakes is the selected delivery path (delegated-build).",
   "start": "refactor",
