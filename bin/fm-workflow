@@ -26,6 +26,7 @@
 #   fm-workflow result <report-file>         strict parse of the final fenced `result` block; exit 0 valid, 1 not
 #   fm-workflow risk <report-file>           strict parse of the final fenced `risk` block; exit 0 valid, 1 not
 #   fm-workflow next <workflow> <state-file> [--task <text>] [--role <alias>=<role>]... [--parallel] [--spec]
+#                    [--repo <project-root> --base-ref <full-target-ref> [--branch-prefix <prefix>]] [--prepare-delivery]
 #                    [--worker <task-id> --round <step>#<run> [--session <spawn_gen>]]
 #                    [--report <file>] [--outcome <name>] [--decide <choice> --reason <text>]
 #       Without a result flag: print the current step (creating the state file at the start
@@ -69,6 +70,7 @@ SCHEMA="$SELF_ROOT/workflows/workflow.schema.json"
 HANDOFF="$SELF_DIR/fm-role-handoff"
 ENGINE=3
 PARALLEL_ENGINE=4
+DIRECT_ENGINE=5
 LEGACY_ENGINE=2
 
 die() { printf 'fm-workflow: %s\n' "$*" >&2; exit 1; }
@@ -77,6 +79,8 @@ command -v jq >/dev/null 2>&1 || die 'jq is required'
 [ -f "$SCHEMA" ] || die "schema not found: $SCHEMA"
 # shellcheck source=../workflows/load-definition.sh
 . "$SELF_ROOT/workflows/load-definition.sh"
+# shellcheck source=bin/fm-workflow-precheck.sh
+. "$SELF_DIR/fm-workflow-precheck.sh" || die 'cannot load deterministic precheck support'
 
 # --- 1. structural validation: a jq evaluator for the subset of JSON Schema the
 # schema uses (type, enum, const, pattern, min/max, required, properties,
@@ -444,6 +448,25 @@ def inlist($xs): . as $x | $xs | any(.[]; . == $x);
 def sha_match($a; $b): ($a | length) as $la | ($b | length) as $lb
   | $la >= 7 and $lb >= 7 and (if $la <= $lb then ($b | startswith($a)) else ($a | startswith($b)) end);
 def change_text($c): if $c == null then null else "\($c.base)..\($c.head)" end;
+def latest($step): [.history[] | select(.step == $step and .outcome != "redo")] | last;
+def ship_step:
+  (.definition.steps[.current].on.pass | type) == "string" and
+  .definition.steps[.definition.steps[.current].on.pass].kind == "deliver";
+def special_ship: .deterministic != null and ship_step;
+def checks_text($st):
+  ($st.deterministic.checks | if .head == $st.change.head then . else null end) as $c
+  | if $c == null then "Deterministic fast checks: NOT_RUN (no rebased current-head attempt)."
+    else "Deterministic fast checks (observe only; base \($c.base), head \($c.head)):\n"
+      + ([$c.results | to_entries[] | "- \(.key): \(.value.status)" + (if .value.reason then " (\(.value.reason))" else "" end)] | join("\n"))
+    end;
+def ship_checks_text($st):
+  ($st.deterministic.shipChecks | if .head == $st.change.head then . else null end) as $c
+  | if $c == null then "Independent ship checks: NOT_RUN (no current-head receipt)."
+    else "Independent ship checks (base \($c.base), head \($c.head)):\n"
+      + ([$c.results | to_entries[] | "- \(.key): \(.value.status)"
+             + (if .value.argv then " (argv \(.value.argv | tojson))" else "" end)
+             + (if .value.reason then " (\(.value.reason))" else "" end)] | join("\n"))
+    end;
 def step_round($n): "\($n)#\(.runs[$n])";
 def selected_step($round):
   if .fork != null and $round != "" then
@@ -477,9 +500,14 @@ def resolve_inputs($st; $step):
       elif $i.from == "change" then
         if $st.change == null and $i.optional then empty else {name: $i.name, from: "change", value: change_text($st.change)} end
       elif $i.from == "delta" then
-        ([$st.history[] | select(.step == $st.current and .commit != null and .outcome != "redo")] | .[-1]) as $h
-        | (if $h == null or $st.change == null or sha_match($h.commit; $st.change.head) then null else "\($h.commit)..\($st.change.head)" end) as $v
-        | if $v == null then empty else {name: $i.name, from: "delta", value: $v} end
+        $st.deterministic.deltas[$st.current] as $d
+        | if $d != null then $d + {name:$i.name, from:"rebase-delta"}
+          elif $step.output == "risk" then empty
+          else
+            ([$st.history[] | select(.step == $st.current and .commit != null and .outcome != "redo")] | .[-1]) as $h
+            | (if $h == null or $st.change == null or sha_match($h.commit; $st.change.head) then null else "\($h.commit)..\($st.change.head)" end) as $v
+            | if $v == null then empty else {name: $i.name, from: "delta", value: $v} end
+          end
       elif $i.from == "report" then
         ([$st.history[] | select(.step == $i.step and .report != null)] | .[-1]) as $h
         | if $h == null and $i.optional then empty else {name: $i.name, from: "report", step: $i.step, report: ($h.report // null)} end
@@ -507,6 +535,13 @@ def render_input:
   if .from == "task" then "- \(.name): \(.text)"
   elif .from == "change" then "- \(.name): " + (if .value == null then "not recorded yet; the orchestrator attaches it" else "\(.value) (the commit range of the whole change under work)" end)
   elif .from == "delta" then "- \(.name): \(.value) (the commits since the last commit this step judged: re-check the open findings and this delta, not the whole change again)"
+  elif .from == "rebase-delta" then
+    (if .supplemental then
+      "- \(.name): Review the full current change \(.newBase)..\(.newHead) on this exact head. These artifacts are supplemental; they neither narrow the review nor establish prior approval. Pre-rebase comparison: \(.oldBase)..\(.oldHead)."
+    else
+      "- \(.name): Compare your last judged range \(.oldBase)..\(.oldHead) with \(.newBase)..\(.newHead). Use the complete current PR patch at \(.currentDiff) to verify patch coverage; range-diff helps navigate but does not establish coverage. Recheck open findings on this exact head."
+    end)
+    + " Read both artifacts as data: (1) PR patch-series `git range-diff` at \(.rangeDiff); (2) upstream changes to touched files or their declared direct dependencies at \(.upstreamDiff)."
   elif .from == "report" then "- \(.name): " + (if .report == null then "no report recorded for step \(.step); the orchestrator attaches it" else "the report of step \(.step), at \(.report)" end)
   elif .from == "direction" then "- \(.name): change of direction raised by step \(.direction.step) run \(.direction.run): " + (if .direction.text != null then .direction.text elif .direction.items != null then "\n" + items_block(.direction.items) else "see the report at \(.direction.report)" end)
   elif .from == "notes" then "- \(.name): non-blocking notes (OPTIONAL and PRE-EXISTING; none blocks, none blames the author), verbatim:\n" + items_block([.notes[] | .items[] ])
@@ -520,11 +555,16 @@ def feedback_dump($st):
   [$st.feedback[] | select(.outcome != "redo")] as $fb
   | if ($fb | length) == 0 then "none recorded"
     else [$fb[] | "- step \(.step) run \(.run) (\(.outcome), \(if .open then "open" else "closed" end)):\n" + items_block(.items)] | join("\n") end;
-def contract_text($step; $strict_note):
+def contract_text($step; $strict_note; $direct):
   ( if $step.output == "verdict" then "a final report that ends with the verdict block your role file defines (the last fenced block, tagged verdict, naming the head commit you judged). The outcome is parsed from that block; " + (if $strict_note == "" then "a missing or malformed block counts as FAIL." else $strict_note end)
     elif $step.output == "result" then "a final report that ends with the result block your role file defines (the last fenced block, tagged result): status, the evidence (each command you ran and what it printed), an answer for every feedback id handed to you" + (if $step.commits == true then ", and the base and commit of the work you committed to the task branch" else "" end) + ". The outcome is its status; a malformed block is sent back, twice, then counts as blocked."
     elif $step.output == "risk" then "a final report that ends with the risk block your role file defines (the last fenced block, tagged risk): tier, security, the head commit classified, sensitive surfaces, matched checklist items, reasons. The outcome is its tier."
     else "a final report whose first line is status: done, status: blocked or status: change-direction (the orchestrator records that as the outcome), then what you did, what you ran and saw, and what you could not verify." end )
+  + (if $direct and $step.commits == true then
+       " Use the full 40-character lowercase Git SHA for both base and commit; an abbreviation is a report-only refusal, not a new edit round."
+     elif $direct and ($step.output == "verdict" or $step.output == "risk") then
+       " Use the full 40-character lowercase Git SHA of the exact assigned head. Only a blocked report may omit its commit. A wrong or abbreviated SHA is refused, not reused."
+     else "" end)
   + " A step that finds the approach itself wrong ends with change-direction, raised as soon as it is established, never after finishing a doomed version.";
 def stamp_lines($st):
   [ $st.definition.steps | to_entries[] | select(.value.kind == "work" and (.value.output == "verdict" or .value.output == "risk")) | .key as $sn
@@ -587,7 +627,17 @@ def record_result($cur; $ev; $at; $strict):
 | $d.steps[$cur] as $step
 | ($d.roles[$step.role // ""] // null) as $rolename
 | .runs[$cur] as $run
-| ($ev.parsed) as $p
+| ($ev.parsed) as $raw
+| (if $st.deterministic != null and $raw.valid == true and
+      (($step.commits == true and
+        (($raw.outcome == "done" or $raw.commit != null) and
+         ([$raw.base, $raw.commit] | any(.[]; type != "string" or (test("^[0-9a-f]{40}$") | not)))))
+       or ($st.change != null and ($step.output == "verdict" or $step.output == "risk")
+           and ($raw.outcome != "blocked" or $raw.commit != null) and $raw.commit != $st.change.head)) then
+     $raw + {valid:false, problems:[if $step.commits then
+          "report base and commit as full 40-character lowercase Git SHAs; correct only the report"
+        else "report the exact assigned head as a full 40-character lowercase Git SHA" end]}
+   else $raw end) as $p
 | ($ev.outcome) as $o0
 # In the fork, a review pass or fail replaces its prior verifier's open findings.
 | ([$cur] + ($step.verifies // []) +
@@ -632,7 +682,7 @@ def record_result($cur; $ev; $at; $strict):
     end ) as $failed
 | ( $failed | map(. + {mode: ($d.gates[.gate] // "observe")} | . + {status: (if .mode == "observe" then "would-block" elif (($st.gateBlocks[$cur][.gate] // 0) < 2) then "blocked" else "escaped" end)}) ) as $gatelog
 | ( ($gatelog | map(select(.status == "blocked")) | length) > 0 ) as $gate_redo
-| ( ($p != null and $p.valid == false and ($strict or $step.output == "result" or $step.output == "risk" or $step.verifies != null)) ) as $format_bad
+| ( ($p != null and $p.valid == false and ($strict or $step.output == "result" or $step.output == "risk" or $step.verifies != null or ($p != $raw))) ) as $format_bad
 | ( if $format_bad and (($st.redos[$cur] // 0) >= 2) then "blocked" else $o0 end ) as $o1
 | ( $format_bad and (($st.redos[$cur] // 0) < 2) ) as $format_redo
 | ( if $format_redo or $gate_redo then "redo" else ($o1 // $o0) end ) as $o
@@ -642,6 +692,9 @@ def record_result($cur; $ev; $at; $strict):
    + (if $ev.reason != null then {reason: $ev.reason} else {} end)
    + (if $p != null then {valid: $p.valid, problems: $p.problems} else {} end)
    + (if $p != null and ($p.commit // null) != null then {commit: $p.commit} else {} end)
+   + (if $st.deterministic != null and $p.valid == true and $p.kind == "result" and $step.commits then {reportedBase:$p.base}
+      elif $st.deterministic != null and $p.valid == true and $p.commit == $st.change.head and $st.change != null then {base:$st.change.base}
+      else {} end)
    + (if $p != null and $p.kind == "verdict" then {feedback: $p.feedback, dropped: $p.dropped} else {} end)
    + (if $p != null and $p.kind == "result" then {evidence: $p.evidence, answers: $p.answers, unverified: $p.unverified} else {} end)
    + (if $p != null and $p.kind == "risk" then {tier: $p.tier, security: $p.security, sensitive: $p.sensitive, checklist: $p.checklist, reasons: $p.reasons} else {} end)
@@ -753,7 +806,8 @@ def same_head_report($ev; $head; $source):
   | $ev.parsed as $p
   | (if $p.valid | not then $p.problems
      elif $p.commit == null and $ev.outcome != "blocked" then ["the verdict must name the fork head \($head)"]
-     elif $p.commit != null and (sha_match($p.commit; $head) | not) then ["the verdict judged \($p.commit), not the fork head \($head)"]
+     elif $p.commit != null and (if .deterministic != null then $p.commit != $head else sha_match($p.commit; $head) | not end)
+       then ["the verdict judged \($p.commit), not the fork head \($head)"]
      else [] end) as $problems
   | ($p | .feedback |= map(.originalId = .id | .id |= qualified($steps; $source))
         | .dropped |= map(.id |= qualified($steps; $source))) as $sourced
@@ -820,18 +874,6 @@ def settle_join($fork; $v; $ev; $at):
         elif $ev != null then route($v; $ev.outcome; $ev)
         else route($second; $review; $fork.held[$second]) end
     end;
-def open_fork($at):
-  if .definition.parallel != null and .status == "running" and .fork == null and .current == parallel_steps[0] then
-    if .change.head == null then
-      .status = "escalated"
-      | .escalation = {reason: "parallel QA and review require an accepted implementation head", step: .current, outcome: "blocked", feedback: .feedback}
-      | .emit += [{event: "escalation", step: .current, run: .runs[.current], detail: {reason: .escalation.reason}}]
-    else
-      parallel_steps[1] as $second
-      | .fork = {head: .change.head, openedAt: $at, held: {}}
-      | .runs[$second] = ((.runs[$second] // 0) + 1)
-    end
-  else . end;
 selected_step($round) as $cur
 | if .fork != null then
     same_head_report($ev; .fork.head; $cur) as $member
@@ -853,7 +895,23 @@ selected_step($round) as $cur
       else del(.pendingJoin) | settle_join($fork; $cur; $verdict; $at) end
   else record_result($cur; $ev; $at; false) | route($cur; .history[-1].outcome; $ev)
   end
-| open_fork($at)
+JQ
+)
+
+# The target may have moved during classification. Open only after the
+# deterministic transition has decided whether this head can enter review.
+JQ_FORK=$(cat <<'JQ'
+if .status == "running" and .fork == null and .current == parallel_steps[0] then
+  if .change.head == null then
+    .status = "escalated"
+    | .escalation = {reason: "parallel QA and review require an accepted implementation head", step: .current, outcome: "blocked", feedback: .feedback}
+    | .emit += [{event: "escalation", step: .current, run: .runs[.current], detail: {reason: "parallel QA and review require an accepted implementation head"}}]
+  else
+    parallel_steps[1] as $second
+    | .fork = {head: .change.head, openedAt: $at, held: {}}
+    | .runs[$second] = ((.runs[$second] // 0) + 1)
+  end
+else . end
 JQ
 )
 
@@ -869,7 +927,7 @@ def notes_text($st):
 def stamp_text($st):
   "Verification stamp (derived from the recorded results; put it in the delivery, and say so when it is none):\n"
   + (stamp_lines($st) | if length == 0 then "- none: no gate recorded a result in this workflow" else join("\n") end);
-def checkout_text($head; $ship; $first; $report_retry):
+def checkout_text($head; $ship; $first; $report_retry; $retry_base):
   "After verifying isolation, run the following shell command in the task worktree. "
   + (if $ship then "Run it with `bash -c`, using `_` for `$0` and the name declared by `Ship branch:` for `$1`. "
      else "" end)
@@ -881,7 +939,7 @@ def checkout_text($head; $ship; $first; $report_retry):
   + (if $ship and $first then " && git checkout -b \"$1\"" + (if $head == null then "" else " \($head)" end) + " --"
      elif $ship then " && test \"$(git symbolic-ref --quiet --short HEAD)\" = \"$1\""
        + (if $head == null then ""
-          elif $report_retry then " && git merge-base --is-ancestor \($head) HEAD"
+          elif $report_retry then " && git merge-base --is-ancestor \($retry_base // $head) HEAD"
           else " && git merge --ff-only \($head)" end)
      elif $head != null then " && git checkout --detach \($head)"
      else "" end)
@@ -923,10 +981,28 @@ fork_view as $fork
 | . as $st
 | .definition as $d
 | $d.steps[$st.current] as $step
+| (($st | ship_step) and any($step.input[]?; .from=="report" and .name=="qa-report")) as $ship_check_policy
+| (if $ship_check_policy then
+     # In-flight definitions are immutable. Retire only the known old rerun
+     # wording at handoff time; the pinned graph and other instructions stay.
+     $step.instruction
+     | sub("Use the check policy in this handoff when provided; otherwise run the project cheap checks again on the head"; "Use the ship check policy below")
+     | sub("run the project cheap checks again on the head"; "use the ship check policy below")
+   else $step.instruction end) as $instruction
 | assignment_for($st.current) as $assignment
 | ($assignment.commits == true and all($st.history[]; .worker == null or .worker != $assignment.worker)) as $first_ship
 | ($schema[0]["x-outcomes"]) as $oc
-| (if $st.status == "running" then resolve_inputs($st; $step) else [] end) as $inputs
+| (if $st.status != "running" then [] else resolve_inputs($st; $step)
+     + (if ($st | special_ship) then
+          [($step.input // [])[] | select(.name | IN("review-report", "security-report"))
+           | .step as $judged | (.name | sub("-report$"; "-verification")) as $name
+           | ($st | latest($judged)) as $judgment
+           | select($judgment.outcome == "fail" and $judgment.commit == $st.change.head)
+           | $d.steps | to_entries[] | select(any(.value.verifies[]?; . == $judged)) | .key as $v
+           | ($st | latest($v)) | select(.outcome == "pass" and .commit == $st.change.head)
+           | {name:$name, from:"report", step:$v, report}]
+        else [] end)
+   end) as $inputs
 | (if $step.kind == "work" then $oc[$step.output] elif $step.kind == "deliver" then $oc.deliver else ($step.on | keys_unsorted) end) as $outcomes
 | ($st.history | .[-1]) as $last
 | ($assignment != null and $step.commits == true and $last.outcome == "redo"
@@ -944,8 +1020,24 @@ fork_view as $fork
 | (if $st.stepBack != null and $st.stepBack.to == $st.current then
      "\n\nROUND CAP REACHED: loop \($st.stepBack.loop) used its \($st.stepBack.max) rounds and step \($st.stepBack.from) ended \($st.stepBack.outcome) again. Do not fix anything and do not start another round. Step back and reconsider the approach itself: from every accumulated finding name the class of defect that keeps returning and the premise it points at. If the approach is wrong, end with change-direction (the reshaped approach, or the reason to close). If it stands, end with done and the evidence that the next round would converge; the captain decides whether to grant it. Your result block fixes nothing: leave `answers` empty (\"answers\": []); an answer can only be fixed or rejected, and the accumulated findings are context for this step, not items to answer."
    else "" end) as $stepbacknote
+| ($st.deterministic.request | if .step == $st.current then . else null end) as $rebase
+| (if $rebase != null then
+      "\n\nRequired rebase (\($rebase.round)/\($st.deterministic.maxRebases), reason: \($rebase.reason)): rebase your assigned branch at \($rebase.head) onto the exact target \($rebase.base), resolve conflicts without changing scope, and report the new head and rebase base. Do not publish or skip classification, QA, or review."
+   else "" end) as $rebasenote
+| (if $step.output == "risk" and any($inputs[]; .from == "rebase-delta") then
+      "\n\nReclassify the exact current head using the full current change and both scoped rebase artifacts. Apply the trusted base rules to the new context: if relevant upstream changes expose a sensitive surface, require security review even when the previous classification did not."
+   else "" end) as $risk_delta_note
+| (if $ship_check_policy then
+      "\n\nShip check policy: Do not run candidate commands on the host, including on a proposed merge. Prefer approved isolated deterministic receipts for this exact head. Where a check did not run in isolation, accept only the recorded QA PASS stamp for this exact head if it names the check and its result; a bare or stale PASS does not count. A QA stamp does not replace an isolated FAIL. Otherwise mark the check NOT_RUN and list why. NOT_RUN for these cheap checks is not a pass and does not by itself block delivery. Verification separately required by trusted base rules or task acceptance remains mandatory; use approved evidence or report it missing under the normal ship verdict rules."
+   else "" end) as $ship_check_note
+| (if $st | special_ship then
+      "\n\nAn independent ship check that ran and failed follows the normal ship verdict rules.\n" + ship_checks_text($st)
+      + "\n\nDeterministic observations are separate: their FAIL or NOT_RUN is neither a pass nor by itself a reason to block. If current-head review or security raised findings and its same-head verifier passed, read the verification report to establish closure. \(checks_text($st))"
+   else "" end) as $prechecknote
+| ($st.deterministic.delivery != null and $st.deterministic.delivery.head == $st.change.head and $st.status == "running" and $st.current == "deliver") as $ready
 | (if $st.status == "complete" then
      "Workflow complete\n\nEvery step passed. Report the delivery per the task delivery mode; merging stays the captain word.\n\n\(stamp_text($st))\n\n\(approvals_text($st))\n\n\(notes_text($st))"
+     + (if $st.deterministic != null then "\n\n\(checks_text($st))\n\n\(ship_checks_text($st))" else "" end)
    elif $st.status == "closed" then
      "Workflow closed\n\nThe task was closed deliberately: nothing is delivered. Report the closing reason" + (if ($last.reason // null) != null then " (\($last.reason))" else "" end) + " and the accumulated feedback:\n\(feedback_dump($st))"
    elif $st.status == "escalated" then
@@ -956,18 +1048,21 @@ fork_view as $fork
      "Workflow step: \($st.workflow) v\($st.version), step \($st.current), run #\($st.runs[$st.current])\n\nStep \($st.current), role \($step.role) -> \($roleName). "
      + (if $assignment == null then "A fresh worker with this role handoff; everything it needs is in this step."
         else "Workflow assignment: \($assignment.role), task \($assignment.worker // "not yet claimed"). Act on this round's inputs, not prior conversation or verdicts."
-          + (if $report_retry then "" else " Re-run the required checks and bind the report to this round's exact commit." end)
-          + "\n" + checkout_text($st.change.head; $assignment.commits; $first_ship; $report_retry)
+          + (if $report_retry then ""
+             elif $ship_check_policy then " Verify the recorded checks and bind the report to this round's exact commit."
+             else " Re-run the required checks and bind the report to this round's exact commit." end)
+          + "\n" + checkout_text($st.change.head; $assignment.commits; $first_ship; $report_retry;
+              if $st.deterministic != null then $rebase.base // $st.change.base else null end)
           + "\nUse a new scratch directory under your task data directory, outside the worktree for this round. Keep probe files, build outputs and other scratch there, including files Git would ignore; do not use an earlier round's scratch as input."
           + "\nBefore reporting or pausing, repeat the clean-copy check. If it fails, report blocked, name the remaining files, and preserve them."
           + "\nSave this round's report, append a paused line to your task status file with round \($assignment.round) and the report path, and await the next inbox instruction in this same session. A round result is not task done: do not announce task done, publish, or start delivery until explicitly instructed."
         end)
      + "\n\nStep instruction: "
      + (if $report_retry then "Address the report refusal below. Use the original round base and the verified current HEAD. Reuse evidence that covers this HEAD and gather any missing evidence without changing the work."
-        else $step.instruction end)
-     + $parallel_note + $stepbacknote + $redonote + $gatenote + "\n\nInputs:\n"
+        else $instruction end)
+     + $parallel_note + $stepbacknote + $redonote + $gatenote + $rebasenote + $risk_delta_note + $ship_check_note + $prechecknote + "\n\nInputs:\n"
      + ($inputs | map(render_input) | join("\n"))
-     + "\n\nOutput: " + contract_text($step; $strict_note) + "\n\n" + $handoff
+     + "\n\nOutput: " + contract_text($step; $strict_note; $st.deterministic != null) + "\n\n" + $handoff
    elif $step.kind == "decision" then
      "Workflow step: \($st.workflow) v\($st.version), step \($st.current), run #\($st.runs[$st.current]), a decision for the orchestrator\n\nStep \($st.current). Decide; no worker is launched.\n\nQuestion: \($step.question)\nCriteria:\n"
      + ($step.criteria | map("- " + .) | join("\n"))
@@ -975,6 +1070,13 @@ fork_view as $fork
      + "\n\nChoices: \($outcomes | join(", ")). Record the choice and the reason with --decide <choice> --reason <why>."
    else
      "Workflow step: \($st.workflow) v\($st.version), step \($st.current), run #\($st.runs[$st.current]), delivery performed by Firstmate\n\nStep \($st.current). No role and no worker is chosen for this step.\n\nInstruction: \($step.instruction)"
+     + (if $st.deterministic != null then
+          (if $ready then "\n\nDirect delivery authorized for head \($st.deterministic.delivery.head) against target \($st.deterministic.delivery.base). Publish only this exact head."
+           else "\n\nDo not publish yet. Refresh the authorized target ref, then run `next ... --prepare-delivery`. Deliver only when it returns `deliveryReady: true`." end)
+          + "\n\n\(checks_text($st))\n\n\(ship_checks_text($st))"
+          + (if $ready and $st.deterministic.disclosure != null then "\n\nInclude this disclosure verbatim in the PR body: \($st.deterministic.disclosure)" else "" end)
+        elif $d.directPrecheck then "\n\nThis is a local-only run and does not authorize direct publication."
+        else "" end)
      + $gatenote + "\n\nInputs:\n" + ($inputs | map(render_input) | join("\n"))
      + "\n\n\(stamp_text($st))\n\n\(approvals_text($st))\n\n\(notes_text($st))"
      + "\n\nRecord the result with --outcome \($outcomes | join("|"))."
@@ -983,7 +1085,7 @@ fork_view as $fork
     workflow: $st.workflow, version: $st.version, status: $st.status, task: $st.task,
     step: $st.current, iteration: $st.runs[$st.current], kind: $step.kind,
     role: ($step.role // null), roleName: (if $roleName == "" then null else $roleName end),
-    instruction: ($step.instruction // null), output: ($step.output // null), outcomes: $outcomes,
+    instruction: ($instruction // null), output: ($step.output // null), outcomes: $outcomes,
     inputs: $inputs,
     handoff: (if $handoff == "" then null else $handoff end),
     decision: (if $step.kind == "decision" then {question: $step.question, criteria: $step.criteria, choices: $outcomes} else null end),
@@ -994,7 +1096,7 @@ fork_view as $fork
     assignment: (if $action == "" then $assignment else $assignment + {next: $action} end),
     shipSetup: (if $first_ship then "1. First action: use Round checkout in Firstmate spec to create the task branch; do not create it separately." else null end),
     slots: $st.slots, branchOwner: $st.branchOwner
-  } + $fork
+  } + $fork + (if $st.deterministic == null then {} else {engine:$st.engine, deterministic:$st.deterministic, deliveryReady:$ready} end)
 JQ
 )
 
@@ -1284,12 +1386,17 @@ cmd_next() (
   [ "$#" -ge 2 ] || usage
   local wf=$1 state=$2 task='' have_task=0 spec_only=0 report='' outcome='' decide='' reason='' have_reason=0 swaps='' defjson sw
   local worker='' session='' round='' recording=0 action='' engine=$ENGINE lock parallel=0 target_round=''
+  local repo='' base_ref='' branch_prefix='fm/' have_prefix=0 prepare=0 deterministic=null active
   shift 2
   while [ "$#" -gt 0 ]; do
     case $1 in
       --spec) spec_only=1; shift ;;
       --task) [ "$#" -ge 2 ] || usage; task=$2; have_task=1; shift 2 ;;
       --parallel) parallel=1; shift ;;
+      --repo) [ "$#" -ge 2 ] && [ -n "$2" ] || usage; repo=$2; shift 2 ;;
+      --base-ref) [ "$#" -ge 2 ] && [ -n "$2" ] || usage; base_ref=$2; shift 2 ;;
+      --branch-prefix) [ "$#" -ge 2 ] || usage; branch_prefix=$2; have_prefix=1; shift 2 ;;
+      --prepare-delivery) prepare=1; shift ;;
       --report) [ "$#" -ge 2 ] || usage; report=$2; shift 2 ;;
       --outcome) [ "$#" -ge 2 ] || usage; outcome=$2; shift 2 ;;
       --decide) [ "$#" -ge 2 ] || usage; decide=$2; shift 2 ;;
@@ -1306,6 +1413,9 @@ cmd_next() (
     esac
   done
   [ -z "$outcome$report$decide" ] && [ "$have_reason" -eq 0 ] || recording=1
+  if [ "$prepare" -eq 1 ]; then
+    [ "$recording" -eq 0 ] && [ "$have_task" -eq 0 ] && [ "$have_prefix" -eq 0 ] && [ "$parallel" -eq 0 ] && [ -z "$worker$repo$base_ref$swaps" ] || usage
+  fi
   if [ -n "$worker" ]; then
     [ -n "$round" ] && [ "$have_task" -eq 0 ] && [ "$spec_only" -eq 0 ] \
       || die '--worker requires --round and cannot be combined with --task or --spec'
@@ -1315,7 +1425,7 @@ cmd_next() (
   local wfname file st_json
   wfname=$(basename "$(def_file "$wf")" .json)
   state_guard "$state"
-  if [ "$have_task" -eq 1 ] || [ "$recording" -eq 1 ] || [ -n "$worker" ]; then
+  if [ "$have_task" -eq 1 ] || [ "$recording" -eq 1 ] || [ -n "$worker" ] || [ "$prepare" -eq 1 ]; then
     lock="$state.lock"
     mkdir "$lock" 2>/dev/null || die "cannot claim workflow state lock $lock; resolve any interrupted writer before retrying"
     trap 'rmdir "$lock"' EXIT
@@ -1348,25 +1458,56 @@ EOF
       defjson=$(jq -c 'del(.parallel)' <<< "$defjson") || die 'cannot disable parallel'
     fi
     st_json=$(printf '%s' "$defjson" | validate_json "$wfname") || { printf '%s\n' "$st_json" | sed "s#^#fm-workflow: $file: #" >&2; exit 1; }
-    st_json=$(jq -n --argjson d "$defjson" --arg task "$task" --argjson engine "$engine" "$JQ_INIT") || die 'cannot initialize workflow'
+    if [ -n "$repo$base_ref" ] || [ "$have_prefix" -eq 1 ]; then
+      jq -e '.directPrecheck == true' <<<"$defjson" >/dev/null || die 'this workflow does not use direct prechecks'
+      case "$base_ref" in refs/heads/*|refs/remotes/*) ;; *) die '--base-ref must be a full branch or tracking ref' ;; esac
+      [ -n "$repo" ] && repo=$(cd "$repo" && pwd -P) || die '--repo must name the project root'
+      [ "$(precheck_git -C "$repo" rev-parse --show-toplevel)" = "$repo" ] || die '--repo must name the project root'
+      precheck_git check-ref-format "$base_ref" && precheck_git -C "$repo" show-ref --verify --quiet "$base_ref" \
+        || die "unknown delivery base ref $base_ref"
+      precheck_git check-ref-format "refs/heads/${branch_prefix}fm-workflow-probe" || die 'invalid --branch-prefix'
+      deterministic=$(jq -nc --arg repo "$repo" --arg ref "$base_ref" --arg prefix "$branch_prefix" \
+        '{repo:$repo,baseRef:$ref,branchPrefix:$prefix,rebases:0,maxRebases:3}')
+      engine=$DIRECT_ENGINE
+    fi
+    st_json=$(jq -n --argjson d "$defjson" --arg task "$task" --argjson engine "$engine" --argjson det "$deterministic" \
+      "$JQ_INIT | if \$det == null then . else .deterministic = \$det end") || die 'cannot initialize workflow'
     write_state "$state" "$st_json"
   else
     [ "$have_task" -eq 0 ] || die '--task only applies when the state file is created'
     [ -z "$swaps" ] || die '--role only applies when the state file is created'
     [ "$parallel" -eq 0 ] || die '--parallel only applies when the state file is created'
+    [ -z "$repo$base_ref" ] && [ "$have_prefix" -eq 0 ] || die 'repository and branch options only apply when the state file is created'
     jq -e '.workflow and .definition and .status and .history' "$state" >/dev/null 2>&1 || die "not a workflow state file: $state"
     engine=$(jq -r 'select(.engine | type == "number") | .engine' "$state")
-    case $engine in "$ENGINE"|"$LEGACY_ENGINE"|"$PARALLEL_ENGINE") ;; *)
+    case $engine in "$ENGINE"|"$LEGACY_ENGINE"|"$PARALLEL_ENGINE"|"$DIRECT_ENGINE") ;; *)
       die "state file $state predates engine $ENGINE or has an unsupported marker: finish it with the engine it started with, or start a new workflow state" ;;
     esac
     [ "$(jq -r .workflow "$state")" = "$wfname" ] || die "state file $state belongs to workflow $(jq -r .workflow "$state"), not $wfname"
   fi
-  if [ "$engine" = "$PARALLEL_ENGINE" ]; then
-    jq -e '.definition.parallel != null' "$state" >/dev/null || die 'engine 4 requires an embedded parallel declaration'
+  active=$(jq -r '.deterministic != null' "$state")
+  if [ "$engine" = "$DIRECT_ENGINE" ]; then
+    [ "$active" = true ] || die "engine $DIRECT_ENGINE requires repository-bound prechecks"
+    parallel=$(jq '.definition | if has("parallel") then 1 else 0 end' "$state")
   else
-    jq -e '.definition | has("parallel") | not' "$state" >/dev/null || die 'parallel state requires engine 4'
+    [ "$active" = false ] || die "repository-bound state requires engine $DIRECT_ENGINE; do not resume with legacy semantics"
+    if [ "$engine" = "$PARALLEL_ENGINE" ]; then
+      jq -e '.definition.parallel != null' "$state" >/dev/null || die "engine $PARALLEL_ENGINE requires an embedded parallel declaration"
+      parallel=1
+    else
+      jq -e '.definition | has("parallel") | not' "$state" >/dev/null || die "parallel state requires engine $PARALLEL_ENGINE or $DIRECT_ENGINE"
+    fi
   fi
   st_json=$(jq -c .definition "$state" | validate_json "$wfname") || { printf '%s\n' "$st_json" | sed 's#^#fm-workflow: embedded definition: #' >&2; exit 1; }
+  if [ "$prepare" -eq 1 ]; then
+    [ "$active" = true ] || die '--prepare-delivery requires a repository-bound workflow'
+    jq -e '.status == "running" and .current == "deliver"' "$state" >/dev/null \
+      || die '--prepare-delivery requires the active delivery step'
+    local prepared
+    prepared=$(precheck_advance "$state" prepare "$(cd "$(dirname "$state")" && pwd -P)" < "$state") || die 'delivery guard did not complete'
+    write_state "$state" "$(jq 'del(.emit)' <<<"$prepared")"
+    append_retro "$state" "$(jq -c '.emit[]?' <<<"$prepared")"
+  fi
   if [ "$engine" = "$LEGACY_ENGINE" ]; then
     [ -z "$worker" ] || die 'engine 2 has no assignments; finish this run without --worker'
   elif [ -n "$worker" ] && [ "$recording" -eq 0 ]; then
@@ -1414,6 +1555,10 @@ EOF
         [ -z "$decide" ] && [ "$have_reason" -eq 0 ] || die 'a deliver step takes no --decide/--reason'
         [ -n "$outcome" ] || die 'a deliver step needs --outcome <name>' ;;
     esac
+    if [ "$kind" = deliver ] && [ "$active" = true ] && [ "$outcome" = 'done' ]; then
+      jq -e '.deterministic.delivery != null and .deterministic.delivery.head == .change.head' "$state" >/dev/null \
+        || die 'delivery not authorized: run --prepare-delivery after refreshing the target'
+    fi
     if [ -n "$rep" ] && [ "$engine" != "$LEGACY_ENGINE" ]; then
       local snapshots="$state.reports" snapshot
       state_guard "$snapshots"
@@ -1435,7 +1580,16 @@ EOF
     fi
     ev=$(jq -n --arg o "$outcome" --arg r "$rep" --arg why "$reason" --argjson p "$parsed" --arg worker "$worker" --arg session "$session" \
       '{outcome: (if $o == "" then null else $o end), report: (if $r == "" then null else $r end), reason: (if $why == "" then null else $why end), parsed: $p, worker: $worker, session: $session}')
-    new=$(jq --arg round "$round" --argjson ev "$ev" --argjson at "$(date +%s)" "$JQ_LIB $JQ_APPLY" "$state") || die 'cannot apply the result'
+    local at
+    at=$(date +%s)
+    new=$(jq --arg round "$round" --argjson ev "$ev" --argjson at "$at" "$JQ_LIB $JQ_APPLY" "$state") || die 'cannot apply the result'
+    if [ "$active" = true ]; then
+      new=$(precheck_advance "$state" advance "$(cd "$(dirname "$state")" && pwd -P)" <<<"$new") \
+        || die 'deterministic checks did not complete; the step was not advanced'
+    fi
+    if [ "$parallel" -eq 1 ]; then
+      new=$(jq --argjson at "$at" "$JQ_LIB $JQ_FORK" <<<"$new") || die 'cannot open the review fork'
+    fi
     emit=$(printf '%s' "$new" | jq -c '.emit[]?')
     new=$(printf '%s' "$new" | jq 'del(.emit)')
     write_state "$state" "$new"

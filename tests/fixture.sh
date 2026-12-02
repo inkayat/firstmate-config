@@ -81,7 +81,7 @@ fixture_work_result() { # <engine> <workflow> <state> <result flags...>
   shift 3
   if [ -f "$st" ]; then
     read -r role round previous < <(jq -r '
-      select((.engine == 3 or .engine == 4) and .status == "running")
+      select((.engine == 3 or .engine == 4 or .engine == 5) and .status == "running")
       | .definition.steps[.current].role as $role | select($role != null)
       | "\($role) \(.current)#\(.runs[.current]) \(.slots[$role].round // "-")"
     ' "$st") || role=''

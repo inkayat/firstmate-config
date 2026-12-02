@@ -407,7 +407,7 @@ build_sandbox() {
   # The real engine and its loader live inside the sandbox, so nothing the
   # Captain can read points at this checkout or its tests/.
   mkdir -p "$LOGD/engine/bin" "$LOGD/engine/workflows"
-  cp "$W" "$HANDOFF" "$LOGD/engine/bin/"
+  cp "$W" "$HANDOFF" "$CONFIG_ROOT/bin/fm-workflow-precheck.sh" "$LOGD/engine/bin/"
   cp "$CONFIG_ROOT/workflows/workflow.schema.json" "$CONFIG_ROOT/workflows/load-definition.sh" "$LOGD/engine/workflows/"
   stub_wrapper "$LOGD/engine/bin/fm-workflow" > "$CFG/bin/fm-workflow"
   stub_wrapper "$LOGD/engine/bin/fm-role-handoff" > "$CFG/bin/fm-role-handoff"

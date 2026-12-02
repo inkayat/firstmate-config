@@ -1,6 +1,6 @@
 {
   "name": "bug-fix",
-  "version": 1,
+  "version": 2,
   "description": "Diagnose the root cause from a red-capable reproduction, lock it with a failing regression test written by someone other than the fixer, fix it without touching that test, then classify, verify, review (findings verified), security when sensitive, ship-readiness and deliver.",
   "when": "A reported defect with a symptom to reproduce: something broken, throwing, failing or wrong. Not for a feature, a refactor or a diagnosis that should stay a diagnosis (a pure diagnosis uses the debugger role alone, no workflow), and not when no-mistakes is the selected delivery path (delegated-build).",
   "start": "diagnose",

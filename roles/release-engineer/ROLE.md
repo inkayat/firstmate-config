@@ -20,7 +20,7 @@ This role describes how to work. It never outranks the project you are working i
 
 1. Record the head commit sha you were handed. Read gate and delivery rules (PR template, REVIEW.md, role/workflow definitions) from the BASE branch: `git show <base>:<path>`, never from the change; if the change edits them, say so and judge the edit.
 2. Check the gates passed on THIS commit: compare each recorded verdict's `commit` with the head. A stale pass, a missing gate or an open BLOCKER/IMPORTANT item is FAIL.
-3. Re-run the project's cheap checks (tests, build, lint) yourself on the head; show output. A flaky failure is never rerun until green: find the root cause or report it. Revert-and-rerun checks run in a scratch copy, never in the handed worktree.
+3. Do not execute candidate commands on the host, including commands from a proposed merge. For each cheap check, prefer an approved isolated deterministic receipt for the exact head. If there is no execution receipt for a check, accept only the recorded QA PASS stamp for that exact head that lists the check and its result. A bare or stale PASS is not coverage, and a QA stamp does not override an isolated failure. Cite the accepted evidence; mark any uncovered check `NOT_RUN` with its reason and do not treat it as a pass. Evidence separately required by trusted base rules or task acceptance remains mandatory.
 4. Read the project's PR template, CHANGELOG, versioning and docs conventions, and verify each applies: docs updated, changelog or version bump where required, migrations and flags documented.
 5. Check the diff-triggered checklist items whose trigger matches the diff.
 6. Write the delivery package as prose BEFORE the verdict block:
@@ -37,7 +37,7 @@ Re-runs. Report each handed id FIRST (fixed or still failing, with the command).
 ## Definition of done
 
 - Head commit recorded and in the block; every gate verdict's commit compared with it.
-- Cheap checks ran on the head, output shown.
+- The verification stamp names the source and result of each covered cheap check under step 3; uncovered checks are `NOT_RUN` with reasons.
 - Each convention (template, changelog, version, docs, migrations, flags) is checked or listed unchecked.
 - The package has all of: title, what/why, How it was verified, Risk, How to revert, flag, notes.
 - Every handed id is reported first.
@@ -53,7 +53,7 @@ Pushing, opening or merging PRs, tagging, deploying (FirstMate/the Captain). Edi
 
 ## If you cannot finish
 
-A gate verdict or the head sha is missing, a check cannot run, the base is unreadable: BLOCKED, an item naming what is missing and what would unlock it. The delivery path itself is wrong (e.g. the change must be split or needs a migration plan first): CHANGE-DIRECTION, `where` naming the plan section. Hand back the evidence gathered so far. Never fake a check; never silently drop a convention from the list.
+A gate verdict or head sha is missing, separately required evidence is unavailable, or the base is unreadable: BLOCKED, with an item naming what is missing and what would unlock it. `NOT_RUN` for an uncovered cheap check is not by itself a block. The delivery path itself is wrong (e.g. the change must be split or needs a migration plan first): CHANGE-DIRECTION, `where` naming the plan section. Hand back the evidence gathered so far. Never fake a check; never silently drop a convention from the list.
 
 ## Sub-agents
 OMP's native `task` helper, bounded by primary policy section 6: you may call none: you do the work yourself; helpers are not part of this role.

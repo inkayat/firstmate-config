@@ -393,7 +393,21 @@ An empty step object uses the shared step unchanged; local fields override share
 | `fm-workflow next <workflow> <state-file> [--task t] [--role alias=role] [--parallel] [--spec] [--worker id --round '<step>#<run>' [--session gen]] [--report f] [--outcome o] [--decide c --reason r]` | Inspect, claim or record a round; at start only, `--role` swaps an alias and `--parallel` opts `build-test-review` into concurrent QA and code review |
 | `fm-workflow verdict\|result\|risk <report>` | Strict parse of a report's final fenced block; anything else is a FAIL (verdict) or invalid |
 
-The engine launches or steers nothing. Serial runs (the default) use engine 3.
+New direct-PR runs of the five code-review workflows bind the project and
+target with `next ... --task <text> --repo <project-root> --base-ref <full-ref>`.
+Before opening a PR, refresh the target and call `next ... --prepare-delivery`;
+only a fresh `deliveryReady: true` authorizes publication of that head. See
+[deterministic prechecks](docs/deterministic-prechecks.md) for what blocks,
+rebase evidence, and Mac runner setup. Local-only and `delegated-build` do not
+use this precheck.
+
+For the code-review workflows, ship never executes candidate commands on the
+host. It uses exact-head isolated receipts first, then an exact-head QA PASS
+stamp that names the uncovered checks and their results; otherwise it reports
+`NOT_RUN`.
+
+The engine launches or steers nothing. Repository-bound runs use engine 5,
+in either review mode. Other serial runs use engine 3.
 The Captain claims each round, launches once per role alias, binds the original
 `spawn_gen`, and uses FirstMate's inbox for later rounds. A missing or changed
 session stops dispatch rather than triggering a replacement. Distinct aliases stay
@@ -402,13 +416,13 @@ exact head. The state and report snapshots live in the task's data folder
 beside the retro log. Existing engine-2 runs keep their original behavior.
 
 Only an explicit per-task `--parallel` on the initial `build-test-review`
-command enables engine 4. QA and code review judge the same head independently;
-a QA failure does not discard review. An independent verifier still checks
+command enables parallel review. QA and code review judge the same head
+independently; a QA failure does not discard review. An independent verifier still checks
 review findings. The engine hands the implementer one packet: validate findings
 independently, fix QA first, then re-check review findings on the changed code.
 Rejected items return with reasons and evidence to their source for re-evaluation.
 Required security review and round caps are unchanged. To stop opting in, omit
-the flag; finish existing engine-4 runs before reverting engine support.
+the flag on new runs; do not change the mode of a run already in flight.
 See [policy §8](firstmate/policy/8-workflows-running.md#running) for the claim protocol.
 
 ### Self-improvement
@@ -563,6 +577,7 @@ bash tests/standalone-contract.sh
 bash tests/policy.sh         # policy entry file, section index, file sizes
 bash tests/roles.sh          # role lint, structure, skills inventory, handoff expansion, policy text, install --verify
 bash tests/workflows.sh      # schema, block parsers, engine sequences, forcing rule, army check, retro records
+bash tests/workflow-precheck.sh # direct workflow, local Git and canned runner
 bash tests/retro.sh          # bin/fm-retro: record, report, propose, eval
 bash tests/evals.sh          # failure-pattern evals, replay baseline, the self-improvement loop on a fixture
 python3 -B tests/evals/live/live_replay_test.py  # paired synthetic replay through the frozen scorer
