@@ -13,10 +13,13 @@ g() { git -C "$R" "$@"; }
 view() { jq -er "$1" <<<"$OUT"; }
 expect() { check "$1" "$(view "$2")" "$3"; }
 commit_all() { g add -A; g commit -qm "$1"; }
+write_result() {
+  { printf '%s\n' '```result'; jq -nc --arg b "$1" --arg h "$2" \
+    '{status:"done",base:$b,commit:$h,evidence:[{command:"fixture",observed:"inert fixture"}]}'; printf '%s\n' '```'; } > "$REP"
+}
 implement() {
   HEAD=$(g rev-parse HEAD)
-  { printf '%s\n' '```result'; jq -nc --arg b "$1" --arg h "$HEAD" \
-    '{status:"done",base:$b,commit:$h,evidence:[{command:"fixture",observed:"inert fixture"}]}'; printf '%s\n' '```'; } > "$REP"
+  write_result "$1" "$HEAD"
   record
 }
 classify() {
@@ -91,6 +94,104 @@ JSON
   commit_all topic
   OUT=$(next --task 'inert Git workflow' --repo "$R" --base-ref refs/heads/main "${options[@]+"${options[@]}"}") \
     || { bad 'direct workflow must bind project and upstream at start'; finish; }
+}
+
+expect_refused() {
+  local name=$1 want=$2 reason=$3 rc=0 had_state=0 unchanged=0
+  local before="$T/refusal-before" output="$T/refusal-output"
+  shift 3
+  if [ -e "$S" ]; then cp "$S" "$before"; had_state=1; fi
+  "$@" > "$output" 2>&1 || rc=$?
+  if [ "$had_state" -eq 1 ]; then
+    cmp -s "$before" "$S" && unchanged=1
+  elif [ ! -e "$S" ]; then
+    unchanged=1
+  fi
+  if [ "$rc" -eq "$want" ] && [ "$unchanged" -eq 1 ] && grep -Fq -- "$reason" "$output"; then
+    ok "$name"
+  else
+    printf 'Expected exit %s and %s; got exit %s, state unchanged=%s\n' "$want" "$reason" "$rc" "$unchanged" >&2
+    cat "$output" >&2
+    bad "$name: refusal contract not met"
+  fi
+}
+
+refusal_case() {
+  local name=$1 bound reported_base reported_head reason ref=refs/heads/main
+  local -a start=(--task 'inert refusal fixture')
+  setup "refusal-$name"
+  bound=$S
+  S="${bound%/*}/candidate.json"
+  case "$name" in
+    unsupported-workflow)
+      expect_refused "$name" 1 'this workflow does not use direct prechecks' \
+        "$W" next delegated-build "$S" "${start[@]}" --repo "$R" --base-ref "$ref" ;;
+    short-base-ref)
+      expect_refused "$name" 1 '--base-ref must be a full branch or tracking ref' \
+        next "${start[@]}" --repo "$R" --base-ref main ;;
+    non-root-repo)
+      expect_refused "$name" 1 '--repo must name the project root' \
+        next "${start[@]}" --repo "$R/.firstmate" --base-ref "$ref" ;;
+    unknown-base-ref)
+      expect_refused "$name" 1 'unknown delivery base ref refs/heads/not-created' \
+        next "${start[@]}" --repo "$R" --base-ref refs/heads/not-created ;;
+    invalid-branch-prefix)
+      expect_refused "$name" 1 'invalid --branch-prefix' \
+        next "${start[@]}" --repo "$R" --base-ref "$ref" --branch-prefix 'not a ref/' ;;
+    existing-repo|existing-base-ref|existing-branch-prefix)
+      S=$bound
+      case "$name" in
+        existing-repo) set -- --repo "$R" ;;
+        existing-base-ref) set -- --base-ref "$ref" ;;
+        existing-branch-prefix) set -- --branch-prefix other/ ;;
+      esac
+      expect_refused "$name" 1 'repository and branch options only apply when the state file is created' \
+        next "$@" ;;
+    unbound-engine|local-prepare)
+      next "${start[@]}" >/dev/null
+      if [ "$name" = unbound-engine ]; then
+        jq '.engine = 5' "$S" > "$T/engine-state.json"
+        mv "$T/engine-state.json" "$S"
+        expect_refused "$name" 1 'engine 5 requires repository-bound prechecks' next
+      else
+        expect_refused "$name" 1 '--prepare-delivery requires a repository-bound workflow' \
+          next --prepare-delivery
+      fi ;;
+    prepare-with-result)
+      S=$bound
+      expect_refused "$name" 2 'Usage:' next --prepare-delivery --outcome done ;;
+    stale-owner-head|non-commit-base)
+      S=$bound
+      reported_base=$BASE
+      reported_head=$(g rev-parse HEAD)
+      if [ "$name" = stale-owner-head ]; then
+        g commit --allow-empty -qm 'normal follow-up'
+        reason="branch $TOPIC is not at the exact reported head $reported_head"
+      else
+        reported_base=$(g rev-parse "$BASE:app.txt")
+        reason='implementer must report a real base commit'
+      fi
+      write_result "$reported_base" "$reported_head"
+      claim_member implement
+      expect_refused "$name" 1 "$reason" next --worker "fixture-$MEMBER" --round "$ROUND" \
+        --session "fixture-session-$MEMBER" --report "$REP" ;;
+    invalid-direct-precheck)
+      local definition="${S%/*}/delegated-build.json"
+      jq '.directPrecheck = false' "$FIX_SRC/workflows/delegated-build.json" > "$definition"
+      expect_refused "$name" 1 'directPrecheck must be true' "$W" validate "$definition" ;;
+  esac
+}
+
+refusal_cases() {
+  local only=${1:-} name
+  for name in unsupported-workflow short-base-ref non-root-repo unknown-base-ref invalid-branch-prefix \
+    existing-repo existing-base-ref existing-branch-prefix unbound-engine local-prepare \
+    prepare-with-result stale-owner-head non-commit-base invalid-direct-precheck; do
+    [ -z "$only" ] || [ "$only" = "$name" ] || continue
+    refusal_case "$name"
+    if [ -n "$only" ]; then return; fi
+  done
+  [ -z "$only" ] || bad "unknown refusal case: $only"
 }
 
 focused_rebase_input() {
@@ -256,6 +357,9 @@ required_judges_after_rebase() {
 
 if [ "${1:-}" = required-judges ]; then required_judges_after_rebase; finish; fi
 if [ "${1:-}" = patch-coverage ]; then post_rebase_patch; finish; fi
+if [ "${1:-}" = refusals ]; then refusal_cases "${2:-}"; finish; fi
+
+refusal_cases
 
 setup conflict feature/
 conflict_main
