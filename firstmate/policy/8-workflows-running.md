@@ -24,11 +24,15 @@ head under section 1.
    The state file lives only in the task's data folder, never in a repository;
    it embeds the definition it started with, so editing `workflows/` never
    changes a task in flight. Beside it the engine appends `retro.jsonl` (see
-   Self-improvement). New runs use engine 3 (serial). Only on the captain's
-   explicit request for this task, add `--parallel` when starting
-   `build-test-review` to use engine 4. Never opt in after start or by default.
-   Engine-2 state files keep their original dispatch and report flags; do not
-   migrate them in place.
+   Self-improvement). Only on the captain's explicit request for this task,
+   add `--parallel` when starting `build-test-review`. Never opt in after
+   start or by default. Local runs use engine 3 (serial) or 4 (parallel).
+   Engine-2 state files keep their original dispatch and report flags.
+   For new direct-PR code-review runs, bind `--repo <project-root>` and
+   `--base-ref <authorized-tracking-ref>` (normally `refs/remotes/origin/main`).
+   Engine 5 owns both review modes; do not migrate in-flight runs. Without
+   binding, new code-review runs are local-only. This does not apply to
+   `delegated-build`. Match any custom `--branch-prefix` to the brief and spawn.
 2. Every `work` step belongs to one **role alias within this workflow run**,
    even across fix loops, format redos and a reshape. Different aliases use
    different tasks and sessions, even if both map to the same role.
@@ -97,8 +101,9 @@ head under section 1.
    Only a committing step retrying its immediately preceding report in the
    same assigned session is report-only, whether the report was malformed
    or an enforced gate returned it. Verify the clean assigned branch, check
-   that its HEAD contains the last accepted head when there is one, and
-   report actual HEAD without moving the branch. The accepted head does
+   that its HEAD contains the last accepted head (in a direct workflow, the
+   pinned rebase target or recorded base) when there is one, and report actual
+   HEAD without moving the branch. The accepted head does
    not change until the corrected report is accepted; all other rounds
    retain the exact-head check.
    In `bug-fix` the tester owns the regression commit until the implementer
@@ -116,7 +121,7 @@ head under section 1.
    `slots` to reconcile them through ordinary FirstMate completion/teardown,
    preserving reports and any unlanded work. The branch owner handles task
    completion under the selected delivery mode, not on an intermediate result.
-3. Record each result. In an engine-3 or engine-4 run, a work result names the dispatched
+3. Record each result. A work result on engines 3, 4, or 5 names the dispatched
    `--worker`, `--round` and `--session`; the engine saves a copy of the submitted
    report beside the state so continuing the worker cannot overwrite history.
    A `result`, `verdict` or `risk` step takes `--report <the worker's final
@@ -140,6 +145,13 @@ head under section 1.
    review, with the ship step's package as the body); it never merges, and
    `--outcome done` records delivery once observed. No worker is assigned to
    the delivery step. The engine tracks the change from `base` and `commit`.
+   For repository-bound runs refresh the target before recording implementer,
+   classification, review and security-path reports. Refresh again immediately
+   before `next ... --prepare-delivery`; publish only the exact gated SHA
+   on fresh `deliveryReady: true`. If delayed, refresh and prepare again.
+   Include the engine's verification and any rebase-cap disclosure verbatim.
+   Later upstream movement is not covered; merge authority remains separate.
+   An error never authorizes publication.
 4. Feedback travels verbatim. The next step's spec carries the feedback list
    exactly as the verdict recorded it: pasted unchanged, never summarised,
    merged, reordered, softened, or added to by the Captain. Only verified
@@ -151,7 +163,7 @@ head under section 1.
    with evidence, or rejected with a reason); QA and the re-review get the same
    ids, the re-review only the delta and the findings already posted.
 
-   The one exception is an engine-4 join: the engine hands the implementer a
+   The one exception is a parallel join: the engine hands the implementer a
    single same-head packet with QA's blocking findings first and independent
    verifier-confirmed review findings second. Items preserve the originating
    wording and disposition, qualified ids (e.g. `qa/QA-1`, `review/REV-1`) and
@@ -165,6 +177,10 @@ head under section 1.
 5. Every fix is a new commit, so classify, QA and review run again on it; a
    pass is valid only for the commit it ran on (a verdict names its commit; the
    verification stamp marks a stale one).
+   Repository-bound runs check for conflicts before serial QA or the parallel
+   fork. For rebase deltas, the three-request cap, and observation-only fast
+   checks, see [deterministic prechecks](../../docs/deterministic-prechecks.md).
+   Do not substitute host execution for the isolated runner.
 
 ### Convergence, risk and direction
 

@@ -28,6 +28,7 @@ cat "$FIX_SRC/firstmate/primary-policy.md" "$FIX_SRC"/firstmate/policy/*.md > "$
 . "$WF/load-definition.sh"
 FEATURE_DEF="$T/build-test-review.json"
 workflow_definition "$WF/build-test-review.json" > "$FEATURE_DEF" || exit 1
+FEATURE_VERSION=$(jq -er .version "$FEATURE_DEF") || exit 1
 
 # --- helpers ---------------------------------------------------------------------
 OUT=''
@@ -421,9 +422,9 @@ ALL='build-test-review plan-build-test-review bug-fix refactor ui-build-verify-r
 # shellcheck disable=SC2086
 out=$("$W" validate $ALL 2>&1); rc=$?
 check 'validate accepts every shipped workflow' "$rc" 0
-has 'validate reports build-test-review' "$out" 'build-test-review.json (v3, 11 steps'
-has 'validate reports plan-build-test-review' "$out" 'plan-build-test-review.json (v2, 12 steps'
-has 'validate reports bug-fix' "$out" 'bug-fix.json (v1, 13 steps'
+has 'validate reports build-test-review' "$out" "build-test-review.json (v$FEATURE_VERSION, 11 steps"
+has 'validate reports plan-build-test-review' "$out" "plan-build-test-review.json (v$(jq -r .version "$WF/plan-build-test-review.json"), 12 steps"
+has 'validate reports bug-fix' "$out" "bug-fix.json (v$(jq -r .version "$WF/bug-fix.json"), 13 steps"
 has 'validate reports delegated-build' "$out" 'delegated-build.json (v1, 3 steps'
 check 'the schema file is valid JSON' "$(jq -r .title "$WF/workflow.schema.json")" 'FirstMate workflow definition'
 for f in "$WF"/*.json; do
@@ -564,6 +565,10 @@ for shape in 'two objects' 'an array'; do
   check "validate rejects a shared definition containing $shape" "$rc" 1
   has "validate explains the shared definition shape for $shape" "$out" 'expected one shared code-review object'
 done
+
+/bin/bash "$FIX_SRC/tests/workflow-precheck.sh" refusals
+check 'deterministic workflow refusal fixtures pass' "$?" 0
+
 # One engine, no names in it: the definitions bind steps to roles only through the roles map.
 check 'the engine hard-codes no step name or role name' "$(grep -vE '^[[:space:]]*#' "$W" | grep -vE 'layer must be|is not a known mode' | grep -nE '"(qa|implement|review|classify|ship|plan|security|verify-review|step-back|redirect)"|senior-fullstack|code-reviewer|planner|risk-classifier|finding-verifier' || true)" ''
 
@@ -694,6 +699,22 @@ check '3a: qa PASS -> review' "$(o .step)" review
 st_vd $BTR "$st" PASS bbbbbbb
 check '3a: review PASS with no security need -> ship (the security gate is skipped)' "$(o .step)" ship
 check '3a: ship is a work step bound to release-engineer' "$(o '"\(.kind) \(.roleName)"')" 'work release-engineer'
+has '3a: local ship accepts only the exact-head QA PASS stamp when isolation is unavailable' \
+  "$(o .spec)" 'recorded QA PASS stamp for this exact head'
+has '3a: local ship never runs candidate commands on the host' "$(o .spec)" \
+  'Do not run candidate commands on the host'
+lacks '3a: local ship does not require the shipper to rerun checks' "$(o .spec)" \
+  'Re-run the required checks'
+legacy_ship="$S/old-ship-instruction.json"
+jq '.engine=2 | del(.slots)
+    | .definition.steps.ship.instruction="Decide ship-readiness; run the project cheap checks again on the head; verify docs."' \
+  "$st" > "$legacy_ship"
+"$W" next $BTR "$legacy_ship" > "$T/old-ship-handoff.json"
+legacy_spec=$(jq -r .spec "$T/old-ship-handoff.json")
+lacks '3a: pinned engine-2 ship handoff suppresses the obsolete rerun instruction' "$legacy_spec" \
+  'run the project cheap checks again on the head'
+has '3a: pinned engine-2 ship still receives exact-head evidence rules' "$legacy_spec" \
+  'recorded QA PASS stamp for this exact head'
 st_vd $BTR "$st" PASS bbbbbbb
 check '3a: ship PASS -> deliver' "$(o .step)" deliver
 check '3a: deliver is a step kind with no role' "$(o '"\(.kind) \(.role) \(.handoff)"')" 'deliver null null'
@@ -701,7 +722,7 @@ has '3a: the delivery spec carries the verification stamp' "$(o .spec)" 'Verific
 has '3a: ... listing qa at the commit it ran on' "$(o .spec)" '- qa: pass at commit bbbbbbb (run 1)'
 has '3a: a low tier needs no human approval' "$(o .spec)" 'Required human approvals before merge: 0'
 has '3a: the delivery never merges' "$(o .spec)" 'never merges'
-has '3a: the delivery spec opens by naming workflow, version, step and run' "$(o .spec)" 'Workflow step: build-test-review v3, step deliver, run #1, delivery performed by Firstmate'
+has '3a: the delivery spec opens by naming workflow, version, step and run' "$(o .spec)" "Workflow step: build-test-review v$FEATURE_VERSION, step deliver, run #1, delivery performed by Firstmate"
 adv $BTR "$st" --outcome done
 check '3a: deliver done -> complete' "$(o .status)" complete
 check '3a: loop counters are untouched on a straight run' "$(o '[.loops[].used] | add')" 0
@@ -1152,7 +1173,7 @@ export FM_WORKFLOWS_ROOT="$T/wfroot-a"
 adv $BTR "$S/pinned.json" --task 'TASK-P'
 jq '.steps.implement.on.done = "qa" | .version += 1' "$T/wfroot-a/build-test-review.json" > "$T/wfroot-a/x.json" && mv "$T/wfroot-a/x.json" "$T/wfroot-a/build-test-review.json"
 st_impl $BTR "$S/pinned.json" aaaaaaa bbbbbbb
-check 'a task in flight keeps its original route and definition version' "$(o '"\(.step) \(.version)"')" "classify $(jq -r .version "$FEATURE_DEF")"
+check 'a task in flight keeps the version and routing it started with' "$(o '"\(.step) \(.version)"')" "classify $FEATURE_VERSION"
 unset FM_WORKFLOWS_ROOT
 # a state file must not sit in a repository that would track it
 mkdir -p "$T/repo-in-way"; git -C "$T/repo-in-way" init -q
@@ -1209,7 +1230,7 @@ st=$S/e/workflow.json
 cp "$st" "$T/before-inspection.json"
 adv $BTR "$st"
 check '5: inspection reports the saved workflow, step, round and status' \
-  "$(o '[.workflow, .version, .step, .iteration, .status] | join(" ")')" 'build-test-review 3 step-back 1 escalated'
+  "$(o '[.workflow, .version, .step, .iteration, .status] | join(" ")')" "build-test-review $FEATURE_VERSION step-back 1 escalated"
 check '5: inspection reports the saved loop progress and cap' "$(o '.loops["qa-fix"] | "\(.used)/\(.max)"')" '3/3'
 cmp -s "$st" "$T/before-inspection.json"
 check '5: inspecting a saved workflow leaves its state untouched' "$?" 0

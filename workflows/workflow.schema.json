@@ -34,6 +34,7 @@
         "fixInstruction": { "$ref": "#/$defs/text" }
       }
     },
+    "directPrecheck": { "const": true, "description": "Use repository-backed deterministic checks for direct delivery; local runs do not authorize publication." },
     "roles": {
       "type": "object",
       "minProperties": 1,
