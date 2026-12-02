@@ -233,9 +233,9 @@ check_inventory() {
     ($policy.entries | map(. as $entry
       | .present = (if .match == "exact" then any($inventory[]; . == $entry.path)
                     else any($inventory[]; covers($entry)) end))) as $entries
-    | [$entries[] | select(.match == "exact" and (.present | not)) | "missing exact entry: " + .path]
-      + [$inventory[] | select(test("self-improv|canary|rollback|frozen-core"; "i"))
-         | select(protected_by($policy.entries) | not) | "unprotected reserved-name path: " + .] as $errors
+    | ([$entries[] | select(.match == "exact" and (.present | not)) | "missing exact entry: " + .path]
+       + [$inventory[] | select(test("self-improv|canary|rollback|frozen-core"; "i"))
+          | select(protected_by($policy.entries) | not) | "unprotected reserved-name path: " + .]) as $errors
     | if ($errors | length) > 0 then error($errors | join("; ")) else
         $entries[] | .path + ": " + (if .present then "present" elif .reserved then "reserved, absent" else "pattern, absent" end)
       end
