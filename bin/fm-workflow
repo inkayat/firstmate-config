@@ -449,9 +449,10 @@ def sha_match($a; $b): ($a | length) as $la | ($b | length) as $lb
   | $la >= 7 and $lb >= 7 and (if $la <= $lb then ($b | startswith($a)) else ($a | startswith($b)) end);
 def change_text($c): if $c == null then null else "\($c.base)..\($c.head)" end;
 def latest($step): [.history[] | select(.step == $step and .outcome != "redo")] | last;
-def special_ship: .deterministic != null and
+def ship_step:
   (.definition.steps[.current].on.pass | type) == "string" and
   .definition.steps[.definition.steps[.current].on.pass].kind == "deliver";
+def special_ship: .deterministic != null and ship_step;
 def checks_text($st):
   ($st.deterministic.checks | if .head == $st.change.head then . else null end) as $c
   | if $c == null then "Deterministic fast checks: NOT_RUN (no rebased current-head attempt)."
@@ -980,6 +981,14 @@ fork_view as $fork
 | . as $st
 | .definition as $d
 | $d.steps[$st.current] as $step
+| (($st | ship_step) and any($step.input[]?; .from=="report" and .name=="qa-report")) as $ship_check_policy
+| (if $ship_check_policy then
+     # In-flight definitions are immutable. Retire only the known old rerun
+     # wording at handoff time; the pinned graph and other instructions stay.
+     $step.instruction
+     | sub("Use the check policy in this handoff when provided; otherwise run the project cheap checks again on the head"; "Use the ship check policy below")
+     | sub("run the project cheap checks again on the head"; "use the ship check policy below")
+   else $step.instruction end) as $instruction
 | assignment_for($st.current) as $assignment
 | ($assignment.commits == true and all($st.history[]; .worker == null or .worker != $assignment.worker)) as $first_ship
 | ($schema[0]["x-outcomes"]) as $oc
@@ -1018,9 +1027,11 @@ fork_view as $fork
 | (if $step.output == "risk" and any($inputs[]; .from == "rebase-delta") then
       "\n\nReclassify the exact current head using the full current change and both scoped rebase artifacts. Apply the trusted base rules to the new context: if relevant upstream changes expose a sensitive surface, require security review even when the previous classification did not."
    else "" end) as $risk_delta_note
+| (if $ship_check_policy then
+      "\n\nShip check policy: Do not run candidate commands on the host, including on a proposed merge. Prefer approved isolated deterministic receipts for this exact head. Where a check did not run in isolation, accept only the recorded QA PASS stamp for this exact head if it names the check and its result; a bare or stale PASS does not count. A QA stamp does not replace an isolated FAIL. Otherwise mark the check NOT_RUN and list why. NOT_RUN for these cheap checks is not a pass and does not by itself block delivery. Verification separately required by trusted base rules or task acceptance remains mandatory; use approved evidence or report it missing under the normal ship verdict rules."
+   else "" end) as $ship_check_note
 | (if $st | special_ship then
-      "\n\nShip check policy for this direct workflow: use the fresh receipt from attempting the base-declared `shipChecks` on this exact head in approved isolation. Do not run candidate commands on the host. NOT_RUN for these cheap checks is not a pass and does not by itself block delivery. List each NOT_RUN as unchecked and give its reason. A ship check that ran and failed follows the normal ship verdict rules. Verification separately required by trusted base rules or task acceptance remains mandatory; obtain it in approved isolation or report it missing under the normal ship verdict rules.\n"
-      + ship_checks_text($st)
+      "\n\nAn independent ship check that ran and failed follows the normal ship verdict rules.\n" + ship_checks_text($st)
       + "\n\nDeterministic observations are separate: their FAIL or NOT_RUN is neither a pass nor by itself a reason to block. If current-head review or security raised findings and its same-head verifier passed, read the verification report to establish closure. \(checks_text($st))"
    else "" end) as $prechecknote
 | ($st.deterministic.delivery != null and $st.deterministic.delivery.head == $st.change.head and $st.status == "running" and $st.current == "deliver") as $ready
@@ -1037,7 +1048,9 @@ fork_view as $fork
      "Workflow step: \($st.workflow) v\($st.version), step \($st.current), run #\($st.runs[$st.current])\n\nStep \($st.current), role \($step.role) -> \($roleName). "
      + (if $assignment == null then "A fresh worker with this role handoff; everything it needs is in this step."
         else "Workflow assignment: \($assignment.role), task \($assignment.worker // "not yet claimed"). Act on this round's inputs, not prior conversation or verdicts."
-          + (if $report_retry then "" else " Re-run the required checks and bind the report to this round's exact commit." end)
+          + (if $report_retry then ""
+             elif $ship_check_policy then " Verify the recorded checks and bind the report to this round's exact commit."
+             else " Re-run the required checks and bind the report to this round's exact commit." end)
           + "\n" + checkout_text($st.change.head; $assignment.commits; $first_ship; $report_retry;
               if $st.deterministic != null then $rebase.base // $st.change.base else null end)
           + "\nUse a new scratch directory under your task data directory, outside the worktree for this round. Keep probe files, build outputs and other scratch there, including files Git would ignore; do not use an earlier round's scratch as input."
@@ -1046,8 +1059,8 @@ fork_view as $fork
         end)
      + "\n\nStep instruction: "
      + (if $report_retry then "Address the report refusal below. Use the original round base and the verified current HEAD. Reuse evidence that covers this HEAD and gather any missing evidence without changing the work."
-        else $step.instruction end)
-     + $parallel_note + $stepbacknote + $redonote + $gatenote + $rebasenote + $risk_delta_note + $prechecknote + "\n\nInputs:\n"
+        else $instruction end)
+     + $parallel_note + $stepbacknote + $redonote + $gatenote + $rebasenote + $risk_delta_note + $ship_check_note + $prechecknote + "\n\nInputs:\n"
      + ($inputs | map(render_input) | join("\n"))
      + "\n\nOutput: " + contract_text($step; $strict_note; $st.deterministic != null) + "\n\n" + $handoff
    elif $step.kind == "decision" then
@@ -1072,7 +1085,7 @@ fork_view as $fork
     workflow: $st.workflow, version: $st.version, status: $st.status, task: $st.task,
     step: $st.current, iteration: $st.runs[$st.current], kind: $step.kind,
     role: ($step.role // null), roleName: (if $roleName == "" then null else $roleName end),
-    instruction: ($step.instruction // null), output: ($step.output // null), outcomes: $outcomes,
+    instruction: ($instruction // null), output: ($step.output // null), outcomes: $outcomes,
     inputs: $inputs,
     handoff: (if $handoff == "" then null else $handoff end),
     decision: (if $step.kind == "decision" then {question: $step.question, criteria: $step.criteria, choices: $outcomes} else null end),

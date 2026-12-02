@@ -82,18 +82,20 @@ head before QA. `PASS` means a declared command ran successfully in the guest;
 checks are `NOT_RUN`, not pass. All three statuses are reported; `FAIL` and
 `NOT_RUN` are observe-only. Independent QA and review still judge the change.
 
-The ordinary ship gate is separate. Before dispatching the shipper, the
-engine attempts the base's `shipChecks` on the exact candidate head through
-the same isolated runner. Declare the project's regular cheap ship commands
-here (`build`, `lint`, `typecheck`, `test`); there is no substitution from
-the fast `checks`. If the launcher or a cheap check is unavailable, ship and
-delivery report it as `NOT_RUN` with its reason: it is not a pass, and does
-not by itself stop delivery. A ship check that ran and failed follows normal
-ship verdict rules. Verification separately required by trusted base rules
-or task acceptance still needs evidence from approved isolation. Conflict
-and exact-head QA, code review, and any required UI and security verdicts
-remain mandatory. There is no host fallback. Ship receipts do not count as
-deterministic fast-check attempts.
+For repository-bound runs the engine attempts the base's `shipChecks` on
+the exact candidate head through the same isolated runner. Declare the
+project's regular cheap ship commands there (`build`, `lint`, `typecheck`,
+`test`). Ship prefers approved isolated receipts bound to the exact head.
+For a check that did not run there, including in local-only and older
+workflow runs without isolation, the recorded QA PASS stamp is sufficient
+only if it matches the exact head and names the check and its result.
+A bare or stale PASS does not prove coverage, and a QA stamp does not
+override an isolated failure. An uncovered check is `NOT_RUN` with its
+reason, not a pass and not by itself a delivery blocker. Ship never
+executes candidate commands on the host. Separately required verification,
+the conflict guard on repository-bound runs, and exact-head QA, code review,
+and any required UI and security verdicts remain mandatory. Ship receipts
+do not count as deterministic fast-check attempts.
 
 On repository-bound rounds, report committing `base`/`commit` and judged
 `commit` as full 40-character lowercase Git SHAs. An abbreviated committing

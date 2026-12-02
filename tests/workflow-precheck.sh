@@ -361,8 +361,10 @@ expect 'without isolation the independent ship check is not run, not passed' \
   '[.deterministic.shipChecks.results.lint.status,.deterministic.shipChecks.results.lint.reason] | join(": ")' \
   'NOT_RUN: isolated launcher unavailable'
 has 'shipper must retain normal independent checks with no host fallback' "$(view .spec)" 'Do not run candidate commands on the host'
-has 'the direct ship instruction defers cheap reruns to its check policy' "$(view .instruction)" \
-  'Use the check policy in this handoff when provided'
+has 'the direct ship instruction defers cheap checks to its evidence policy' "$(view .instruction)" \
+  'Use the ship check policy below'
+has 'direct ship is explicit about exact-head QA fallback' "$(view .spec)" \
+  'recorded QA PASS stamp for this exact head'
 has 'launcher absence is disclosed, not a delivery blocker by itself' "$(view .spec)" \
   'NOT_RUN for these cheap checks is not a pass and does not by itself block delivery.'
 has 'separately required verification remains a gate' "$(view .spec)" \

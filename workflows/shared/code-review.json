@@ -307,7 +307,7 @@
     "ship": {
       "kind": "work",
       "role": "shipper",
-      "instruction": "Decide ship-readiness for the head commit and prepare the delivery package. Check that every recorded gate verdict was for THIS commit (a stale pass is a FAIL). Use the check policy in this handoff when provided; otherwise run the project cheap checks again on the head. Verify the docs, changelog and version conventions the project requires. Write the PR body: what changed and why; the verification stamp (every command and flow that actually ran, including none where nothing ran, and unchecked items listed as unchecked); the risk tier and the required human approvals (an agent approval never replaces a human one); how to revert (exact command or flag, data effects, time); the non-blocking notes verbatim. A change that is irreversible or hard to reverse is hold-for-human, not ready. Never push, merge or deploy.",
+      "instruction": "Decide ship-readiness for the head commit and prepare the delivery package. Check that every recorded gate verdict was for THIS commit (a stale pass is a FAIL). Use the ship check policy below; do not run candidate commands on the host. Verify the docs, changelog and version conventions the project requires. Write the PR body: what changed and why; the verification stamp (every command and flow that actually ran, including none where nothing ran, and unchecked items listed as unchecked); the risk tier and the required human approvals (an agent approval never replaces a human one); how to revert (exact command or flag, data effects, time); the non-blocking notes verbatim. A change that is irreversible or hard to reverse is hold-for-human, not ready. Never push, merge or deploy.",
       "input": [
         {
           "name": "task",
