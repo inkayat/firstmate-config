@@ -45,8 +45,10 @@ Git 2.55).
   separate upstream patch for paths the PR touches or uses. Trusted bases
   can declare direct path dependencies. Quoted relative paths in touched
   JS/TS files are also considered; dynamic, aliased and transitive dependencies
-  are not inferred. Unrelated upstream changes stay out; the full current PR
-  range and findings remain available for context.
+  are not inferred. Unrelated upstream changes stay out. Commit pairing in
+  `range-diff` cannot establish patch coverage, so returning judges also get
+  the complete current PR diff as a fallback, including after a same-base
+  follow-up fix. The open findings remain available for context.
   Classification applies the trusted base rules to the new context and can
   require previously unnecessary security review. Ship requires current-head
   classification and approvals from every required judge; none transfer.

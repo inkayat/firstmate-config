@@ -59,7 +59,12 @@ precheck_delta() ( # <object-only git dir> <task dir> <old base> <old head> <new
   old_paths="$work/old-paths"; new_paths="$work/new-paths"
   deps="$work/dependencies.jsonl"
   pg() { precheck_git --git-dir="$work" "$@"; }
+  emit_delta() {
+    jq -nc --arg ob "$ob" --arg oh "$oh" --arg nb "$nb" --arg nh "$nh" --arg r "$range" --arg u "$upstream" \
+      '{oldBase:$ob, oldHead:$oh, newBase:$nb, newHead:$nh, rangeDiff:$r, upstreamDiff:$u}'
+  }
   pg range-diff --no-color --no-notes --no-ext-diff --no-textconv --diff-merges=first-parent "$ob..$oh" "$nb..$nh" > "$range" || return
+  if [ "$ob" = "$nb" ]; then emit_delta; return; fi
   pg diff --no-renames --name-only -z "$ob" "$oh" > "$old_paths" || return
   pg diff --no-renames --name-only -z "$nb" "$nh" > "$new_paths" || return
   for tree in "$ob" "$nb"; do
@@ -103,25 +108,26 @@ precheck_delta() ( # <object-only git dir> <task dir> <old base> <old head> <new
     filters=(); i=0
     while IFS= read -r -d '' path; do filters[i++]=$path; done < "$work/selected"
     if [ "$i" -gt 0 ]; then
-      pg --literal-pathspecs diff --no-ext-diff --no-textconv --no-renames "$ob" "$nb" -- "${filters[@]}" > "$upstream" || return
+      pg --literal-pathspecs diff --binary --full-index --no-color --no-ext-diff --no-textconv --no-renames \
+        "$ob" "$nb" -- "${filters[@]}" > "$upstream" || return
     fi
   fi
-  jq -nc --arg ob "$ob" --arg oh "$oh" --arg nb "$nb" --arg nh "$nh" --arg r "$range" --arg u "$upstream" \
-    '{oldBase:$ob, oldHead:$oh, newBase:$nb, newHead:$nh, rangeDiff:$r, upstreamDiff:$u}'
+  emit_delta
 )
 
 # Use the judge's last comparison point if it has one. Otherwise, the
 # pre-rebase branch explains what moved but does not scope the first review.
 precheck_judge_deltas() {
-  local gitdir=$1 dir=$2 state=$3 jobs judge ob oh nb nh supplemental cached
+  local gitdir=$1 dir=$2 state=$3 jobs judge ob oh nb nh supplemental cached current_diff=''
   jobs=$(jq -cr '
-    . as $st
+    select(.deterministic.rebaseFrom != null)
     | (if .current==.definition.parallel.steps[0] then .definition.parallel.steps[] else .current end) as $judge
     | select(any(.definition.steps[$judge].input[]?; .from=="delta"))
     | ([.history[] | select(.step==$judge and .base!=null and .commit!=null and .outcome!="redo")] | last) as $prior
     | ($prior.base // .deterministic.rebaseFrom.base) as $ob
-    | select($ob!=null and $ob!=.change.base)
-    | [$judge,$ob,($prior.commit // .deterministic.rebaseFrom.head),.change.base,.change.head,($prior==null)] | @tsv
+    | ($prior.commit // .deterministic.rebaseFrom.head) as $oh
+    | select($ob!=null and [$ob,$oh]!=[.change.base,.change.head])
+    | [$judge,$ob,$oh,.change.base,.change.head,($prior==null)] | @tsv
   ' <<<"$state") || return
   if [ -n "$jobs" ]; then
     while IFS=$'\t' read -r judge ob oh nb nh supplemental; do
@@ -131,8 +137,20 @@ precheck_judge_deltas() {
       if [ -z "$cached" ]; then
         cached=$(precheck_delta "$gitdir" "$dir" "$ob" "$oh" "$nb" "$nh") || die "cannot derive rebase delta for $judge"
       fi
-      state=$(jq --arg judge "$judge" --argjson delta "$cached" --argjson supplemental "$supplemental" \
-        '.deterministic.deltas[$judge]=$delta + {supplemental:$supplemental}' <<<"$state") || return
+      # Range-diff is navigation, not a coverage proof. Materialize the exact
+      # current PR patch once per accepted head, independent of judge or pairing.
+      if [ "$supplemental" = false ] && [ -z "$current_diff" ]; then
+        current_diff=$(jq -r '[.deterministic.deltas[]? | .currentDiff // empty] | first // empty' <<<"$state") || return
+        if [ -z "$current_diff" ]; then
+          current_diff=$(mktemp "$dir/current-diff.XXXXXX") || return
+          precheck_git --git-dir="$gitdir" diff --binary --full-index --no-color --no-ext-diff --no-textconv --no-renames \
+            "$nb" "$nh" -- > "$current_diff" || return
+        fi
+      fi
+      state=$(jq --arg judge "$judge" --argjson delta "$cached" --argjson supplemental "$supplemental" --arg diff "$current_diff" '
+        .deterministic.deltas[$judge]=($delta | .supplemental=$supplemental
+          | if $supplemental then del(.currentDiff) else .currentDiff=$diff end)
+      ' <<<"$state") || return
     done <<<"$jobs"
   fi
   printf '%s\n' "$state"

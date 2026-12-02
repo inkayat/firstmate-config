@@ -104,6 +104,62 @@ focused_rebase_input() {
   lacks "$judge does not see unrelated upstream noise" "$patch" 'unrelated upstream marker'
 }
 
+complete_patch_input() {
+  local judge=$1 expected="$T/expected-current.diff" patch
+  patch=$(view '.inputs[] | select(.from=="rebase-delta") | .currentDiff') || {
+    bad "$judge receives a complete current PR patch artifact"
+    return
+  }
+  g diff --binary --full-index --no-color --no-ext-diff --no-textconv --no-renames "$MAIN" "$HEAD" -- > "$expected"
+  if cmp -s "$expected" "$patch"; then
+    ok "$judge receives the exact full current PR patch"
+  else
+    bad "$judge receives the exact full current PR patch"
+  fi
+  has "$judge is told range-diff does not establish coverage" "$(view .spec)" \
+    'Use the complete current PR patch'
+}
+
+post_rebase_patch() {
+  setup post-rebase-patch
+  implement "$BASE"
+  classify; verdict "$HEAD"
+  g checkout -q main
+  printf '%s\n' 'updated shared vocabulary' >> "$R/dep.txt"
+  printf '%s\n' 'unrelated calendar' > "$R/unrelated.txt"
+  commit_all 'update shared vocabulary and calendar'
+  MAIN=$(g rev-parse HEAD)
+  g checkout -q "$TOPIC"
+  verdict "$HEAD"
+  g rebase -q "$MAIN"
+  printf '%s\n' 'new display label' > "$R/labels.txt"
+  commit_all 'add display label'
+  implement "$MAIN"
+  complete_patch_input 'returning classifier after rebase'
+  classify
+  complete_patch_input 'returning QA after rebase'
+  write_verdict "$HEAD" FAIL '[{"id":"QA-LABEL","severity":"IMPORTANT","what":"use the requested display label","where":"labels.txt:1"}]'
+  record
+  expect 'QA finding returns to the author' .step implement
+  printf '%s\n' 'requested display label' > "$R/labels.txt"
+  commit_all 'revise label wording'
+  implement "$MAIN"
+  complete_patch_input 'returning classifier after same-base fix'
+  classify
+  complete_patch_input 'returning QA after same-base fix'
+  verdict "$HEAD"
+  complete_patch_input 'returning code review after same-base fix'
+  expect 'code review compares with the base it last judged' \
+    '.inputs[] | select(.from=="rebase-delta") | .oldBase' "$BASE"
+  local upstream
+  if upstream=$(view '.inputs[] | select(.from=="rebase-delta") | .upstreamDiff'); then
+    has 'returning code review retains relevant upstream context' "$(cat "$upstream")" 'updated shared vocabulary'
+    lacks 'returning code review excludes unrelated upstream context' "$(cat "$upstream")" 'unrelated calendar'
+  fi
+  verdict "$HEAD"
+  expect 'after the fix, exact-head QA and code review reach ship' .step ship
+}
+
 required_judges_after_rebase() {
   local case_name initial risk_change
   for case_name in security-new security-ui-existing; do
@@ -146,6 +202,7 @@ required_judges_after_rebase() {
     verdict "$HEAD"
     if [ "$WF" = ui-build-verify-review ]; then
       focused_rebase_input ui-verify
+      complete_patch_input 'returning UI review after rebase'
       verdict "$OLD"
       expect 'old UI approval cannot advance a rebased head' .step ui-verify
       verdict "$HEAD"
@@ -162,8 +219,8 @@ required_judges_after_rebase() {
         "Review the full current change $MAIN..$HEAD on this exact head."
       has 'first-time security gets only supplemental rebase context' "$(view .spec)" \
         'These artifacts are supplemental; they neither narrow the review nor establish prior approval.'
-      lacks 'first-time security is not told to limit review to a prior judgment' "$(view .spec)" \
-        'keep the full change range and open findings as context'
+      lacks 'first-time security does not use a prior-judgment patch fallback' "$(view .spec)" \
+        'Use the complete current PR patch'
     else
       lacks 'returning security is not given first-review framing' "$(view .spec)" \
         'These artifacts are supplemental; they neither narrow the review nor establish prior approval.'
@@ -171,6 +228,7 @@ required_judges_after_rebase() {
     if [ "$initial" = required ]; then
       verdict "$OLD"
       expect 'old security approval cannot advance to ship' .step security
+      complete_patch_input 'returning security after rebase'
       if next --prepare-delivery >/dev/null 2>&1; then
         bad 'stale security does not authorize preparation'
       else
@@ -197,6 +255,7 @@ required_judges_after_rebase() {
 }
 
 if [ "${1:-}" = required-judges ]; then required_judges_after_rebase; finish; fi
+if [ "${1:-}" = patch-coverage ]; then post_rebase_patch; finish; fi
 
 setup conflict feature/
 conflict_main
@@ -387,6 +446,7 @@ for role in review qa; do
   upstream=$(cat "$(view "$evidence | .upstreamDiff")")
   has "new $role fork claim sees relevant upstream edits" "$upstream" dependency-upstream
   lacks "new $role fork claim excludes unrelated upstream edits" "$upstream" unrelated-upstream
+  complete_patch_input "returning parallel $role after rebase"
   if [ "$role" = review ]; then
     write_verdict "$OLD" PASS
     record_member
@@ -399,6 +459,7 @@ done
 expect 'both new fork verdicts are required before ship' .step ship
 
 required_judges_after_rebase
+post_rebase_patch
 
 # Canned VM result only; the fixture executable never invokes the supplied argv.
 runner="$HOME/.local/libexec/firstmate-precheck-vz"
