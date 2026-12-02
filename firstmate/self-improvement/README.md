@@ -1,48 +1,86 @@
 # Frozen core and self-improvement
 
-[`frozen-core.txt`](frozen-core.txt) is the only protected-path list. It covers
-itself, its checker and contract tests, the scoring and evidence inputs, the
-improver's role and permissions, the reserved `self-improve` workflow and
-supporting paths, and the authority and self-improvement rules including this
-file. Paths are literal, case-sensitive, and repository-relative. A row
-matches that path and paths below it at a `/` boundary, including reserved
-paths that do not yet exist. Blank lines and lines beginning with `#` are
-ignored; the remaining lines are ASCII paths without whitespace or patterns.
+[`frozen-core.json`](../frozen-core.json) is the only protected-path authority.
+It lists the checker, its tests, the scorer and evidence inputs, improver
+permissions, reserved workflow paths and the approval rules. It also names
+external surfaces reserved for the Captain, not for automation.
 
-## Read-only classification
+The checker matches paths case-insensitively: `exact` matches a literal
+path, `prefix` covers a subtree (trailing `/`) or shared filename stem, and
+`basename` matches the final component at any depth. It also treats file
+and directory replacements involving a listed path conservatively. Unicode,
+control characters, and other paths it cannot compare reliably are unknown.
+Reserved entries protect a namespace from the first change, even when it
+does not exist. Put self-improvement gates, canary and rollback code,
+criteria, ledger rules, tests and workflow entry points under a reserved
+prefix. An entry point includes anything that schedules or triggers
+`fm-retro propose` or the improver. A reservation is not approval.
+
+## Approval intake and pre-merge
+
+At merge-approval intake for every firstmate-config PR targeting `main`,
+and immediately before invoking FirstMate's `bin/fm-pr-merge.sh`, read the
+live canonical PR URL, target branch, and full lowercase 40-hex target and
+head SHAs from the forge. Use a trusted local object store containing both
+commits. Run the exact target's checker blob, not a head or working-copy
+file. For example, after verifying the target entry is a regular blob:
 
 ```sh
-python3 -B "$trusted_tools/bin/fm-frozen-core" "$trusted_git_repo" "$target_sha" "$head_sha"
+checker=$(/usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
+  GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+  "$trusted_git" --no-pager --no-replace-objects --no-lazy-fetch \
+  -C "$trusted_repo" cat-file blob "$target_sha:bin/fm-frozen-core") &&
+  FM_FROZEN_GIT="$trusted_git" FM_FROZEN_JQ="$trusted_jq" \
+  /bin/bash -p -s -- touched "$target_sha" "$head_sha" --repo "$trusted_repo" <<<"$checker"
 ```
 
-Run the checker from a separately trusted target copy, not the proposed tree.
-The attended operator supplies a trusted local Git repository/object store
-and verifies the live canonical PR URL, target branch, and both full lowercase
-40-hex commit SHAs independently of the proposed change. Git must support
-`--no-lazy-fetch`; the local history must be complete. The checker reads the
-list from the **exact target commit**, not the merge base, head, or worktree.
-It reads changed paths from the unique merge base to the head, not a merge
-preview. A rename is treated as a deletion and an addition; both paths are
-checked. Only Git metadata and the target policy blob are read; nothing from
-the head is checked out, sourced, or executed. The checker makes no network
-requests and writes no repository or approval state.
+Supply absolute paths to trusted Git and jq executables, not programs found
+in the candidate tree. Use Bash 3.2 or newer and jq 1.6 or newer. Git must
+support `--no-lazy-fetch`; the local history must be complete.
 
-The report is one JSON object. `status` is `clear` (exit 0), `protected`
-(exit 1), or `unknown` (exit 2). The latter two have `protected: true`.
-`protected_paths` lists matching changed paths when known; an empty list in
-an `unknown` report does not mean clear. A report binds the supplied SHAs
-when valid and records the merge base when determined. Missing or invalid
-inputs, a missing or unusable target list, and a diff that cannot be
-established are unknown and must be treated as protected. In particular, a
-target predating the list cannot establish policy for its own bootstrap.
-`clear` says only that the checked diff has no listed path; it says nothing
-about safety, eligibility, or approval.
+`touched` reads the target policy and, if present, the unique merge base's
+policy. It checks the merge-base-to-head path diff against their union.
+Renames are checked as deletions and additions. It never uses the head's
+policy or executes head content. It does not check out, fetch, compute a
+merge preview, or write repository or approval state.
+
+- **0:** no protected path touched; stdout is empty. This is classification,
+  not safety, eligibility or approval.
+- **1:** protected. JSON names the touched paths, matching entries and their
+  categories.
+- **2:** unknown; treat as protected. JSON describes the uncertainty.
+  Missing target authority, invalid authority on either side, unavailable
+  objects, and indeterminate diffs are unknown. An absent merge-base
+  authority is allowed for history before the policy existed.
+
+At either attended check, exit 1 or 2 is a **frozen-core amendment**. Record
+the result and evidence, and obtain the exact approval below. R-13 also
+requires an amendment for changes that install, schedule, invoke, or
+configure merge, revert, approval, or self-improvement automation, even
+when the changed files do not match a path. Apply this review judgment
+before intake or merge; it adds no automated enforcement here.
+
+**Bootstrap:** When introducing the authority and checker, the trusted
+target cannot provide them. Treat the change as a high-tier amendment and
+review the complete list, reservations, checker, tests and policy by hand.
+Do not treat the candidate as its own checker or claim the base's R-13
+already applies. The checker and R-13 become trusted from the approved
+target commit onward. Later missing or unavailable checker evidence is
+unknown, not a repeat of bootstrap.
+
+On a trusted committed copy, `FM_FROZEN_GIT="$trusted_git" FM_FROZEN_JQ="$trusted_jq" /bin/bash -p bin/fm-frozen-core check --root "$trusted_repo"`
+validates the authority and tracked exact paths, reports reserved entries,
+and checks known direct judge references and reserved-name placement. These
+last checks recognize known path names and source idioms; they do not prove
+dependency closure or replace attended diff review.
 
 ## Attended approval for a frozen-core amendment
 
-A self-improvement proposal that touches the frozen core (or is unknown) may
-be reported, not taken up by the self-improvement workflow. An intentional
-amendment uses a separate, human-directed change and the ordinary exact-head
+A proposal touching the frozen core (or unknown) may be described in a
+report, not taken up by the self-improvement workflow. No automated component
+may write, propose as eligible, admit, decide on, merge or revert a protected
+change. A rollback is itself an amendment. Intentional amendments require a
+separately authorized human-directed change and the ordinary exact-head
 review process. Routine delivery approval, a passing agent verdict, and any
 retry or escape rule are not frozen-core approval. No worker or bot may
 issue an approval, enter one on a human's behalf, or merge autonomously.
@@ -60,11 +98,12 @@ not in task output or as a tracked artifact. Record:
 - References to the trusted classification and exact-head QA, review, and
   security evidence presented to the human (including any declared limits).
 
-Before acting, re-read the live PR and target tip from the forge and match
-that record. If the URL, head, target branch, target SHA, or approval evidence
-changes or cannot be verified, stop: obtain fresh evidence and a new explicit
-approval. Do not copy a new SHA into an old approval. An approval to prepare
-an amendment does not itself authorize publication, merge, or gate activation.
+Re-run the trusted classification and match the live PR and target tip
+against the record immediately before merge. If the checker output, URL,
+head, target branch, target SHA, or approval evidence changes or cannot be
+verified, stop: obtain fresh evidence and a new explicit approval. Do not
+copy a new SHA into an old approval. An approval to prepare an amendment
+does not itself authorize publication, merge, or gate activation.
 
 Until the human and automation credentials are separated, a forge comment,
 review, author name, or account match does **not** prove human origin: the
@@ -77,13 +116,14 @@ who holds the shared credential. After separation, the human's own GitHub
 **Approve** review is an additional forge control, not a replacement for the
 private exact-tuple record.
 
-## Task 5: enforcement prerequisites for the repository owner
+## Automated gate enforcement (Task 5)
 
-**Task 5 stays observation-only** until the owner actually separates bot and
+**The Task 5 gate stays observation-only** until the owner separates bot and
 human identities, installs and verifies effective CODEOWNERS and `main`
-branch protection, tests the controls, and explicitly authorizes switching to
-enforce. Task 2 does not set up GitHub, create an account or credentials,
-schedule a run, admit proposals, or turn on enforcement.
+branch protection, tests the controls, and explicitly authorizes switching
+to enforce. Adding the authority and checker (Task 2) does not set up
+GitHub, create an account or credentials, schedule a run, admit proposals,
+or turn on enforcement.
 
 1. **Separate credentials.** Use a dedicated non-admin bot account, without
    code-owner, bypass, or trusted-check authority. Prefer letting it propose
@@ -100,16 +140,19 @@ schedule a run, admit proposals, or turn on enforcement.
    See [personal repository permissions](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/repository-access-and-collaboration/permission-levels-for-a-personal-account-repository)
    and [token capabilities and limitations](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens).
 2. **Install ownership on `main`.** In a separately approved change, generate
-   or mechanically mirror `.github/CODEOWNERS` from the exact list above. Map
-   each literal row to a root-anchored `/<path>` pattern with eligible human
-   owner(s), including ownership of the mirror itself. Keep generated coverage
+   or mechanically mirror `.github/CODEOWNERS` from the single authority:
+   exact paths and directory prefixes use root-anchored patterns, filename
+   stems use root-anchored prefix patterns, and basenames use unanchored
+   patterns. Include ownership of the mirror itself. Keep generated coverage
    in sync in the same human-approved change as any list amendment; do not
    maintain a second path list. GitHub uses the PR target branch's file,
    prioritizes `.github/` over the root and `docs/`, uses case-sensitive paths
    and the last matching line, skips invalid lines, and accepts a review from
-   any matching owner. Check for errors, shadowed rows, and effective owners
-   for both existing and reserved paths. Every owner for these paths must be
-   an eligible human with explicit write access; no bot or bot-containing team.
+   any matching owner. Verify the effective owners and review requirements
+   for existing and reserved paths; the attended check is still required
+   where GitHub's case-sensitive patterns are narrower. Every owner for
+   protected paths must be an eligible human with explicit write access;
+   no bot or bot-containing team.
    See [GitHub's CODEOWNERS rules](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners#codeowners-and-branch-protection).
 3. **Require reviews on `main`.** In **Settings → Branches**, add or edit the
    exact `main` [branch protection rule](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/managing-a-branch-protection-rule#creating-a-branch-protection-rule).
