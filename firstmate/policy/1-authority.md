@@ -86,3 +86,10 @@ If the approved SHA is missing, abbreviated, ambiguous, or differs from the live
 Never fill in or replace the approved SHA from live state or mutable task metadata; a board answer that cannot be tied to the exact approved tuple is not enough.
 Neither this standing posture nor a passing agent verdict authorizes a merge.
 Required human merge approvals, explicit task limits (including commit-only stages), and FirstMate's hard safety boundaries still apply.
+
+### Frozen-core amendments
+
+The [frozen-core policy](../self-improvement.md) adds an attended human
+amendment approval for protected or unknown changes. Its private record binds
+the exact target SHA as well as the PR URL, head SHA, and target branch.
+Routine approval here does not replace that record or authorize activation.

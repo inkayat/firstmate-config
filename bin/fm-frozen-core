@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Classify a proposed diff using the exact target commit's frozen-core policy."""
+
+import json
+import re
+import subprocess
+import sys
+
+AUTHORITY = "firstmate/frozen-core.txt"
+SHA = re.compile(r"[0-9a-f]{40}")
+PATH_ROOT = re.compile(r"[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*")
+
+
+class Unknown(Exception):
+    pass
+
+
+def git_read(repo, *args):
+    try:
+        result = subprocess.run(
+            ["git", "--no-pager", "--no-replace-objects", "--no-lazy-fetch",
+             "--no-optional-locks", "-C", repo, *args],
+            stdin=subprocess.DEVNULL, capture_output=True, check=False,
+        )
+    except OSError as error:
+        raise Unknown("cannot invoke Git") from error
+    if result.returncode or result.stderr:
+        raise Unknown(f"Git {args[0]} could not complete without errors or warnings")
+    return result.stdout
+
+
+def protected_roots(repo, target):
+    entry = git_read(repo, "ls-tree", "-r", "--full-tree", "-z", target, "--", AUTHORITY)
+    blob = re.fullmatch(rb"100(?:644|755) blob ([0-9a-f]{40})\t"
+                        + re.escape(AUTHORITY.encode()) + b"\x00", entry)
+    if not blob:
+        raise Unknown("target has no regular frozen-core authority file")
+    data = git_read(repo, "cat-file", "blob", blob[1].decode("ascii"))
+    roots = set()
+    for number, line in enumerate(data.decode("ascii").split("\n"), 1):
+        if not line or line.startswith("#"):
+            continue
+        if (not PATH_ROOT.fullmatch(line) or {".", ".."}.intersection(line.split("/"))
+                or line in roots):
+            raise Unknown(f"invalid frozen-core authority entry at line {number}")
+        roots.add(line)
+    if AUTHORITY not in roots:
+        raise Unknown("frozen-core authority must list itself")
+    return roots
+
+
+def changed_paths(repo, target, head, report):
+    for label, sha in (("target", target), ("head", head)):
+        if git_read(repo, "cat-file", "-t", sha) != b"commit\n":
+            raise Unknown(f"{label} is not a commit")
+    if git_read(repo, "rev-parse", "--is-shallow-repository") != b"false\n":
+        raise Unknown("complete local commit history is required")
+    merge_base = git_read(repo, "merge-base", "--all", target, head).decode("ascii").strip()
+    if not SHA.fullmatch(merge_base):
+        raise Unknown("target and head do not have a unique merge base")
+    report["merge_base"] = merge_base
+    # No rename detection: a rename is a deletion and an addition, so neither name is lost.
+    raw = git_read(repo, "diff-tree", "-r", "--no-commit-id", "--name-only", "-z",
+                   "--no-renames", "--no-relative", "--no-ext-diff", "--no-textconv",
+                   "--ignore-submodules=none", merge_base, head, "--")
+    if not raw:
+        return ()
+    paths = raw.decode("utf-8").split("\x00")
+    if paths.pop() or not all(paths):
+        raise Unknown("invalid Git changed-path output")
+    return paths
+
+
+def main(args):
+    report = {"status": "unknown", "protected": True, "protected_paths": []}
+    try:
+        if len(args) != 3 or not args[0] or not all(SHA.fullmatch(sha) for sha in args[1:]):
+            raise Unknown("usage: fm-frozen-core <trusted-repository> <full-target-sha> <full-head-sha>")
+        repo, target, head = args
+        report.update(target_sha=target, head_sha=head)
+        roots = protected_roots(repo, target)
+        hits = sorted(path for path in changed_paths(repo, target, head, report)
+                      if any(path == root or path.startswith(root + "/") for root in roots))
+        report.update(status="protected" if hits else "clear", protected=bool(hits), protected_paths=hits)
+    except (Unknown, UnicodeDecodeError) as error:
+        report["reason"] = str(error)
+    print(json.dumps(report))
+    return {"clear": 0, "protected": 1, "unknown": 2}[report["status"]]
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
