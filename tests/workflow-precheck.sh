@@ -360,17 +360,16 @@ expect 'new QA and review permit ship' .step ship
 expect 'without isolation the independent ship check is not run, not passed' \
   '[.deterministic.shipChecks.results.lint.status,.deterministic.shipChecks.results.lint.reason] | join(": ")' \
   'NOT_RUN: isolated launcher unavailable'
-has 'shipper must retain normal independent checks with no host fallback' "$(view .spec)" 'Do not run candidate commands on the host'
+has 'project test requirements do not authorize a ship host run' "$(view .spec)" \
+  'Do not run candidate commands on the host, including on a proposed merge, even when the project requires tests.'
 has 'the direct ship instruction defers cheap checks to its evidence policy' "$(view .instruction)" \
   'Use the ship check policy below'
 has 'direct ship is explicit about exact-head QA fallback' "$(view .spec)" \
   'recorded QA PASS stamp for this exact head'
-has 'launcher absence is disclosed, not a delivery blocker by itself' "$(view .spec)" \
-  'NOT_RUN for these cheap checks is not a pass and does not by itself block delivery.'
-has 'separately required verification remains a gate' "$(view .spec)" \
-  'Verification separately required by trusted base rules or task acceptance remains mandatory'
-lacks 'shipper is not instructed to escalate on unavailable cheap checks alone' "$(view .spec)" \
-  'report BLOCKED if required evidence is unavailable'
+has 'uncovered advisory checks are disclosed, not delivery blockers by themselves' "$(view .spec)" \
+  'Mark an uncovered advisory check NOT_RUN with the reason; it is not a pass and does not by itself block delivery.'
+has 'missing evidence blocks ship only for a mandatory check' "$(view .spec)" \
+  'If evidence for a mandatory check is missing, report BLOCKED and name what is missing.'
 verdict "$OLD"
 expect 'without isolation, stale ship approval still cannot advance' '[.step,.deliveryReady] | join(" ")' 'ship false'
 verdict "$HEAD"

@@ -402,9 +402,10 @@ rebase evidence, and Mac runner setup. Local-only and `delegated-build` do not
 use this precheck.
 
 For the code-review workflows, ship never executes candidate commands on the
-host. It uses exact-head isolated receipts first, then an exact-head QA PASS
-stamp that names the uncovered checks and their results; otherwise it reports
-`NOT_RUN`.
+host, even when the project requires tests. Ship uses exact-head isolated
+receipts or, for checks that did not run in isolation, a recorded exact-head QA
+PASS stamp that names the check and its result. Missing mandatory evidence
+blocks ship; uncovered advisory checks are `NOT_RUN` with reasons.
 
 The engine launches or steers nothing. Repository-bound runs use engine 5,
 in either review mode. Other serial runs use engine 3.

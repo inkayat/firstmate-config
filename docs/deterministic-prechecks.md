@@ -76,8 +76,10 @@ files. Include both paths in a rename when needed. Example:
 }
 ```
 
-A successful rebase with a changed base requests these checks on the rebased
-head before QA. `PASS` means a declared command ran successfully in the guest;
+The deterministic layer runs declared checks only through the approved
+isolated runner, never on the host. A successful rebase with a changed base
+requests these checks on the rebased head before QA. `PASS` means a declared
+command ran successfully in the guest;
 `FAIL` means it ran and failed. Undeclared, unstarted, timed-out, and unavailable
 checks are `NOT_RUN`, not pass. All three statuses are reported; `FAIL` and
 `NOT_RUN` are observe-only. Independent QA and review still judge the change.
@@ -85,17 +87,19 @@ checks are `NOT_RUN`, not pass. All three statuses are reported; `FAIL` and
 For repository-bound runs the engine attempts the base's `shipChecks` on
 the exact candidate head through the same isolated runner. Declare the
 project's regular cheap ship commands there (`build`, `lint`, `typecheck`,
-`test`). Ship prefers approved isolated receipts bound to the exact head.
-For a check that did not run there, including in local-only and older
-workflow runs without isolation, the recorded QA PASS stamp is sufficient
-only if it matches the exact head and names the check and its result.
-A bare or stale PASS does not prove coverage, and a QA stamp does not
-override an isolated failure. An uncovered check is `NOT_RUN` with its
-reason, not a pass and not by itself a delivery blocker. Ship never
-executes candidate commands on the host. Separately required verification,
-the conflict guard on repository-bound runs, and exact-head QA, code review,
-and any required UI and security verdicts remain mandatory. Ship receipts
-do not count as deterministic fast-check attempts.
+`test`). Ship never executes candidate commands on the host, including on a
+proposed merge, even when the project requires tests. Those requirements call
+for evidence at ship, not a host rerun. Ship prefers approved isolated receipts
+bound to the exact head. For a check that did not run there, including in
+local-only and older workflow runs without isolation, the recorded QA PASS
+stamp is sufficient only if it matches the exact head and names the check and
+its result. A bare or stale PASS does not prove coverage, and a QA stamp does
+not override an isolated FAIL. Missing mandatory evidence blocks ship; an
+uncovered advisory check is `NOT_RUN` with its reason, not a pass and not by
+itself a blocker. This does not change independent QA's execution instructions,
+including authorized host runs. The conflict guard on repository-bound runs,
+exact-head QA and code review, and any required UI and security verdicts
+remain mandatory. Ship receipts do not count as deterministic fast-check attempts.
 
 On repository-bound rounds, report committing `base`/`commit` and judged
 `commit` as full 40-character lowercase Git SHAs. An abbreviated committing

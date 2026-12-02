@@ -1028,7 +1028,10 @@ fork_view as $fork
       "\n\nReclassify the exact current head using the full current change and both scoped rebase artifacts. Apply the trusted base rules to the new context: if relevant upstream changes expose a sensitive surface, require security review even when the previous classification did not."
    else "" end) as $risk_delta_note
 | (if $ship_check_policy then
-      "\n\nShip check policy: Do not run candidate commands on the host, including on a proposed merge. Prefer approved isolated deterministic receipts for this exact head. Where a check did not run in isolation, accept only the recorded QA PASS stamp for this exact head if it names the check and its result; a bare or stale PASS does not count. A QA stamp does not replace an isolated FAIL. Otherwise mark the check NOT_RUN and list why. NOT_RUN for these cheap checks is not a pass and does not by itself block delivery. Verification separately required by trusted base rules or task acceptance remains mandatory; use approved evidence or report it missing under the normal ship verdict rules."
+      "\n\nShip check policy: Do not run candidate commands on the host, including on a proposed merge, even when the project requires tests."
+      + " Apply trusted base rules and task acceptance to determine which checks require evidence. Prefer approved isolated deterministic receipts for this exact head."
+      + " Where a check did not run in isolation, accept only the recorded QA PASS stamp for this exact head if it names the check and its result; a bare or stale PASS does not count. A QA stamp does not replace an isolated FAIL."
+      + " If evidence for a mandatory check is missing, report BLOCKED and name what is missing. Mark an uncovered advisory check NOT_RUN with the reason; it is not a pass and does not by itself block delivery."
    else "" end) as $ship_check_note
 | (if $st | special_ship then
       "\n\nAn independent ship check that ran and failed follows the normal ship verdict rules.\n" + ship_checks_text($st)
