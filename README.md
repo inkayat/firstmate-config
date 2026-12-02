@@ -506,23 +506,8 @@ repetition independently; final equals verified because there is no
 implementer or recheck stage. This proves pairing and stage plumbing, not
 role quality or any behavior of the historical code.
 
-**Proposed live entry criteria (not enforced):** With separate approval and an
-approved isolated environment, open A/A calibration for a judge only after
-admitting at least **4 independent source groups and 8 distinct first-reviewed
-commits**, including both known defects and clean controls, with no source
-group contributing more than half of the commits. Count a commit once even if
-it serves multiple cases; related runs from one change count as one source
-group. This minimum is for measuring noise and run cost, not making decisions.
-
-For a future automated recommendation, propose a higher floor of **8
-independent held-out source groups and 24 distinct first-reviewed
-defect-bearing commits**, plus independent clean controls. Exclude sources
-used to develop the candidate. Require source-aware A/A calibration and an
-adequate power assessment before relying on any effect; the counts alone are
-not enough. Prioritize automatic candidate collection immediately after Task 2,
-with human approval for admission. Task 5's gate stays in observe mode until
-the decision criteria are met and enforcement is separately approved: post the
-proposed decision to the pull request for the Captain, never merge it.
+**Proposed live entry criteria (not enforced):** [Proposed criteria for live
+replay evaluation](https://github.com/inkayat/firstmate-config/issues/63).
 
 ### Bounded internal delegation
 
