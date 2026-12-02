@@ -8,7 +8,7 @@ permissions:
 jobs:
   offline:
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -17,6 +17,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install GNU timeout on macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: |
+          brew install coreutils
+          gnubin="$(brew --prefix coreutils)/libexec/gnubin"
+          if ! "$gnubin/timeout" --version; then
+            printf 'GNU timeout unavailable at %s\n' "$gnubin/timeout" >&2
+            exit 1
+          fi
+          printf '%s\n' "$gnubin" >> "$GITHUB_PATH"
       - name: Run offline suites and selftests
         shell: bash
         run: |
