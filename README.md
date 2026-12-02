@@ -12,10 +12,14 @@ credentials and operational state stay outside this repository.
 Use a persistent standalone checkout: the installer links live commands and
 configuration back to it. **Do not install from a disposable task worktree.**
 
-Have `git`, `pi`, and `omp` on `PATH`. An unpinned installation selects
-FirstMate's experimental `hc` backend: it needs Herdr Core 0.1.14 or newer,
-`jq`, and `treehouse`. A classic `herdr` pin instead needs `herdr`, `jq`, and
-`treehouse`. See [upstream's hc setup](https://github.com/kunchenguid/firstmate/blob/main/docs/hc-backend.md#setup)
+Have `git`, `pi`, and `omp` on `PATH`, plus Python 3 for the documented
+replay and verification commands. On macOS, Apple's `/usr/bin/python3` may
+require Xcode Command Line Tools; install them with `xcode-select --install`.
+A separately installed, working Python 3 does not require Apple's tools solely
+to provide `python3`. An unpinned installation selects FirstMate's experimental
+`hc` backend: it needs Herdr Core 0.1.14 or newer, `jq`, and `treehouse`. A
+classic `herdr` pin instead needs `herdr`, `jq`, and `treehouse`. See
+[upstream's hc setup](https://github.com/kunchenguid/firstmate/blob/main/docs/hc-backend.md#setup)
 for Core installation and binary resolution. `gh` and `bun` are needed for
 full fleet behavior. Configure provider authentication in the harness you
 intend to use; this installer installs no runtime tools and stores no credentials.
