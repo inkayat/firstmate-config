@@ -149,14 +149,28 @@ classify() {
 check_dependencies() {
   local file=$1 policy=$2
   git_read cat-file blob "$target:$file" | jq_read -Rse --arg file "$file" --argjson policy "$policy" "$PATH_JQ"'
+    def shell_lines:
+      split("\n")[] | select(test("\\A[ \\t]*#") | not)
+      # Single-quoted fixture text is data; preserve double-quoted Bash words.
+      | gsub("(?<word>\"(?:[^\"\\\\]|\\\\.)*\")|\u0027[^\u0027]*\u0027"; .word // " ");
+    def repo_path:
+      split("/") | reduce .[] as $part ([];
+        if . == null then .
+        elif $part == "" or $part == "." then .
+        elif $part == ".." then if length == 0 then null else .[:-1] end
+        else . + [$part] end)
+      | select(. != null and length > 0) | join("/");
     ($file | split("/") | .[:-1] | join("/") + "/") as $dir
-    | [ (scan("\\$(SELF_ROOT|CONFIG_ROOT|FIX_SRC|SELF_DIR|ROOT)/([A-Za-z0-9._/-]+)\"")
-          | if .[0] == "SELF_DIR" then $dir + .[1] else .[1] end),
-        (scan("\\$\\(dirname \"\\$\\{BASH_SOURCE\\[0\\]\\}\"\\)/([A-Za-z0-9._/-]+)\"") | $dir + .[0]),
-        (scan("ROOT(?:[ \\t]*/[ \\t]*\"[A-Za-z0-9._/-]+\")+")
-          | [scan("\"([A-Za-z0-9._/-]+)\"") | .[0]] | join("/")),
-        (scan("(?m)^from (live_replay) import ") | $dir + .[0] + ".py")
-      ] | unique | map(select(startswith("bin/") or test("\\.(sh|py)\\z")))
+    | [ (if ($file | endswith(".py")) then
+          (scan("ROOT(?:[ \\t]*/[ \\t]*\"[A-Za-z0-9._/-]+\")+")
+            | [scan("\"([A-Za-z0-9._/-]+)\"") | .[0]] | join("/")),
+          (scan("(?m)^from (live_replay) import ") | $dir + .[0] + ".py")
+        else shell_lines
+          | (scan("\\$(SELF_ROOT|CONFIG_ROOT|FIX_SRC|SELF_DIR|ROOT)/([A-Za-z0-9._/-]+)\"")
+              | if .[0] == "SELF_DIR" then $dir + .[1] else .[1] end),
+            (scan("\\$\\(dirname \"\\$\\{BASH_SOURCE\\[0\\]\\}\"\\)/([A-Za-z0-9._/-]+)\"") | $dir + .[0])
+        end)
+      ] | map(repo_path | select(startswith("bin/") or test("\\.(sh|py)\\z"))) | unique
     | map(select(protected_by($policy.entries) | not))
     | if length == 0 then true else error($file + " references unprotected " + join(", ")) end
   ' >/dev/null
