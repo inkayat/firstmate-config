@@ -577,7 +577,7 @@ Synthetic only: a throwaway `HOME`, private local Git remotes, and inert
 harness and runtime stubs. No network, real harness or real backend is used.
 
 The frozen-core contract requires Git 2.45 or newer for `--no-lazy-fetch`
-and jq 1.6 or newer. Use trusted absolute paths; `FM_FROZEN_GIT` defaults to
+and jq 1.7.1 or newer. Use trusted absolute paths; `FM_FROZEN_GIT` defaults to
 `/usr/bin/git`.
 
 ```sh
