@@ -427,10 +427,10 @@ diff-readable trigger, the three skeptics that must fail to disprove a rule and
 the start in observe mode are the improver's checklist, not tooling.
 [`REVIEW.md`](REVIEW.md) holds this repository's diff-triggered
 checklist, read from the base branch by the risk classifier, QA and reviewer.
-The [frozen-core policy](firstmate/self-improvement.md) defines which paths
-self-improvement cannot change, how a human-directed amendment is approved,
-and why Task 5 stays observation-only until its owner-verified prerequisites
-are met. The checker reads the exact target commit's protected-path list.
+The [frozen-core policy](firstmate/self-improvement/README.md) defines which
+paths self-improvement cannot change and the attended approval required for
+an amendment. The automated gate stays observation-only until its owner
+verifies the enforcement prerequisites.
 
 `tests/evals.sh` scores each role or workflow change offline against fixtures of
 past failure patterns. Test and tuning may share a family, but not a source
@@ -570,7 +570,7 @@ bash tests/roles.sh          # role lint, structure, skills inventory, handoff e
 bash tests/workflows.sh      # schema, block parsers, engine sequences, forcing rule, army check, retro records
 bash tests/retro.sh          # bin/fm-retro: record, report, propose, eval
 bash tests/evals.sh          # failure-pattern evals, replay baseline, the self-improvement loop on a fixture
-python3 -B tests/frozen_core_test.py  # frozen-core classification on synthetic Git objects
+FM_FROZEN_JQ=/absolute/path/to/jq /bin/bash -p tests/frozen-core.sh  # synthetic Git objects
 python3 -B tests/evals/live/live_replay_test.py  # paired synthetic replay through the frozen scorer
 python3 -B tests/evals/live/variant_replay_test.py  # role/skill pairs, pinned local Git fixtures and verifier stubs
 ```

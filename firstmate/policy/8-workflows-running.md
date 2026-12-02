@@ -218,10 +218,10 @@ through a normal PR by a worker, approved by a human, never auto-applied and
 never by editing a role from inside a running task. `tests/evals.sh` scores each
 role or workflow change against fixtures of past failure patterns.
 
-The [frozen-core policy](../self-improvement.md) governs protected and
-unknown changes and the Task 5 enforcement prerequisites. Neither ordinary
-workflow approval nor the gate escape above can authorize a frozen-core
-amendment or enable Task 5 enforcement.
+The [frozen-core policy](../self-improvement/README.md) governs protected and
+unknown changes and the automated gate's enforcement prerequisites. Neither
+ordinary workflow approval nor the gate escape above can authorize a
+frozen-core amendment or enable enforcement.
 
 Routine workflow edits belong in JSON under `workflows/`, checked with
 `bin/fm-workflow validate` and `check`. Swapping the

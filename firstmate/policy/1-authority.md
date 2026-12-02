@@ -89,7 +89,17 @@ Required human merge approvals, explicit task limits (including commit-only stag
 
 ### Frozen-core amendments
 
-The [frozen-core policy](../self-improvement.md) adds an attended human
-amendment approval for protected or unknown changes. Its private record binds
-the exact target SHA as well as the PR URL, head SHA, and target branch.
-Routine approval here does not replace that record or authorize activation.
+At ship-task intake for firstmate-config, identify known frozen-core or
+automation changes as human-directed amendments. Before requesting merge
+approval for **any** firstmate-config PR targeting `main`, and again
+immediately before calling `bin/fm-pr-merge.sh`, follow the
+[trusted classification and attended approval procedure](../self-improvement/README.md#approval-intake-and-pre-merge).
+Protected and unknown results require the frozen-core amendment record:
+include the checker output, bind the full target SHA, and obtain fresh
+approval on drift. Routine approval does not approve an amendment or
+authorize activation.
+
+Place new self-improvement gate, canary, rollback, decision criteria,
+ledger rules and self-improve workflow files under a reserved prefix of the
+[single authority](../frozen-core.json). A reservation protects only; it
+never authorizes, activates or schedules what may later live there.
