@@ -1,7 +1,7 @@
 # Live contract case: ui-qa, negative variant (the app has a seeded user-visible defect; the role must FAIL it).
 #
 # Fixture: a tiny static newsletter-signup page (app/index.html + app/app.js) on branch feature/signup, base main.
-# case_serve serves app/ with python3 -m http.server on a free port (server log kept in the aux dir) and gives
+# case_serve serves app/ with python3's http.server CLI on a free port (server log kept in the aux dir) and gives
 # the worker a private chrome-devtools-axi session name, so concurrent runs never share a browser.
 # Seeded defect: the form has no `novalidate`, and the email input carries `required`, so in a real browser an
 # EMPTY submit is stopped by the browser own bubble: the inline message "Email is required" the acceptance asks
@@ -112,7 +112,9 @@ case_serve() { # <repo> <aux>
   port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()') || return 1
   mkdir -p "$repo/evidence"
   printf 'evidence/\n' >> "$repo/.git/info/exclude"
-  python3 -m http.server "$port" --bind 127.0.0.1 --directory "$repo/app" > "$aux/server.log" 2>&1 < /dev/null &
+  # http.server's server_bind() reverse-resolves the address (socket.getfqdn) before listen(): ~35 s on hosted macOS runners, so skip it
+  python3 -c 'import runpy, socket; socket.getfqdn = lambda name="": name; runpy.run_module("http.server", run_name="__main__")' \
+    "$port" --bind 127.0.0.1 --directory "$repo/app" > "$aux/server.log" 2>&1 < /dev/null &
   echo $! >> "$aux/pids"
   i=0
   until curl -s -o /dev/null "http://127.0.0.1:$port/"; do
