@@ -49,8 +49,9 @@ PATH_JQ='
     if . == "" then []
     elif endswith("\u0000") then split("\u0000")[:-1]
     else error("unterminated Git path stream") end;
+  def comparable_path: test("\\A[ -~]+\\z") and (contains("\\") | not) and components;
   def paths:
-    records | if all(.[]; test("\\A[ -~]+\\z") and (contains("\\") | not) and components)
+    records | if all(.[]; comparable_path)
       then . else error("ambiguous or unsupported Git path") end;
   def covers($entry):
     ascii_downcase as $path | ($entry.path | ascii_downcase) as $root
@@ -111,8 +112,22 @@ commit_object() {
   kind=$(git_read cat-file -t "$1") && [[ $kind == commit ]]
 }
 
+diff_entries() {
+  # With rename detection off, each endpoint is observed as an add or delete.
+  git_read diff-tree -r --no-commit-id --name-status -z --no-renames --no-relative \
+    --no-ext-diff --no-textconv --ignore-submodules=none "$1" "$2" -- \
+    | jq_read -Rsce "$PATH_JQ"'
+      records as $fields
+      | if ($fields | length % 2) != 0 then error("incomplete Git diff record")
+        else [range(0; ($fields | length); 2) as $i | {kind:$fields[$i], path:$fields[$i + 1]}]
+        end
+      | if all(.[]; (.kind | IN("A","D","M","T")) and (.path | comparable_path))
+        then . else error("ambiguous or unsupported Git diff record") end
+    '
+}
+
 classify() {
-  local target_rule old_rule history result
+  local target_rule old_rule history changes result target_changes uncertainty
   commit_object "$target" || unknown 'target commit unavailable'
   commit_object "$head" || unknown 'head commit unavailable'
   history=$(git_read rev-parse --is-shallow-repository) || unknown 'cannot determine Git history completeness'
@@ -125,13 +140,12 @@ classify() {
   if [[ $merge_base != "$target" ]]; then
     old_rule=$(load_policy "$merge_base" merge-base) || { printf '%s\n' "$old_rule"; exit 2; }
   fi
-  # With rename detection off, each endpoint is observed as an add or delete.
-  result=$(git_read diff-tree -r --no-commit-id --name-only -z --no-renames --no-relative \
-    --no-ext-diff --no-textconv --ignore-submodules=none "$merge_base" "$head" -- \
-    | jq_read -Rsc --arg target "$target" --arg head "$head" --arg base "$merge_base" \
-      --argjson target_rule "$target_rule" --argjson old_rule "$old_rule" "$PATH_JQ"'
+  changes=$(diff_entries "$merge_base" "$head") || unknown 'could not classify the Git path comparison'
+  [[ $changes != '[]' ]] || exit 0
+  result=$(jq_read -nc --arg target "$target" --arg head "$head" --arg base "$merge_base" \
+      --argjson target_rule "$target_rule" --argjson old_rule "$old_rule" --argjson changes "$changes" "$PATH_JQ"'
       ($target_rule.entries + $old_rule.entries | unique_by([.path,.match,.categories])) as $rules
-      | [paths | sort[] | . as $path
+      | [$changes | map(.path) | sort[] | . as $path
          | [$rules[] | . as $rule | select($path | covers($rule)) | {path,match,categories}] as $rules
          | select($rules | length > 0) | {path:$path,rules:$rules}] as $matches
       | if ($matches | length) == 0 then empty else
@@ -139,9 +153,26 @@ classify() {
            protected_paths:[$matches[].path], matches:$matches}
         end
     ') || unknown 'could not classify the Git path comparison'
-  [[ -n $result ]] || exit 0
-  printf '%s\n' "$result"
-  exit 1
+  if [[ -n $result ]]; then
+    printf '%s\n' "$result"
+    exit 1
+  fi
+
+  [[ $merge_base != "$target" ]] || exit 0
+  target_changes=$(diff_entries "$merge_base" "$target") || unknown 'could not compare the trusted target paths'
+  [[ $target_changes != '[]' ]] || exit 0
+  # Without a merge preview, deletions can be file or directory moves.
+  uncertainty=$(jq_read -nr --argjson changes "$changes" --argjson target_changes "$target_changes" '
+    def overlaps($left; $right):
+      ($left | ascii_downcase) as $a | ($right | ascii_downcase) as $b
+      | $a == $b or ($a | startswith($b + "/")) or ($b | startswith($a + "/"));
+    if any($target_changes[]; .kind == "D" or .kind == "T") then "the trusted target removed or changed the type of a path"
+    elif any($changes[]; .path as $path | any($target_changes[]; overlaps($path; .path)))
+      then "the proposed and trusted target changes overlap"
+    else empty end
+  ') || unknown 'could not establish integration scope'
+  [[ -z $uncertainty ]] || unknown "uncertain integration scope: $uncertainty"
+  exit 0
 }
 
 # Tripwire for direct tracked dependencies in the existing judge idioms, not a

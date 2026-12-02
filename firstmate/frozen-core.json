@@ -18,6 +18,7 @@
     {"path": "tests/retro.sh", "match": "exact", "categories": ["scorer"], "why": "Scorer contract tests"},
     {"path": ".gitattributes", "match": "basename", "categories": ["integrity"], "why": "Git attributes can affect materialized judge files"},
     {"path": "REVIEW.md", "match": "exact", "categories": ["approval-authority", "gate"], "why": "Base-read review and risk rules"},
+    {"path": "firstmate/primary-policy.md", "match": "exact", "categories": ["approval-authority"], "why": "Binds policy sections to the files and timing the Captain uses"},
     {"path": "firstmate/policy/1-authority.md", "match": "exact", "categories": ["approval-authority"], "why": "Human merge and amendment approval"},
     {"path": "firstmate/policy/7-completion.md", "match": "exact", "categories": ["approval-authority"], "why": "Scope and limits of verification evidence"},
     {"path": "firstmate/policy/8-workflows-running.md", "match": "exact", "categories": ["approval-authority", "gate", "self-improve-workflow", "canary-rollback"], "why": "Approval tiers, observation and enforcement, and self-improvement"},

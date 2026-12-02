@@ -18,12 +18,23 @@ prefix. An entry point includes anything that schedules or triggers
 
 ## Approval intake and pre-merge
 
-At merge-approval intake for every firstmate-config PR targeting `main`,
-and immediately before invoking FirstMate's `bin/fm-pr-merge.sh`, read the
-live canonical PR URL, target branch, and full lowercase 40-hex target and
-head SHAs from the forge. Use a trusted local object store containing both
-commits. Run the exact target's checker blob, not a head or working-copy
-file. For example, after verifying the target entry is a regular blob:
+**Independent reviewers** work from the handed diff, brief, and trusted
+base authority. Under R-13, check visible protected paths, authorized
+amendment scope, reserved placement, and whether the diff grants automation
+new authority. An operator-supplied trusted classification can add evidence
+if it is bound to the reviewed change. Do not fetch live forge state,
+require a finished PR body, or request private approval records to issue a
+review verdict. Exact-head QA, review, and security evidence precede the
+attended approval; they do not grant it.
+
+**The attended release/merge operator** verifies the final PR body and
+approval record. At merge-approval intake for every firstmate-config PR
+targeting `main`, and immediately before invoking FirstMate's
+`bin/fm-pr-merge.sh`, read the live canonical PR URL, target branch, and full
+lowercase 40-hex target and head SHAs from the forge. Use a trusted local
+object store containing both commits. Run the exact target's checker blob,
+not a head or working-copy file. For example, after verifying the target
+entry is a regular blob:
 
 ```sh
 checker=$(/usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
@@ -40,9 +51,16 @@ support `--no-lazy-fetch`; the local history must be complete.
 
 `touched` reads the target policy and, if present, the unique merge base's
 policy. It checks the merge-base-to-head path diff against their union.
-Renames are checked as deletions and additions. It never uses the head's
-policy or executes head content. It does not check out, fetch, compute a
-merge preview, or write repository or approval state.
+Known protected paths are reported even when the branches diverged. Before
+returning clear for a nonempty topic diff, it checks what changed on the
+trusted target since the merge base. A target-side deletion or type change
+may be a file or directory move; an overlapping path may require an
+integration decision. Both are unknown without a merge preview, even if a
+particular move turns out to be unrelated. Update the proposed head against
+the live target and recheck, or handle the unknown as a protected amendment.
+Direct renames are checked as deletions and additions. The checker never
+uses the head's policy or executes head content. It does not check out,
+fetch, compute a merge preview, or write repository or approval state.
 
 - **0:** no protected path touched; stdout is empty. This is classification,
   not safety, eligibility or approval.
@@ -53,12 +71,15 @@ merge preview, or write repository or approval state.
   objects, and indeterminate diffs are unknown. An absent merge-base
   authority is allowed for history before the policy existed.
 
-At either attended check, exit 1 or 2 is a **frozen-core amendment**. Record
-the result and evidence, and obtain the exact approval below. R-13 also
-requires an amendment for changes that install, schedule, invoke, or
-configure merge, revert, approval, or self-improvement automation, even
-when the changed files do not match a path. Apply this review judgment
-before intake or merge; it adds no automated enforcement here.
+At either attended check, exit 1 or 2 is a **frozen-core amendment**. The
+operator verifies that the PR body names it as such and includes the trusted
+checker output (or the attended bootstrap finding). Record the evidence
+and obtain the exact approval below; do not put the private record in the
+PR. R-13 also covers changes that install, schedule, invoke, or configure
+merge, revert, approval, or self-improvement automation, even without a
+path match. The operator carries that independent review evidence forward
+and applies the amendment procedure before merge. This is not automated
+enforcement.
 
 **Bootstrap:** When introducing the authority and checker, the trusted
 target cannot provide them. Treat the change as a high-tier amendment and

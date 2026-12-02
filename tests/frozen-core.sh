@@ -70,6 +70,7 @@ unknown 'head commit'
 
 # Approved categories and named dependencies cannot quietly leave the authority.
 protected=( "$LIST" REVIEW.md bin/fm-frozen-core bin/fm-retro bin/fm-workflow bin/fm-role-handoff
+  firstmate/primary-policy.md
   firstmate/fm-roles-lib.sh firstmate/policy/1-authority.md firstmate/policy/7-completion.md
   firstmate/policy/8-workflows-running.md roles/improver/ROLE.md roles/manifest.json
   tests/evals.sh tests/evals/baseline.txt tests/evals/replay-integrity.sh tests/evals/cases/sample/case.json
@@ -86,9 +87,9 @@ head=$(commit_fixture 'revise core notes')
 touched 1 "$base" "$head"
 paths "${protected[@]}"
 
-# Fresh paths beneath reserved prefixes, a case variant, nested metadata, and rename endpoints.
+# Reserved paths, nested metadata, and rename endpoints.
 git_fixture checkout -qb reorganize "$base"
-reserved=( .github/CODEOWNERS .github/workflows/notes.yml Workflows/Self-Improve-notes.json
+reserved=( .github/CODEOWNERS .github/workflows/notes.yml
   bin/fm-self-improve-check firstmate/self-improvement/guide.md tests/self-improve-live.sh
   docs/.gitattributes docs/CODEOWNERS )
 for name in "${reserved[@]}"; do put "$name"; done
@@ -103,6 +104,17 @@ paths "${reserved[@]}" 'tests/evals/moved notes.txt' tests/evals/old.txt tests/e
 mode=$(commit_fixture 'mark an inert fixture file executable')
 touched 1 "$head" "$mode"
 paths bin/fm-retro
+
+# Build the case variant from Git objects, without passing it through the worktree.
+case_index() { GIT_INDEX_FILE="$T/case.index" git_fixture -c core.ignorecase=false "$@"; }
+case_path=Workflows/Self-Improve-notes.json
+case_blob=$(printf 'fixture workflow notes\n' | git_fixture hash-object -w --stdin)
+case_index read-tree "$base"
+case_index update-index --add --cacheinfo "100644,$case_blob,$case_path"
+case_tree=$(case_index write-tree)
+case_head=$(git_fixture commit-tree "$case_tree" -p "$base" -m 'record mixed-case workflow notes')
+touched 1 "$base" "$case_head"
+paths "$case_path"
 
 # A natural policy revision on main and a topic forked from the earlier policy.
 rule='{"path":"docs/earlier.txt","match":"exact","categories":["integrity"],"why":"fixture record"}'
@@ -133,6 +145,20 @@ put 'docs/café.txt'
 unicode=$(commit_fixture 'add ordinary café notes')
 touched 2 "$head" "$unicode"
 unknown 'Git path comparison'
+
+# Ordinary target reorganization requires an updated topic before a clear answer.
+git_fixture checkout -qb reorganized-target "$earlier"
+git_fixture mv docs/ordinary.txt docs/archive.txt
+reorganized=$(commit_fixture 'archive ordinary notes on the target')
+touched 2 "$reorganized" "$head"
+unknown 'integration scope'
+touched 0 "$reorganized" "$earlier"
+
+git_fixture checkout -qb concurrent-notes "$earlier"
+put tests/evals-neighbor/notes.txt 'different ordinary notes'
+concurrent=$(commit_fixture 'add ordinary notes at the same path on the target')
+touched 2 "$concurrent" "$head"
+unknown 'integration scope'
 
 # Missing old policy (valid bootstrap), invalid old policy, normal input failures.
 touched 0 "$base" "$before"
