@@ -199,7 +199,12 @@ class VariantReplayTest(unittest.TestCase):
         self.assertFalse((self.scratch / "symlink-result/summary.json").exists())
 
     def test_refuses_unsupported_regular_fixture_filename(self):
-        name = "draft[1].txt"
+        self.assert_fixture_filename_refused("draft[1].txt")
+
+    def test_refuses_regular_fixture_filename_ending_in_dot(self):
+        self.assert_fixture_filename_refused("draft.")
+
+    def assert_fixture_filename_refused(self, name):
         (self.repo / name).write_text("ordinary draft text\n", encoding="utf-8")
         git(self.repo, "add", "--", name)
         commit_fixture(self.repo, "draft with an unsupported filename")
