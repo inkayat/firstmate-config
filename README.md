@@ -586,7 +586,7 @@ bash tests/workflows.sh      # schema, block parsers, engine sequences, forcing 
 bash tests/workflow-precheck.sh # direct workflow, local Git and canned runner
 bash tests/retro.sh          # bin/fm-retro: record, report, propose, eval
 bash tests/evals.sh          # failure-pattern evals, replay baseline, the self-improvement loop on a fixture
-FM_FROZEN_JQ=/absolute/path/to/jq /bin/bash -p tests/frozen-core.sh  # synthetic Git objects
+FM_FROZEN_JQ=/absolute/path/to/jq /bin/bash -p tests/frozen-core.sh  # tracked tree and synthetic Git objects
 python3 -B tests/evals/live/live_replay_test.py  # paired synthetic replay through the frozen scorer
 python3 -B tests/evals/live/variant_replay_test.py  # role/skill pairs, pinned local Git fixtures and verifier stubs
 ```

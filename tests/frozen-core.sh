@@ -1,5 +1,5 @@
 #!/bin/bash -p
-# Synthetic Git object fixtures only. No fixture program is executed.
+# Check the tracked tree and synthetic Git objects. No fixture program is executed.
 set -eu
 ROOT=$(cd "${BASH_SOURCE[0]%/*}/.." && pwd -P)
 GIT=${FM_FROZEN_GIT:-/usr/bin/git}
@@ -40,6 +40,10 @@ unknown() {
   "$JQ" -e --arg reason "$1" '.status == "unknown" and .protected and (.reason | contains($reason))' \
     <<< "$result" >/dev/null || fail "expected unknown ($1): $result"
 }
+
+# The inventory and dependency tripwires must accept the actual tracked tree.
+run 0 check --root "$ROOT"
+[[ $result == *'bin/fm-role-handoff: present'* ]] || fail 'tracked judge inventory not reported'
 
 /bin/mkdir "$repo"
 git_fixture init -q --template= --object-format=sha1
@@ -172,10 +176,12 @@ run 2 check --root "$repo"
 [[ $(<"$T/diagnostic") == *'unprotected reserved-name path: docs/rollback-notes.md'* ]] || fail 'path tripwire not reported'
 git_fixture rm -q docs/rollback-notes.md
 put lib/format-notes.sh
-put bin/fm-retro '. "$SELF_ROOT/lib/format-notes.sh"'
+put lib/render-date.sh
+put bin/fm-retro $'. "$SELF_ROOT/lib/format-notes.sh"\n. "$SELF_DIR/../lib/render-date.sh"'
 commit_fixture 'declare a local formatting dependency' >/dev/null
 run 2 check --root "$repo"
-[[ $(<"$T/diagnostic") == *'bin/fm-retro references unprotected lib/format-notes.sh'* ]] || fail 'dependency tripwire not reported'
+[[ $(<"$T/diagnostic") == *'bin/fm-retro references unprotected lib/format-notes.sh, lib/render-date.sh'* ]] \
+  || fail 'dependency tripwire did not name both real references'
 
 # Complete ordinary histories are required, even when both input objects are present.
 git_fixture -c advice.detachedHead=false clone -q --depth=1 "file://$repo" "$T/shallow"
