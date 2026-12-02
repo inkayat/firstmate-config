@@ -576,6 +576,10 @@ Project instructions outrank global defaults.
 Synthetic only: a throwaway `HOME`, private local Git remotes, and inert
 harness and runtime stubs. No network, real harness or real backend is used.
 
+The frozen-core contract requires Git 2.45 or newer for `--no-lazy-fetch`
+and jq 1.6 or newer. Use trusted absolute paths; `FM_FROZEN_GIT` defaults to
+`/usr/bin/git`.
+
 ```sh
 bash tests/install-launch.sh
 bash tests/update.sh
@@ -586,7 +590,8 @@ bash tests/workflows.sh      # schema, block parsers, engine sequences, forcing 
 bash tests/workflow-precheck.sh # direct workflow, local Git and canned runner
 bash tests/retro.sh          # bin/fm-retro: record, report, propose, eval
 bash tests/evals.sh          # failure-pattern evals, replay baseline, the self-improvement loop on a fixture
-FM_FROZEN_JQ=/absolute/path/to/jq /bin/bash -p tests/frozen-core.sh  # tracked tree and synthetic Git objects
+FM_FROZEN_GIT=/absolute/path/to/git FM_FROZEN_JQ=/absolute/path/to/jq \
+  /bin/bash -p tests/frozen-core.sh  # tracked tree and synthetic Git objects
 python3 -B tests/evals/live/live_replay_test.py  # paired synthetic replay through the frozen scorer
 python3 -B tests/evals/live/variant_replay_test.py  # role/skill pairs, pinned local Git fixtures and verifier stubs
 ```

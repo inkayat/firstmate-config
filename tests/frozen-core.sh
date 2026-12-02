@@ -41,6 +41,27 @@ unknown() {
     <<< "$result" >/dev/null || fail "expected unknown ($1): $result"
 }
 
+# Version refusal must happen before the chosen Git is asked to read the repository.
+version_git="$T/git-version-fixture"
+/bin/cat > "$version_git" <<'GIT'
+#!/bin/bash -p
+if [[ $# == 1 && $1 == --version ]]; then
+  exec /bin/cat "$0.version"
+fi
+: > "$0.repository-access"
+exit 1
+GIT
+/bin/chmod +x "$version_git"
+reject_git_version() {
+  printf '%s\n' "$1" > "$version_git.version"
+  FM_FROZEN_GIT="$version_git" run 2 check --root "$ROOT"
+  unknown "$2"
+  [[ ! -e $version_git.repository-access ]] || fail 'version refusal accessed the repository'
+}
+reject_git_version 'git version 2.44.0' 'Git 2.45+ required; found git version 2.44.0'
+reject_git_version 'git version 2.44.3 (Apple Git-157)' 'Git 2.45+ required; found git version 2.44.3 (Apple Git-157)'
+reject_git_version 'unknown development build' 'Git 2.45+ required; unrecognized Git version'
+
 # The inventory and dependency tripwires must accept the actual tracked tree.
 run 0 check --root "$ROOT"
 [[ $result == *'bin/fm-role-handoff: present'* ]] || fail 'tracked judge inventory not reported'

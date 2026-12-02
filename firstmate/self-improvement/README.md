@@ -46,8 +46,9 @@ checker=$(/usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C \
 ```
 
 Supply absolute paths to trusted Git and jq executables, not programs found
-in the candidate tree. Use Bash 3.2 or newer and jq 1.6 or newer. Git must
-support `--no-lazy-fetch`; the local history must be complete.
+in the candidate tree. Use Bash 3.2 or newer, Git 2.45 or newer for
+[`--no-lazy-fetch`](https://git-scm.com/docs/git/2.45.0), and jq 1.6 or newer.
+The local history must be complete.
 
 `touched` reads the target policy and, if present, the unique merge base's
 policy. It checks the merge-base-to-head path diff against their union.

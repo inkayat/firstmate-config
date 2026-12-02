@@ -11,14 +11,18 @@ JQ=${FM_FROZEN_JQ:-}
 repo=.
 target='' head='' merge_base=''
 
+git_binary() {
+  /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C GIT_CONFIG_NOSYSTEM=1 \
+    GIT_CONFIG_GLOBAL=/dev/null GIT_GRAFT_FILE=/dev/null GIT_ALLOW_PROTOCOL= \
+    "$GIT" "$@" </dev/null
+}
+
 # Preserve stdout byte-for-byte, including NULs, but never accept Git warnings.
 git_read() {
   local diagnostic rc
   diagnostic=$(
-    /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C GIT_CONFIG_NOSYSTEM=1 \
-      GIT_CONFIG_GLOBAL=/dev/null GIT_GRAFT_FILE=/dev/null GIT_ALLOW_PROTOCOL= \
-      "$GIT" --no-pager --no-replace-objects --no-lazy-fetch --no-optional-locks \
-      -C "$repo" "$@" </dev/null 2>&1 1>&3
+    git_binary --no-pager --no-replace-objects --no-lazy-fetch --no-optional-locks \
+      -C "$repo" "$@" 2>&1 1>&3
     rc=$?
     printf .
     exit "$rc"
@@ -40,6 +44,16 @@ unknown() {
     printf '%s\n' '{"status":"unknown","protected":true,"protected_paths":[],"reason":"could not emit detailed report"}'
   fi
   exit 2
+}
+
+require_git_version() {
+  local version format major minor
+  version=$(git_binary --version 2>&1) || unknown 'Git 2.45+ required; could not read selected Git version'
+  format='^git version ([0-9]{1,3})\.([0-9]{1,3})\.[0-9]+( \(Apple Git-[0-9]+(\.[0-9]+)*\))?$'
+  [[ $version =~ $format ]] || unknown "Git 2.45+ required; unrecognized Git version: $version"
+  major=$((10#${BASH_REMATCH[1]}))
+  minor=$((10#${BASH_REMATCH[2]}))
+  (( major > 2 || (major == 2 && minor >= 45) )) || unknown "Git 2.45+ required; found $version"
 }
 
 # Shared by trusted-policy validation, diff classification and the inventory check.
@@ -245,10 +259,12 @@ case ${1:-} in
     [[ $# == 3 || ( $# == 5 && $4 == --repo && -n $5 ) ]] || unknown 'usage: fm-frozen-core touched <target> <head> [--repo DIR]'
     [[ $2 =~ $sha_pattern && $3 =~ $sha_pattern ]] || unknown 'target and head must be full lowercase commit SHAs'
     target=$2 head=$3 repo=${5:-.}
+    require_git_version
     classify ;;
   check)
     [[ $# == 1 || ( $# == 3 && $2 == --root && -n $3 ) ]] || unknown 'usage: fm-frozen-core check [--root DIR]'
     repo=${3:-.}
+    require_git_version
     check_inventory ;;
   *) unknown 'usage: fm-frozen-core check | touched' ;;
 esac
