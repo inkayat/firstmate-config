@@ -21,8 +21,9 @@ git_binary() {
 git_read() {
   local diagnostic rc
   diagnostic=$(
-    git_binary --no-pager --no-replace-objects --no-lazy-fetch --no-optional-locks \
-      -C "$repo" "$@" 2>&1 1>&3
+    # Git emits this advice even when the isolated graft file is empty.
+    git_binary -c advice.graftFileDeprecated=false \
+      --no-pager --no-replace-objects --no-lazy-fetch --no-optional-locks -C "$repo" "$@" 2>&1 1>&3
     rc=$?
     printf .
     exit "$rc"
