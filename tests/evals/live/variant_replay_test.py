@@ -19,6 +19,11 @@ def git(repo, *args):
     return subprocess.check_output(["git", "-C", repo, *args], env=env, stderr=subprocess.PIPE).strip().decode()
 
 
+def commit_fixture(repo, message, *args):
+    git(repo, "-c", "commit.gpgsign=false", "-c", "user.name=Replay", "-c", "user.email=test@example.invalid",
+        "commit", "--quiet", *args, "-m", message)
+
+
 def synthetic_inputs(scratch):
     repo = scratch / "source-private"
     repo.mkdir()
@@ -29,12 +34,10 @@ def synthetic_inputs(scratch):
     (repo / "note.sh").chmod(0o755)
     git(repo, "add", ".")
     git(repo, "update-index", "--chmod=+x", "note.sh")
-    git(repo, "-c", "commit.gpgsign=false", "-c", "user.name=Replay", "-c", "user.email=test@example.invalid",
-        "commit", "--quiet", "-m", "first review")
+    commit_fixture(repo, "first review")
     first = git(repo, "rev-parse", "HEAD")
     (repo / "worksheet.txt").write_text("later fix, not the fixture\n", encoding="utf-8")
-    git(repo, "-c", "commit.gpgsign=false", "-c", "user.name=Replay", "-c", "user.email=test@example.invalid",
-        "commit", "--quiet", "-am", "later fix")
+    commit_fixture(repo, "later fix", "-a")
     bundle = scratch / "source-private.bundle"
     git(repo, "bundle", "create", bundle, "HEAD")
     case = scratch / "case-private.json"
@@ -101,15 +104,53 @@ class VariantReplayTest(unittest.TestCase):
             self.assertEqual([f["id"] for f in output["verified"]], expected)
             self.assertEqual(output["final"], output["verified"])
 
+    def test_role_text_alone_changes_stub_outcome(self):
+        skills = (self.scratch / "control/SKILL.md").read_bytes()
+        (self.scratch / "treatment/SKILL.md").write_bytes(skills)
+        role = (self.scratch / "control/ROLE.md").read_text(encoding="utf-8") + CANARY
+        (self.scratch / "treatment/ROLE.md").write_text(role, encoding="utf-8")
+
+        result = self.cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.private("treatment/variant.json")["role"], role)
+        for arm, expected in (("control", []), ("treatment", ["REVIEW-1"])):
+            output = self.private(f"{arm}/rep-1/outputs/case.json")
+            self.assertEqual([finding["id"] for finding in output["verified"]], expected)
+
+    def test_removing_worksheet_from_pinned_fixture_changes_stub_outcome(self):
+        git(self.repo, "rm", "worksheet.txt")
+        commit_fixture(self.repo, "fixture without a worksheet")
+        git(self.repo, "bundle", "create", self.bundle, "HEAD")
+
+        with_worksheet = self.cli()
+        self.assertEqual(with_worksheet.returncode, 0, with_worksheet.stderr)
+        output = self.private("treatment/rep-1/outputs/case.json")
+        self.assertEqual([finding["id"] for finding in output["verified"]], ["REVIEW-1"])
+
+        metadata = json.loads(self.case.read_bytes())
+        metadata["first_reviewed"] = git(self.repo, "rev-parse", "HEAD")
+        self.case.write_text(json.dumps(metadata), encoding="utf-8")
+        without = self.scratch / "without-worksheet"
+        result = self.cli(out=without)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((without / "private/fixture/worksheet.txt").exists())
+        output = json.loads((without / "private/treatment/rep-1/outputs/case.json").read_bytes())
+        self.assertEqual([finding["id"] for finding in output["raw"]], ["REVIEW-2"])
+        self.assertEqual(output["verified"], [])
+
     def test_unavailable_or_noncommit_pin_has_no_public_result(self):
         metadata = json.loads(self.case.read_bytes())
-        for sha in ("f" * 40, git(self.repo, "rev-parse", "HEAD:worksheet.txt"), self.first[:10], 8 * 10**39):
+        missing_commit = "bundle does not contain the exact first-reviewed commit"
+        invalid_sha = "case needs a full first-reviewed commit SHA"
+        for sha, diagnostic in (("f" * 40, missing_commit),
+                                (git(self.repo, "rev-parse", "HEAD:worksheet.txt"), missing_commit),
+                                (self.first[:10], invalid_sha), (8 * 10**39, invalid_sha)):
             with self.subTest(sha=sha):
                 self.case.write_text(json.dumps(dict(metadata, first_reviewed=sha)), encoding="utf-8")
                 out = self.scratch / f"result-{str(sha)[:10]}"
                 result = self.cli(out=out)
                 self.assertEqual(result.returncode, 1, result.stderr)
-                self.assertIn("first-reviewed", result.stderr)
+                self.assertIn(diagnostic, result.stderr)
                 self.assertNotIn(str(sha), result.stderr)
                 self.assertNotIn(str(self.scratch), result.stderr)
                 self.assertFalse((out / "summary.json").exists())
@@ -147,8 +188,7 @@ class VariantReplayTest(unittest.TestCase):
         role.write_text("# Safe role\n", encoding="utf-8")
         (self.repo / "linked.txt").symlink_to(self.scratch / "control/ROLE.md")
         git(self.repo, "add", "linked.txt")
-        git(self.repo, "-c", "commit.gpgsign=false", "-c", "user.name=Replay", "-c", "user.email=test@example.invalid",
-            "commit", "--quiet", "-m", "inadmissible tree")
+        commit_fixture(self.repo, "inadmissible tree")
         git(self.repo, "bundle", "create", self.bundle, "HEAD")
         self.case.write_text(json.dumps({"id": "private", "set": "control",
                                         "first_reviewed": git(self.repo, "rev-parse", "HEAD")}), encoding="utf-8")
@@ -157,6 +197,45 @@ class VariantReplayTest(unittest.TestCase):
         self.assertIn("unsafe tree entry", result.stderr)
         self.assertNotIn("linked.txt", result.stderr)
         self.assertFalse((self.scratch / "symlink-result/summary.json").exists())
+
+    def test_refuses_unsupported_regular_fixture_filename(self):
+        name = "draft[1].txt"
+        (self.repo / name).write_text("ordinary draft text\n", encoding="utf-8")
+        git(self.repo, "add", "--", name)
+        commit_fixture(self.repo, "draft with an unsupported filename")
+        git(self.repo, "bundle", "create", self.bundle, "HEAD")
+        self.case.write_text(json.dumps({"id": "private", "set": "control",
+                                        "first_reviewed": git(self.repo, "rev-parse", "HEAD")}), encoding="utf-8")
+
+        result = self.cli()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("unsafe tree entry: unsupported path", result.stderr)
+        self.assertNotIn(name, result.stderr)
+        self.assertFalse((self.out / "summary.json").exists())
+
+    def assert_variant_refused(self, *args):
+        result = self.cli(*args)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("invalid variant input: supply a ROLE.md and regular UTF-8 skill files", result.stderr)
+        self.assertNotIn(str(self.scratch), result.stderr)
+        self.assertFalse(self.out.exists())
+
+    def test_refuses_variant_through_linked_directory(self):
+        supplied = self.scratch / "treatment"
+        real = supplied.rename(self.scratch / "actual-treatment")
+        supplied.symlink_to(real, target_is_directory=True)
+        self.assert_variant_refused()
+
+    def test_refuses_incorrect_role_filename(self):
+        supplied = (self.scratch / "treatment/ROLE.md").rename(self.scratch / "treatment/role-notes.md")
+        self.assert_variant_refused("--treatment-role", supplied)
+
+    def test_refuses_oversized_or_null_containing_skill_text(self):
+        skill = self.scratch / "treatment/SKILL.md"
+        for label, contents in (("oversized", b"x" * (1024 * 1024 + 1)), ("NUL", b"# Skill\x00\n")):
+            with self.subTest(kind=label):
+                skill.write_bytes(contents)
+                self.assert_variant_refused()
 
     def test_repeat_refusals_do_not_claim_output(self):
         for count in ("0", "-1", "11", "1.5", "oops"):
