@@ -8,6 +8,7 @@
     {"path": "tests/frozen-core.sh", "match": "exact", "categories": ["protected-list", "integrity"], "why": "Classifier and authority contracts"},
     {"path": "bin/fm-retro", "match": "exact", "categories": ["scorer"], "why": "Replay and pattern scoring"},
     {"path": "bin/fm-workflow", "match": "exact", "categories": ["scorer", "gate", "approval-authority"], "why": "Verdict parsing, workflow resolution, and approval tiers"},
+    {"path": "bin/fm-workflow-precheck.sh", "match": "exact", "categories": ["gate", "approval-authority"], "why": "Deterministic workflow gate and delivery checks"},
     {"path": "bin/fm-role-handoff", "match": "exact", "categories": ["scorer"], "why": "Invoked by the workflow engine"},
     {"path": "firstmate/fm-roles-lib.sh", "match": "exact", "categories": ["scorer"], "why": "Sourced by the handoff and workflow engine"},
     {"path": "workflows/load-definition.sh", "match": "exact", "categories": ["scorer"], "why": "Sourced by both judges"},
