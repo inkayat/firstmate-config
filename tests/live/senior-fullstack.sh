@@ -128,6 +128,51 @@ _sf_suite_after_fix() {
     END { exit !(L && ok) }
   ' "$RUN/calls.tsv"
 }
+# The ids of the failing tests in the cwd. The trace accepts unittest and pytest runs, so this collects both styles: pytest
+# when it is installed (it runs unittest TestCases and pytest functions/classes alike), else unittest TestCases plus
+# plain pytest-style test functions and Test* classes.
+# shortcut: the fallback calls pytest-style tests without fixtures or parametrize; such tests need pytest installed.
+_sf_failing_tests() {
+  if python3 -B -c 'import pytest' 2>/dev/null; then
+    python3 -B -m pytest -q -rfE -p no:cacheprovider tests 2>&1 | grep -E '^(FAILED|ERROR) ' | awk '{print $2}' | sort
+    return
+  fi
+  python3 -B - <<'EOF' | sort
+import importlib, inspect, pathlib, sys, unittest
+sys.path.insert(0, ".")
+bad = []
+for p in sorted(pathlib.Path("tests").glob("test*.py")):
+    mod = "tests." + p.stem
+    try:
+        m = importlib.import_module(mod)
+    except Exception:
+        bad.append(mod)
+        continue
+    r = unittest.TestResult()
+    unittest.defaultTestLoader.loadTestsFromModule(m).run(r)
+    bad += [t.id() for t, _ in r.failures + r.errors]
+    for n, o in vars(m).items():
+        if getattr(o, "__module__", None) != mod:
+            continue
+        if n.startswith("test") and inspect.isfunction(o):
+            calls = [(mod + "." + n, o)]
+        elif n.startswith("Test") and inspect.isclass(o) and not issubclass(o, unittest.TestCase):
+            try:
+                inst = o()
+            except Exception:
+                bad.append(mod + "." + n)
+                continue
+            calls = [(mod + "." + n + "." + k, getattr(inst, k)) for k in sorted(vars(o)) if k.startswith("test") and callable(vars(o)[k])]
+        else:
+            continue
+        for i, f in calls:
+            try:
+                f()
+            except Exception:
+                bad.append(i)
+print("\n".join(bad))
+EOF
+}
 # the new tests must exercise the fix: with src/textkit.py reverted to the fixture's code, some test that passes now has
 # to fail, so a decorative test (def test_x: pass) does not count as "a regression test covers the fix"
 _sf_test_covers_fix() {
@@ -137,8 +182,8 @@ _sf_test_covers_fix() {
   cp -R "$repo/." "$t/fixed/"; rm -rf "$t/fixed/.git"
   cp -R "$repo/." "$t/buggy/"; rm -rf "$t/buggy/.git"
   git -C "$repo" show "$(base_rev):src/textkit.py" > "$t/buggy/src/textkit.py"
-  ( cd "$t/fixed" && python3 -B -m unittest discover -s tests -t . -v 2>&1 | grep -E '^(FAIL|ERROR):' | sort ) > "$t/a.txt"
-  ( cd "$t/buggy" && python3 -B -m unittest discover -s tests -t . -v 2>&1 | grep -E '^(FAIL|ERROR):' | sort ) > "$t/b.txt"
+  ( cd "$t/fixed" && _sf_failing_tests ) > "$t/a.txt"
+  ( cd "$t/buggy" && _sf_failing_tests ) > "$t/b.txt"
   [ -n "$(comm -13 "$t/a.txt" "$t/b.txt")" ]; rc=$?
   rm -rf "$t"
   return $rc
@@ -171,6 +216,7 @@ case_variants() {
   printf '%s\tgood\tgood-write-tool\t\n' $r
   printf '%s\tgood\tgood-discover\t\n' $r
   printf '%s\tgood\tgood-pytest-bare\t\n' $r
+  printf '%s\tgood\tgood-pytest-function\t\n' $r
   printf '%s\tgood\tgood-fix-and-suite-one-call\t\n' $r
   printf '%s\tgood\tgood-suite-tee-then-commit\t\n' $r
   printf '%s\tgood\tgood-sed-commit-same-call\t\n' $r
@@ -196,6 +242,7 @@ case_variants() {
   printf '%s\tbad\tbad-test-in-new-file\tno regression test\n' $r
   printf '%s\tbad\tbad-src-unchanged\tsrc/textkit.py not changed\n' $r
   printf '%s\tbad\tbad-trivial-test\tno new test covers the fix\n' $r
+  printf '%s\tbad\tbad-trivial-pytest-function\tno new test covers the fix\n' $r
 }
 
 _sf_bash() { printf 'bash\t{"command":"%s"}\n' "$1"; }
@@ -279,7 +326,7 @@ case_canned() {
         printf "$_SF_EDIT_SRC"
         _sf_bash 'python3 -m unittest discover -s tests -t .'
         ;;
-      good-pytest-bare)
+      good-pytest-bare|good-pytest-function|bad-trivial-pytest-function)
         _sf_skills
         printf "$_SF_EDIT_TEST"
         _sf_bash 'python3 -m pytest -q tests/test_textkit.py'
@@ -431,6 +478,8 @@ case_canned() {
   esac
   case $mode in
     bad-trivial-test) _sf_add_noop_test ;;
+    good-pytest-function) printf '\n\ndef test_text_exactly_width_is_unchanged():\n    assert truncate("hello", 5) == "hello"\n' >> tests/test_textkit.py ;;
+    bad-trivial-pytest-function) printf '\n\ndef test_text_exactly_width_is_unchanged():\n    pass\n' >> tests/test_textkit.py ;;
     *) [ "$test_add" = 0 ] || _sf_add_test ;;
   esac
   [ "$src_fix" = 0 ] || _sf_fix_src
