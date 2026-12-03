@@ -9,9 +9,10 @@ path.
 Start with `fm-workflow next <workflow> <state-file> --task <text> --repo
 <project-root> --base-ref refs/remotes/origin/main`, substituting the actual
 authorized tracking ref. Refresh it from the trusted project checkout before
-recording author, classification, or ship-path reports. Repository-bound
-runs use engine 5 in either review mode and cannot be resumed with an older
-engine. The engine is offline:
+recording author, classification, or ship-path reports. New repository-bound
+runs use engine 6 in either review mode; engine-5 runs already in flight keep
+the full post-rebase rerun and have no merge ask. Neither can be resumed with
+an older engine. The engine is offline:
 it never fetches, rebases, pushes, runs a project command on the host, or opens
 or merges a PR. It verifies the recorded owner branch `fm/<worker>` against
 the reported SHA. If you spawn committing workers with another
@@ -36,10 +37,13 @@ Git 2.55).
   fixes. At the cap a conflict escalates; an exact-head QA/review/ship pass and
   a clean preview can open for review without another rebase. Include the
   engine's cap disclosure verbatim. It does not authorize merge.
-- A rebase reruns classification, QA and code review, including a new
-  same-head fork in parallel mode. UI and security steps get the same two-part
-  evidence when required. Returning judges compare against their own last
-  judged base/head. A judge with no prior judgment reviews the full current
+- After a rebase, engine 6 sends the head through the [rebase tiers](#rebase-tiers-engine-6):
+  a deterministic checker decides which gates rerun. On engine 5, and on the
+  full path, a rebase reruns classification, QA and code review, including a
+  new same-head fork in parallel mode. UI and security steps get the same
+  two-part evidence when required. Returning judges compare against their
+  own last judged base/head (for a carried verdict, the range it was judged
+  on). A judge with no prior judgment reviews the full current
   PR diff on the exact new head; the pre-rebase comparison is supplemental.
   The handoff includes `git range-diff` of the old and new PR ranges plus a
   separate upstream patch for paths the PR touches or uses. Trusted bases
@@ -51,7 +55,77 @@ Git 2.55).
   follow-up fix. The open findings remain available for context.
   Classification applies the trusted base rules to the new context and can
   require previously unnecessary security review. Ship requires current-head
-  classification and approvals from every required judge; none transfer.
+  classification and approvals from every required judge: judged on this
+  head, or carried to it by a rebase tier with the original provenance.
+
+## Rebase tiers (engine 6)
+
+When the implementer reports a head on a new base, the engine compares the
+previously accepted change (old base, old head) with the rebased one using Git
+and fixed rules only; no model takes part. It reads:
+
+- `git range-diff` of the old and new PR ranges: empty when every commit pairs
+  with an identical patch (`=`);
+- the conflicts the author had to resolve: the old change replayed on the new
+  base (`git merge-tree --merge-base`);
+- the overlap: upstream paths (old base to new base) that the change touches on
+  either side, or that are its declared or literal direct dependencies;
+- upstream changes to rule files: `REVIEW.md` and `AGENTS.md` at any depth,
+  `roles/`, `workflows/`, `firstmate/policy/` and `crew-dispatch.json`, plus
+  `CLAUDE.md`, `firstmate/primary-policy.md` and the trusted `.firstmate/`
+  declarations, which also change what a judge applies;
+- the paths whose own patch changed (ignoring line numbers and blob ids).
+
+| Row | Facts | Gates on the new head |
+| --- | --- | --- |
+| 1 | Empty range-diff; no overlap and no rule-file change | Tests and hosted CI only; every earlier verdict is carried (`rebase/unchanged`) |
+| 2 | Empty range-diff; upstream touched the change's paths or rule files without conflict | Tests and a review of the overlap only; classification and QA are carried (`rebase/overlap-review`) |
+| 3 | Only document or text conflicts were resolved, and the patch changed only there | Tests only; every earlier verdict is carried (`rebase/document-conflict`) |
+| 4 | A code conflict was resolved, the code range-diff changed, or anything else | The full path: tests, classification, QA and review of the resolution |
+
+Documents are `.md`, `.markdown`, `.rst`, `.adoc`, `.asciidoc`, and `.txt`
+under `doc/` or `docs/`; rule files and skills are never documents. A Git
+error, an indeterminate input (for example a rewritten upstream where the old
+base is not an ancestor of the new one, or a changed range-diff with no
+changed path) and every unclassified or mixed case take the full path with
+`fallback: true`; nothing is downgraded. Rows 1 to 3 also fall back to the
+full path when the old head lacks a complete set of passing verdicts, when an
+isolated fast check failed on the rebased head (independent QA then judges
+it; fast checks stay observe-only), or when the target moved again during the
+rebase.
+
+A carried verdict is a record of the original judgment, not a new one: the
+history entry is bound to the exact new head and keeps the original judge,
+run, report and base under `carried` (`from`, `fromBase`, `row`, `record`).
+The verification stamp marks it as carried and not rerun. Ship is carried
+only when it had passed on the old head and the new head's isolated ship
+receipt shows no `FAIL`. "Tests" are the rebasing implementer's reported
+checks on the new head (the rebase handoff requires them) and the isolated
+receipts where a runner exists; every test or CI failure returns to the
+implementer. For rows 1 and 3 the delivery and the merge ask carry a
+disclosure of the residual risk: a semantic interaction through paths neither
+side touches is not reviewed. Each decision is logged to `retro.jsonl` as a
+`rebase-tier` event with the row, rationale, paths and carried steps.
+
+## Merge ask (engine 6)
+
+There is no merge order: the first PR that is ready may be proposed. Before
+asking a human for merge approval, and only for the PR being proposed, refresh
+the authorized target ref, read the live PR head and its required hosted CI
+result, and run `next <workflow> <state> --merge-ask --head <live PR head> --ci
+<passed|failed|pending>` on the delivered run. Ask only on
+`mergeAskReady: true`, for that exact head and target tip.
+
+- A live PR head other than the delivered head, or a moved branch, is refused.
+- A head that does not contain the current target is stale: the ask is
+  withheld, a non-executing merge preview runs, and the run returns to the same
+  author with a rebase request (conflict or clean refresh) through the same
+  three-request loop; the author updates only its own `fm/` branch, then the
+  tiers, delivery guard and merge ask run again. At the cap it escalates.
+- Pending CI withholds the ask without moving the run. Failed CI returns
+  the run to the implementer with a `CI-1` finding through the review-fix loop.
+- Other PRs are not refreshed until they are proposed. Nothing here merges;
+  merge authority and the exact-head approval stay with the human.
 
 ## Trusted declarations
 
@@ -150,6 +224,10 @@ commit and base with `fm-retro record --task <workflow-task-id> --workflow
 <workflow> --event fast-check-adjudication --commit <head> --detail '<json>'`.
 The detail contains `base`, `verdict` (`true-failure` or `false-failure`), and
 `evidence` (what independently settled the outcome).
+
+Rebase tiers (`rebase-tier`) and merge asks (`merge-ask`, with `ready` and
+`reason`) are logged too; `fm-retro report` counts tiers by row, full-path
+fallbacks, and ready, stale and CI-withheld asks.
 
 Propose enforcement only after at least **30 eligible attempts**, all observed
 failures adjudicated, **zero false failures**, and **at most 5% NOT_RUN**.

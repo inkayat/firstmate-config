@@ -8,7 +8,26 @@ W="$FIX_SRC/bin/fm-workflow"
 R="$T/project" S="$T/data/workflow/workflow.json" REP="$T/report.md"
 WF=build-test-review
 next() { "$W" next "$WF" "$S" "$@"; }
-record() { OUT=$(fixture_work_result "$W" "$WF" "$S" --report "$REP"); }
+record() {
+  if [ -n "${WHO:-}" ]; then OUT=$(drive_pr "$S" "$WHO" --report "$REP")
+  else OUT=$(fixture_work_result "$W" "$WF" "$S" --report "$REP"); fi
+}
+# fixture_work_result with per-PR worker ids, so several PRs share one repository.
+drive_pr() { # <state> <worker prefix> <result flags...>
+  local st=$1 who=$2 role round previous
+  shift 2
+  read -r role round previous < <(jq -r 'select(.status == "running")
+    | .definition.steps[.current].role as $role | select($role != null)
+    | "\($role) \(.current)#\(.runs[.current]) \(.slots[$role].round // "-")"' "$st") || role=''
+  if [ -n "$role" ]; then
+    if [ "$previous" = - ]; then "$W" next "$WF" "$st" --worker "$who-$role" --round "$round" >/dev/null || return; fi
+    if [ "$previous" != "$round" ]; then
+      "$W" next "$WF" "$st" --worker "$who-$role" --round "$round" --session "session-$who-$role" >/dev/null || return
+    fi
+    set -- --worker "$who-$role" --round "$round" --session "session-$who-$role" "$@"
+  fi
+  "$W" next "$WF" "$st" "$@"
+}
 g() { git -C "$R" "$@"; }
 view() { jq -er "$1" <<<"$OUT"; }
 expect() { check "$1" "$(view "$2")" "$3"; }
@@ -291,6 +310,7 @@ required_judges_after_rebase() {
     fi
     expect "$case_name: ship lag returns to author" .deterministic.request.base "$MAIN"
     g rebase -q "$MAIN"
+    code_follow_up
     implement "$MAIN"
     focused_rebase_input "$case_name classifier"
     has 'classifier is told to reconsider newly sensitive surfaces' "$(view .spec)" 'require security review even when the previous classification did not'
@@ -355,6 +375,325 @@ required_judges_after_rebase() {
   WF=build-test-review
 }
 
+# --- deterministic rebase tiers (engine 6) ---------------------------------
+on_main() { # <message> (<path> <content>)...: one upstream commit on main
+  local message=$1
+  shift
+  g checkout -q main
+  while [ "$#" -gt 0 ]; do
+    mkdir -p "$(dirname "$R/$1")"
+    printf '%s\n' "$2" > "$R/$1"
+    shift 2
+  done
+  commit_all "$message"
+  MAIN=$(g rev-parse HEAD)
+  g checkout -q "$TOPIC"
+}
+# Pass every gate on the old head; upstream moves before ship, which returns a
+# rebase request to the same author.
+pass_to_ship_lag() { # <upstream command...>
+  implement "$BASE"
+  OLD=$HEAD
+  classify; verdict "$HEAD"
+  "$@"
+  verdict "$HEAD"
+  expect "$(basename "${S%/*}"): ship lag returns a rebase request to the author" .step implement
+}
+rebase_onto_main() { # [<conflicted path> <resolution>]
+  if g rebase -q "$MAIN" >/dev/null 2>&1; then return; fi
+  printf '%s\n' "$2" > "$R/$1"
+  g add "$1"
+  GIT_EDITOR=true g rebase --continue >/dev/null 2>&1 || bad "rebase --continue after resolving $1"
+}
+# A code change after the rebase changes the PR patch series: the full path.
+code_follow_up() {
+  printf '%s\n' 'follow-up after rebase' > "$R/followup.js"
+  commit_all 'follow-up after rebase'
+}
+carried() { # the steps whose verdicts were carried from $OLD to $HEAD
+  jq -r --arg h "$HEAD" --arg o "$OLD" '[.history[] | select(.commit == $h and .carried.from == $o) | .step] | join(" ")' "$S"
+}
+tier_event() { # <jq over the last rebase-tier retro record>
+  jq -s -r "[.[] | select(.event == \"rebase-tier\")] | last | $1" "${S%/*}/retro.jsonl"
+}
+APP_LINES='one
+two
+three
+four
+five
+six
+seven
+eight
+nine'
+
+rebase_tiers() {
+  setup tier-row1
+  expect 'new direct runs use the tiered engine marker' .engine 6
+  pass_to_ship_lag on_main 'unrelated upstream' unrelated.txt 'unrelated upstream'
+  rebase_onto_main
+  implement "$MAIN"
+  expect 'row 1: an unchanged patch series without overlap needs tests and CI only' \
+    '[.deterministic.tier.row,.deterministic.tier.gates,.deterministic.tier.fallback,.step] | join(" ")' '1 tests-and-ci false ship'
+  check 'row 1: classification, QA and review carry to the exact new head' "$(carried)" 'classify qa review'
+  check 'row 1: every carried verdict is recorded as rebase/unchanged' \
+    "$(jq -r --arg h "$HEAD" '[.history[] | select(.commit == $h and .carried != null) | .carried.record] | unique | join(" ")' "$S")" rebase/unchanged
+  check 'row 1: carried verdicts keep their original judge, run and base' \
+    "$(jq -r --arg h "$HEAD" '[.history[] | select(.step == "qa" and .commit == $h)] | last | [.worker,.run,.carried.fromBase] | join(" ")' "$S")" "fixture-qa 1 $BASE"
+  expect 'row 1: the carried classification is bound to the new head and names its source' \
+    '[.attrs.commit,.attrs.carried.from,.attrs.tier] | join(" ")' "$HEAD $OLD low"
+  check 'row 1: tier, rationale and paths are logged to retro' \
+    "$(tier_event '[.detail.row,(.detail.rationale | length > 0),(.detail.paths.overlap | length),.detail.newHead] | join(" ")')" "1 true 0 $HEAD"
+  has 'row 1: the ship check gets a receipt for the new head' "$(view .spec)" "Independent ship checks (base $MAIN, head $HEAD)"
+  verdict "$HEAD"
+  OUT=$(next --prepare-delivery)
+  expect 'row 1: the carried head is prepared on the current target' .deliveryReady true
+  has 'row 1: the stamp says the QA verdict was carried, not rerun' "$(view .spec)" "carried from $OLD"
+  lacks 'row 1: the stamp never calls a carried verdict stale' "$(view .spec)" STALE
+  has 'row 1: the PR disclosure states the residual semantic interaction risk' "$(view .spec)" 'Residual risk'
+  OUT=$(next --outcome done)
+  expect 'row 1: delivery completes' .status complete
+  has 'a complete run tells the Captain to run the merge ask first' "$(view .spec)" '--merge-ask'
+  OUT=$(next --merge-ask --head "$HEAD" --ci pending)
+  expect 'row 1: no merge ask before hosted CI passes on the exact head' '[.mergeAskReady,.status] | join(" ")' 'false complete'
+  OUT=$(next --merge-ask --head "$HEAD" --ci passed)
+  expect 'row 1: a fresh exact head with passing CI may be proposed' .mergeAskReady true
+  has 'row 1: the merge ask carries the residual-risk disclosure' "$(view .spec)" 'Residual risk'
+  has 'the merge ask names the exact head and target tip' "$(view .spec)" "head $HEAD against target tip $MAIN"
+
+  setup tier-row2
+  pass_to_ship_lag on_main 'upstream appends to a PR path' app.txt "$APP_LINES
+ten-upstream"
+  rebase_onto_main
+  implement "$MAIN"
+  expect 'row 2: upstream touched a PR path without conflict: overlap review only' \
+    '[.deterministic.tier.row,.deterministic.tier.gates,.step,(.deterministic.tier.paths.overlap | join(","))] | join(" ")' \
+    '2 tests-and-overlap-review review app.txt'
+  check 'row 2: classification and QA carry; review reruns' "$(carried)" 'classify qa'
+  has 'row 2: the review is scoped to the overlap' "$(view .spec)" 'Review only how these upstream changes interact'
+  has 'row 2: the overlap artifact holds the upstream change' "$(cat "$(view .deterministic.tier.overlapDiff)")" ten-upstream
+  verdict "$OLD"
+  expect 'row 2: an old-head review cannot pass the overlap review' .step review
+  verdict "$HEAD"
+  expect 'row 2: an exact-head overlap review reaches ship' .step ship
+
+  setup tier-rules
+  pass_to_ship_lag on_main 'upstream rule files' REVIEW.md '# rules' AGENTS.md '# agents' sub/AGENTS.md '# nested' \
+    roles/x/ROLE.md role workflows/w.json '{}' firstmate/policy/9.md policy firstmate/crew-dispatch.json '{}'
+  rebase_onto_main
+  implement "$MAIN"
+  expect 'row 2: rule-file changes upstream need the overlap review' \
+    '[.deterministic.tier.row,(.deterministic.tier.paths.rules | sort | join(","))] | join(" ")' \
+    '2 AGENTS.md,REVIEW.md,firstmate/crew-dispatch.json,firstmate/policy/9.md,roles/x/ROLE.md,sub/AGENTS.md,workflows/w.json'
+
+  setup tier-row3
+  printf '%s\n' 'topic notes' > "$R/notes.md"
+  commit_all 'topic notes'
+  pass_to_ship_lag on_main 'upstream notes' notes.md 'upstream notes'
+  expect 'row 3: the doc conflict is found before ship' .deterministic.request.reason conflict
+  rebase_onto_main notes.md 'upstream notes
+topic notes'
+  implement "$MAIN"
+  expect 'row 3: only a document conflict was resolved: tests only' \
+    '[.deterministic.tier.row,.deterministic.tier.gates,.step,(.deterministic.tier.paths.conflicts | join(","))] | join(" ")' '3 tests ship notes.md'
+  check 'row 3: verdicts carry as rebase/document-conflict' \
+    "$(jq -r --arg h "$HEAD" '[.history[] | select(.commit == $h and .carried != null) | .carried.record] | unique | join(" ")' "$S")" rebase/document-conflict
+  verdict "$HEAD"
+  OUT=$(next --prepare-delivery)
+  has 'row 3: the PR disclosure states the residual semantic interaction risk' "$(view .spec)" 'Residual risk'
+
+  setup tier-row4
+  pass_to_ship_lag on_main 'upstream edits the PR line' app.txt "upstream
+two
+three
+four
+five
+six
+seven
+eight
+nine"
+  rebase_onto_main app.txt "topic upstream
+two
+three
+four
+five
+six
+seven
+eight
+nine"
+  implement "$MAIN"
+  expect 'row 4: a resolved code conflict reruns classification, QA and review' \
+    '[.deterministic.tier.row,.deterministic.tier.fallback,.step,(.attrs | length)] | join(" ")' '4 false classify 0'
+  check 'row 4: nothing is carried' "$(carried)" ''
+  has 'row 4: the rationale names the code conflict' "$(view .deterministic.tier.rationale)" app.txt
+
+  setup tier-changed
+  pass_to_ship_lag on_main 'unrelated upstream' unrelated.txt 'unrelated upstream'
+  rebase_onto_main
+  code_follow_up
+  implement "$MAIN"
+  expect 'row 4: a code range-diff change without conflict takes the full path' \
+    '[.deterministic.tier.row,.step,(.deterministic.tier.paths.changed | join(","))] | join(" ")' '4 classify followup.js'
+
+  setup tier-mixed
+  printf '%s\n' 'topic notes' > "$R/notes.md"
+  commit_all 'topic notes'
+  pass_to_ship_lag on_main 'upstream notes and rules' notes.md 'upstream notes' REVIEW.md '# rules'
+  rebase_onto_main notes.md 'upstream notes
+topic notes'
+  implement "$MAIN"
+  expect 'mixed: a doc conflict with an upstream rule change is never downgraded' \
+    '[.deterministic.tier.row,.step] | join(" ")' '4 classify'
+  has 'mixed: the rationale names the rule file' "$(view .deterministic.tier.rationale)" REVIEW.md
+
+  setup tier-rewrite
+  on_main 'first upstream' unrelated.txt one
+  local first=$MAIN
+  g rebase -q "$MAIN"
+  implement "$MAIN"
+  OLD=$HEAD
+  classify; verdict "$HEAD"
+  g checkout -q main
+  g reset -q --hard "$BASE"
+  g checkout -q "$TOPIC"
+  on_main 'rewritten upstream' other.txt two
+  verdict "$HEAD"
+  expect 'rewritten upstream still requests a rebase' .step implement
+  g rebase -q --onto "$MAIN" "$first"
+  implement "$MAIN"
+  expect 'indeterminate: rewritten upstream history falls back to the full path' \
+    '[.deterministic.tier.row,.deterministic.tier.fallback,.step] | join(" ")' '4 true classify'
+  check 'indeterminate: the fallback is logged to retro' "$(tier_event '[.detail.row,.detail.fallback] | join(" ")')" '4 true'
+
+  setup tier-error
+  (. "$FIX_SRC/bin/fm-workflow-precheck.sh" &&
+    precheck_rebase_tier "$R/.git" "$T" "$BASE" 0000000000000000000000000000000000000000 "$BASE" "$(g rev-parse HEAD)") \
+    > "$T/tier-error.json" || bad 'the rebase checker reports errors as data'
+  check 'a checker error selects the full path' "$(jq -r '[.row,.gates,.fallback] | join(" ")' "$T/tier-error.json")" '4 full true'
+  has 'a checker error is named in the rationale' "$(jq -r .rationale "$T/tier-error.json")" 'checker error'
+
+  setup tier-legacy
+  jq '.engine = 5' "$S" > "$S.engine" && mv "$S.engine" "$S"
+  pass_to_ship_lag on_main 'unrelated upstream' unrelated.txt 'unrelated upstream'
+  rebase_onto_main
+  implement "$MAIN"
+  expect 'an in-flight engine-5 run keeps the full post-rebase path' '[.step,(.deterministic.tier == null)] | join(" ")' 'classify true'
+
+  setup tier-parallel fm/ parallel
+  implement "$BASE"
+  OLD=$HEAD
+  classify
+  judge_member review
+  on_main 'upstream appends to a PR path' app.txt "$APP_LINES
+ten-upstream"
+  judge_member qa
+  expect 'parallel: the join returns ship lag to the author' .step implement
+  rebase_onto_main
+  implement "$MAIN"
+  expect 'parallel row 2: only the overlap review runs, without a fork' \
+    '[.deterministic.tier.row,.step,(.fork == null)] | join(" ")' '2 review true'
+  claim_member review
+  write_verdict "$HEAD" PASS
+  record_member
+  expect 'parallel row 2: the overlap review pass reaches ship' .step ship
+  mkdir -p "$T/tier-retro"
+  cp -R "$T/data"/tier-* "$T/tier-retro/"
+  has 'retro reports rebase tiers, including checker fallbacks' "$("$FIX_SRC/bin/fm-retro" report --root "$T/tier-retro")" \
+    'rebase tiers: row 1 1, row 2 3, row 3 1, full path 4 (checker fallback 1)'
+}
+
+# --- the merge ask: exact head, live target and hosted CI ---------------------
+set_pr() { # <worker prefix>: select one PR of the shared repository
+  WHO=$1 S="$T/data/$1/workflow.json" TOPIC="fm/$1-implementer"
+  g checkout -q "$TOPIC"
+}
+deliver_pr() {
+  set_pr "$1"
+  implement "$BASE"
+  classify; verdict "$HEAD"; verdict "$HEAD"; verdict "$HEAD"
+  OUT=$(next --prepare-delivery)
+  expect "$1: delivery is authorized" .deliveryReady true
+  OUT=$(next --outcome done)
+}
+merge_pr() { # <worker prefix>: the human merge, outside the workflow
+  g checkout -q main
+  g merge -q --no-ff -m "merge $1" "fm/$1-implementer"
+  MAIN=$(g rev-parse HEAD)
+}
+merge_asks() {
+  local who pc_tip
+  R="$T/prs-repo"
+  mkdir -p "$R"
+  g init -q -b main
+  printf '%s\n' shared-one shared-two > "$R/shared.txt"
+  commit_all base
+  BASE=$(g rev-parse HEAD)
+  for who in pa pb pc; do
+    g checkout -q -b "fm/$who-implementer" main
+    case $who in
+      pa) printf '%s\n' A shared-two > "$R/shared.txt" ;;
+      pb) printf '%s\n' b > "$R/b.txt" ;;
+      pc) printf '%s\n' C shared-two > "$R/shared.txt" ;;
+    esac
+    commit_all "$who"
+    "$W" next "$WF" "$T/data/$who/workflow.json" --task "pr $who" --repo "$R" --base-ref refs/heads/main >/dev/null
+  done
+  for who in pa pb pc; do deliver_pr "$who"; done
+
+  set_pr pb
+  OUT=$(next --merge-ask --head "$(g rev-parse HEAD)" --ci passed)
+  expect 'any ready PR may be proposed first; there is no merge order' .mergeAskReady true
+  merge_pr pb
+  cp "$T/data/pc/workflow.json" "$T/pc-before.json"
+  pc_tip=$(g rev-parse fm/pc-implementer)
+  set_pr pa
+  OLD=$(g rev-parse HEAD)
+  OUT=$(next --merge-ask --head "$OLD" --ci passed)
+  expect 'a stale proposal is withheld and returned to its own author' \
+    '[.mergeAskReady,.status,.step,.deterministic.request.reason,.assignment.worker,.assignment.next] | join(" ")' \
+    'false running implement lagging pa-implementer send'
+  check 'the merge preview never moves the proposed branch' "$(g rev-parse fm/pa-implementer)" "$OLD"
+  check 'refresh is lazy: an unproposed PR state is untouched' "$(cmp -s "$T/pc-before.json" "$T/data/pc/workflow.json" && echo same)" same
+  check 'refresh is lazy: an unproposed PR branch is untouched' "$(g rev-parse fm/pc-implementer)" "$pc_tip"
+  check 'the stale merge ask is logged to retro' \
+    "$(jq -s -r '[.[] | select(.event == "merge-ask")] | last | [.detail.ready,.detail.reason] | join(" ")' "$T/data/pa/retro.jsonl")" 'false stale'
+  g rebase -q "$MAIN"
+  implement "$MAIN"
+  expect 'a clean refresh without overlap carries every verdict, ship included' \
+    '[.deterministic.tier.row,.step] | join(" ")' '1 deliver'
+  check 'the refresh carries ship as well' "$(carried)" 'classify qa review ship'
+  OUT=$(next --prepare-delivery)
+  expect 'the refreshed head is authorized for its own branch' .deliveryReady true
+  OUT=$(next --outcome done)
+  OUT=$(next --merge-ask --head "$HEAD" --ci pending)
+  expect 'the refreshed head waits for hosted CI before any ask' .mergeAskReady false
+  OUT=$(next --merge-ask --head "$HEAD" --ci passed)
+  expect 'the refreshed head with passing CI is proposed' .mergeAskReady true
+  merge_pr pa
+  set_pr pc
+  OUT=$(next --merge-ask --head "$pc_tip" --ci passed)
+  expect 'a conflicting stale proposal goes back to the same author' \
+    '[.mergeAskReady,.step,.deterministic.request.reason,.assignment.worker] | join(" ")' 'false implement conflict pc-implementer'
+  check 'the merge-ask conflict is logged to retro' \
+    "$(jq -s -r '[.[] | select(.event == "merge-conflict")] | length' "$T/data/pc/retro.jsonl")" 1
+  WHO=''
+
+  setup merge-ask-gates
+  implement "$BASE"
+  classify; verdict "$HEAD"; verdict "$HEAD"; verdict "$HEAD"
+  expect_refused 'a merge ask before delivery is refused' 1 'merge ask requires a delivered workflow' \
+    next --merge-ask --head "$HEAD" --ci passed
+  OUT=$(next --prepare-delivery)
+  OUT=$(next --outcome done)
+  expect_refused 'a merge ask for another head is refused' 1 'is not the delivered head' \
+    next --merge-ask --head "$BASE" --ci passed
+  expect_refused 'a merge ask needs a known CI observation' 2 'Usage:' next --merge-ask --head "$HEAD" --ci maybe
+  OUT=$(next --merge-ask --head "$HEAD" --ci failed)
+  expect 'a hosted CI failure returns to the implementer' \
+    '[.status,.step,.mergeAskReady,.loops["review-fix"].used] | join(" ")' 'running implement false 1'
+  has 'the implementer receives the CI finding' "$(view .spec)" 'CI-1'
+}
+
+if [ "${1:-}" = rebase-tiers ]; then rebase_tiers; merge_asks; finish; fi
 if [ "${1:-}" = required-judges ]; then required_judges_after_rebase; finish; fi
 if [ "${1:-}" = patch-coverage ]; then post_rebase_patch; finish; fi
 if [ "${1:-}" = refusals ]; then refusal_cases "${2:-}"; finish; fi
@@ -371,13 +710,13 @@ check 'conflict is counted as a prevented review round' "$(jq -r 'select(.event=
 
 for mode in serial parallel; do
   setup "classify-conflict-$mode" fm/ "$mode"
-  expect "$mode: deterministic state has its own engine marker" .engine 5
+  expect "$mode: deterministic state has its own engine marker" .engine 6
   if [ "$mode" = serial ]; then
     jq '.engine=3' "$S" > "${S%/*}/legacy.json"
     if msg=$("$W" next "$WF" "${S%/*}/legacy.json" 2>&1); then
       bad 'legacy engine identity is refused for deterministic state'
     else
-      has 'legacy engine identity is refused for deterministic state' "$msg" 'repository-bound state requires engine 5'
+      has 'legacy engine identity is refused for deterministic state' "$msg" 'repository-bound state requires engine 5 or 6'
     fi
   fi
   implement "$BASE"
@@ -439,8 +778,10 @@ verdict "$HEAD"
 expect 'ship base lag requests rebase instead of launching ship' '[.step,.deterministic.rebases] | join(" ")' 'implement 1'
 if next --outcome 'done' >/dev/null 2>&1; then bad 'direct delivery cannot bypass rebase'; else ok 'direct delivery cannot bypass rebase'; fi
 g rebase -q "$MAIN"
+code_follow_up
 implement "$MAIN"
-expect 'rebased head goes back to classify' .step classify
+expect 'a rebased head whose patch series changed goes back to classify' \
+  '[.step,.deterministic.tier.row,.deterministic.tier.fallback] | join(" ")' 'classify 4 false'
 expect 'without a launcher all declared checks are NOT_RUN' '[.deterministic.checks.results[] | .status] | unique | join(" ")' NOT_RUN
 classify
 expect 'rebased head returns to QA' .step qa
@@ -484,7 +825,8 @@ OUT=$(next --prepare-delivery)
 expect 'final publication guard detects an advance after ship passes' '[.step,.deterministic.rebases,.deliveryReady] | join(" ")' 'implement 2 false'
 g rebase -q "$MAIN"
 implement "$MAIN"
-classify; verdict "$HEAD"; verdict "$HEAD"; verdict "$HEAD"
+expect 'row 1 after the publication guard carries every verdict, ship included' \
+  '[.deterministic.tier.row,.step,.deliveryReady] | join(" ")' '1 deliver false'
 OUT=$(next --prepare-delivery)
 expect 'fresh exact-head delivery is authorized' .deliveryReady true
 has 'publication proof reports NOT_RUN explicitly' "$(view .spec)" 'lint: NOT_RUN'
@@ -537,6 +879,7 @@ g checkout -q "$TOPIC"
 judge_member qa
 expect 'after join, ship guard returns lag to the author' '.deterministic.request.reason' lagging
 g rebase -q "$MAIN"
+code_follow_up
 implement "$MAIN"
 expect 'classifier sees rebase context before the new parallel fork' \
   '.inputs[] | select(.from=="rebase-delta") | .newHead' "$HEAD"
@@ -565,6 +908,8 @@ expect 'both new fork verdicts are required before ship' .step ship
 
 required_judges_after_rebase
 post_rebase_patch
+rebase_tiers
+merge_asks
 
 # Canned VM result only; the fixture executable never invokes the supplied argv.
 runner="$HOME/.local/libexec/firstmate-precheck-vz"
@@ -623,6 +968,8 @@ for cap in clean conflict; do
       expect "cap-$cap: trusted-base FAIL and NOT_RUN do not stop the workflow" \
         '[.step,.deterministic.checks.results.lint.status,.deterministic.checks.results.typecheck.status,.deterministic.checks.results.test.status] | join(" ")' \
         'classify FAIL PASS NOT_RUN'
+      expect "cap-$cap: an isolated fast-check FAIL keeps a row-1 rebase on the full path" \
+        '[.deterministic.tier.row,(.deterministic.tier.rationale | test("fast check"))] | join(" ")' '4 true'
     fi
   done
   if [ "$cap" = conflict ]; then

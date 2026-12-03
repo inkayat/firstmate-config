@@ -50,27 +50,18 @@ precheck_run_checks() ( # <object-only git dir> <source archive> <trusted base> 
                  else {status:"NOT_RUN", argv:$checks[$k], reason:$why} end)))}'
 )
 
-precheck_delta() ( # <object-only git dir> <task dir> <old base> <old head> <new base> <new head>
-  local work=$1 dir=$2 ob=$3 oh=$4 nb=$5 nh=$6 path config i=0
-  local range upstream old_paths new_paths deps tree
+# Upstream paths (old base..new base) that the change touches on either side
+# or directly uses. Writes NUL lists to <out>: old-paths, new-paths, selected.
+precheck_relevant() ( # <object-only git dir> <out dir> <old base> <old head> <new base> <new head>
+  local work=$1 out=$2 ob=$3 oh=$4 nb=$5 nh=$6 path config tree i=0
   local -a filters=()
-  range=$(mktemp "$dir/range-diff.XXXXXX") || return
-  upstream=$(mktemp "$dir/upstream-diff.XXXXXX") || return
-  old_paths="$work/old-paths"; new_paths="$work/new-paths"
-  deps="$work/dependencies.jsonl"
   pg() { precheck_git --git-dir="$work" "$@"; }
-  emit_delta() {
-    jq -nc --arg ob "$ob" --arg oh "$oh" --arg nb "$nb" --arg nh "$nh" --arg r "$range" --arg u "$upstream" \
-      '{oldBase:$ob, oldHead:$oh, newBase:$nb, newHead:$nh, rangeDiff:$r, upstreamDiff:$u}'
-  }
-  pg range-diff --no-color --no-notes --no-ext-diff --no-textconv --diff-merges=first-parent "$ob..$oh" "$nb..$nh" > "$range" || return
-  if [ "$ob" = "$nb" ]; then emit_delta; return; fi
-  pg diff --no-renames --name-only -z "$ob" "$oh" > "$old_paths" || return
-  pg diff --no-renames --name-only -z "$nb" "$nh" > "$new_paths" || return
+  pg diff --no-renames --name-only -z "$ob" "$oh" > "$out/old-paths" || return
+  pg diff --no-renames --name-only -z "$nb" "$nh" > "$out/new-paths" || return
   for tree in "$ob" "$nb"; do
     config=$(precheck_config "$work" "$tree") || continue
     jq -c '.dependencies | objects' <<<"$config" 2>/dev/null || true
-  done > "$deps"
+  done > "$out/dependencies.jsonl"
   # Quoted relative paths in changed JS/TS files are evidence of direct use.
   # Resolve literal paths only; dynamic aliases still need a declaration.
   literal_paths() {
@@ -97,25 +88,141 @@ precheck_delta() ( # <object-only git dir> <task dir> <old base> <old head> <new
   while IFS= read -r -d '' path; do
     filters[i++]=$path
     while IFS= read -r -d '' tree; do filters[i++]=$tree; done < <(
-      jq -j --arg p "$path" '.[$p] | arrays[] | strings | select(length > 0 and (contains("\u0000") | not)) | ., "\u0000"' "$deps"
+      jq -j --arg p "$path" '.[$p] | arrays[] | strings | select(length > 0 and (contains("\u0000") | not)) | ., "\u0000"' "$out/dependencies.jsonl"
       literal_paths "$path")
-  done < <(cat "$old_paths" "$new_paths")
+  done < <(cat "$out/old-paths" "$out/new-paths")
+  : > "$out/selected" || return
   if [ "$i" -gt 0 ]; then
-    printf '%s\0' "${filters[@]}" > "$work/relevant"
-    pg diff --no-renames --name-only -z "$ob" "$nb" > "$work/upstream" || return
+    printf '%s\0' "${filters[@]}" > "$out/relevant"
+    pg diff --no-renames --name-only -z "$ob" "$nb" > "$out/upstream" || return
     /usr/bin/perl -0ne 'if ($ARGV eq $ARGV0) { $wanted{$_}=1 } elsif ($wanted{$_}) { print } BEGIN { $ARGV0=$ARGV[0] }' \
-      "$work/relevant" "$work/upstream" > "$work/selected" || return
-    filters=(); i=0
-    while IFS= read -r -d '' path; do filters[i++]=$path; done < "$work/selected"
-    if [ "$i" -gt 0 ]; then
-      pg --literal-pathspecs diff --binary --full-index --no-color --no-ext-diff --no-textconv --no-renames \
-        "$ob" "$nb" -- "${filters[@]}" > "$upstream" || return
-    fi
+      "$out/relevant" "$out/upstream" > "$out/selected" || return
+  fi
+)
+
+precheck_delta() ( # <object-only git dir> <task dir> <old base> <old head> <new base> <new head>
+  local work=$1 dir=$2 ob=$3 oh=$4 nb=$5 nh=$6 path i=0
+  local range upstream
+  local -a filters=()
+  range=$(mktemp "$dir/range-diff.XXXXXX") || return
+  upstream=$(mktemp "$dir/upstream-diff.XXXXXX") || return
+  pg() { precheck_git --git-dir="$work" "$@"; }
+  emit_delta() {
+    jq -nc --arg ob "$ob" --arg oh "$oh" --arg nb "$nb" --arg nh "$nh" --arg r "$range" --arg u "$upstream" \
+      '{oldBase:$ob, oldHead:$oh, newBase:$nb, newHead:$nh, rangeDiff:$r, upstreamDiff:$u}'
+  }
+  pg range-diff --no-color --no-notes --no-ext-diff --no-textconv --diff-merges=first-parent "$ob..$oh" "$nb..$nh" > "$range" || return
+  if [ "$ob" = "$nb" ]; then emit_delta; return; fi
+  precheck_relevant "$work" "$work" "$ob" "$oh" "$nb" "$nh" || return
+  while IFS= read -r -d '' path; do filters[i++]=$path; done < "$work/selected"
+  if [ "$i" -gt 0 ]; then
+    pg --literal-pathspecs diff --binary --full-index --no-color --no-ext-diff --no-textconv --no-renames \
+      "$ob" "$nb" -- "${filters[@]}" > "$upstream" || return
   fi
   emit_delta
 )
 
-# Use the judge's last comparison point if it has one. Otherwise, the
+# The post-rebase tier (docs/deterministic-prechecks.md): Git facts and fixed
+# rules only, no model. Prints one JSON record. A checker error, an
+# indeterminate input or an unclassified case is the full path (row 4 with
+# fallback), never a weaker tier.
+precheck_rebase_tier() ( # <object-only git dir> <task dir> <old base> <old head> <new base> <new head>
+  set -o pipefail
+  local work=$1 dir=$2 ob=$3 oh=$4 nb=$5 nh=$6 tmp rc=0 counts pairs unequal path record overlap
+  pg() { precheck_git --git-dir="$work" "$@"; }
+  list() { jq -Rsc 'split("\u0000")[:-1]' < "$1"; }
+  fallback() {
+    jq -nc --arg ob "$ob" --arg oh "$oh" --arg nb "$nb" --arg nh "$nh" --arg why "$1" \
+      '{row:4, gates:"full", fallback:true, rationale:$why, oldBase:$ob, oldHead:$oh, newBase:$nb, newHead:$nh,
+        paths:{conflicts:[], changed:[], overlap:[], rules:[]}}'
+    exit 0
+  }
+  normalized() { sed -e '/^index /d' -e 's/^@@ -[0-9,]* +[0-9,]* @@.*/@@/'; }
+  tmp=$(mktemp -d "$dir/rebase-tier.XXXXXX") || fallback 'checker error: no scratch directory'
+  trap "rm -rf -- $(printf %q "$tmp")" EXIT
+  pg merge-base --is-ancestor "$ob" "$nb" 2>/dev/null || {
+    [ "$?" -eq 1 ] && fallback "indeterminate: the old base $ob is not an ancestor of the new base $nb (rewritten upstream)"
+    fallback 'checker error: git merge-base failed'
+  }
+  pg range-diff --no-color --no-notes --no-ext-diff --no-textconv --diff-merges=first-parent "$ob..$oh" "$nb..$nh" \
+    > "$tmp/range-diff" 2>/dev/null || fallback 'checker error: git range-diff failed'
+  # Pair lines only; patch lines are indented by four spaces.
+  counts=$(/usr/bin/perl -ne '
+    if (/^ {0,3}(?:\d+|-+): +(?:[0-9a-f]+|-+) ([=!<>]) +(?:\d+|-+): +(?:[0-9a-f]+|-+)(?: |$)/) { $n++; $d++ if $1 ne "=" }
+    END { printf "%d %d\n", $n, $d }' "$tmp/range-diff") || fallback 'checker error: cannot read the range-diff'
+  read -r pairs unequal <<<"$counts"
+  precheck_relevant "$work" "$tmp" "$ob" "$oh" "$nb" "$nh" 2>/dev/null || fallback 'checker error: cannot compare upstream and change paths'
+  pg diff --no-renames --name-only -z "$ob" "$nb" > "$tmp/upstream-all" 2>/dev/null || fallback 'checker error: git diff failed'
+  # The conflicts the author had to resolve: the old change replayed on the new base.
+  pg merge-tree --write-tree --name-only --no-messages -z --merge-base="$ob" "$nb" "$oh" > "$tmp/merge" 2>/dev/null || rc=$?
+  case $rc in
+    0) : > "$tmp/conflicts" ;;
+    1) /usr/bin/perl -0ne 'print if $. > 1 && $_ ne "\0"' "$tmp/merge" > "$tmp/conflicts" || fallback 'checker error: cannot read conflicts' ;;
+    *) fallback 'checker error: git merge-tree could not replay the old change on the new base' ;;
+  esac
+  # Paths whose own patch changed, ignoring line numbers and blob ids.
+  : > "$tmp/changed"
+  /usr/bin/perl -0ne 'print unless $seen{$_}++' "$tmp/old-paths" "$tmp/new-paths" > "$tmp/change-paths" || fallback 'checker error: cannot list change paths'
+  while IFS= read -r -d '' path; do
+    pg --literal-pathspecs diff --binary --full-index --no-color --no-ext-diff --no-textconv --no-renames \
+      "$ob" "$oh" -- "$path" 2>/dev/null | normalized > "$tmp/before" || fallback 'checker error: git diff failed'
+    pg --literal-pathspecs diff --binary --full-index --no-color --no-ext-diff --no-textconv --no-renames \
+      "$nb" "$nh" -- "$path" 2>/dev/null | normalized > "$tmp/after" || fallback 'checker error: git diff failed'
+    cmp -s "$tmp/before" "$tmp/after" || printf '%s\0' "$path" >> "$tmp/changed"
+  done < "$tmp/change-paths"
+  record=$(jq -nc --arg ob "$ob" --arg oh "$oh" --arg nb "$nb" --arg nh "$nh" \
+    --argjson pairs "$pairs" --argjson unequal "$unequal" --argjson upstream "$(list "$tmp/upstream-all")" \
+    --argjson conflicts "$(list "$tmp/conflicts")" --argjson changed "$(list "$tmp/changed")" \
+    --argjson overlap "$(list "$tmp/selected")" '
+    # Upstream edits to these change the rules a judge applies.
+    def rule: test("(^|/)(REVIEW|AGENTS|CLAUDE)\\.md$") or test("^(roles|workflows|firstmate/policy|\\.firstmate)/")
+      or test("(^|/)crew-dispatch\\.json$") or . == "firstmate/primary-policy.md";
+    # Prose that defines no behavior. Skills and rule files are configuration;
+    # a .txt file outside doc/ or docs/ may be data (requirements.txt): code.
+    def doc: (rule | not) and (test("\\.(md|markdown|rst|adoc|asciidoc)$"; "i") or test("(^|/)docs?/.*\\.txt$"; "i"))
+      and (test("(^|/)SKILL\\.md$") | not) and (startswith("skills/") | not);
+    def names: join(", ");
+    ($upstream | map(select(rule))) as $rules
+    | {oldBase:$ob, oldHead:$oh, newBase:$nb, newHead:$nh, fallback:false,
+       rangeDiff:{pairs:$pairs, changed:$unequal},
+       paths:{conflicts:$conflicts, changed:$changed, overlap:$overlap, rules:$rules}} as $facts
+    | def row($n; $gates; $why): $facts + {row:$n, gates:$gates, rationale:$why};
+      def full($why): row(4; "full"; $why) + {fallback:($why | startswith("indeterminate"))};
+    if $pairs == 0 then full("indeterminate: git range-diff paired no commits")
+    elif $unequal == 0 then
+      if ($conflicts | length) > 0 then full("indeterminate: Git replays conflicts in \($conflicts | names) but the patch series is unchanged")
+      elif ($overlap + $rules | length) == 0 then
+        row(1; "tests-and-ci"; "empty range-diff; upstream touched no path of the change, no declared or literal direct dependency, and no rule file")
+      else row(2; "tests-and-overlap-review"; "empty range-diff; upstream touched \($overlap + $rules | unique | names) without conflict")
+      end
+    elif ($conflicts | length) == 0 then
+      if ($changed | length) == 0 then full("indeterminate: the range-diff changed but no path patch changed")
+      else full("the patch series changed without a resolved conflict in \($changed | names)") end
+    else
+      [ ($conflicts | map(select(doc | not)) | select(length > 0) | "code conflicts resolved in \(names)"),
+        ($changed | map(select(doc | not)) | select(length > 0) | "code range-diff changed in \(names)"),
+        ($changed - $conflicts | select(length > 0) | "patch changes beyond the resolved conflicts in \(names)"),
+        ($rules | select(length > 0) | "upstream changed rule files \(names)"),
+        ($overlap | map(select(doc | not)) | select(length > 0) | "upstream touched code paths \(names)"),
+        (if ($changed | length) == 0 then "indeterminate: conflicts resolved but no path patch changed" else empty end) ] as $why
+      | if ($why | length) == 0 then row(3; "tests"; "only document or text conflicts were resolved in \($conflicts | names)")
+        else full($why | join("; ")) end
+    end') || fallback 'checker error: cannot classify the facts'
+  if [ "$(jq -r .row <<<"$record")" = 2 ]; then
+    local -a scope=()
+    local n=0
+    overlap=$(mktemp "$dir/rebase-overlap.XXXXXX") || fallback 'checker error: no overlap artifact'
+    while IFS= read -r -d '' path; do scope[n++]=$path; done < <(jq -j '.paths | .overlap + .rules | unique[] | ., "\u0000"' <<<"$record")
+    [ "$n" -gt 0 ] || fallback 'checker error: no overlap paths'
+    pg --literal-pathspecs diff --binary --full-index --no-color --no-ext-diff --no-textconv --no-renames \
+      "$ob" "$nb" -- "${scope[@]}" > "$overlap" || fallback 'checker error: cannot write the overlap artifact'
+    record=$(jq -c --arg d "$overlap" '.overlapDiff = $d' <<<"$record") || fallback 'checker error: cannot record the overlap artifact'
+  fi
+  printf '%s\n' "$record"
+)
+
+# Use the judge's last comparison point if it has one; a verdict carried by a
+# rebase tier points back to the range it was judged on. Otherwise, the
 # pre-rebase branch explains what moved but does not scope the first review.
 precheck_judge_deltas() {
   local gitdir=$1 dir=$2 state=$3 jobs judge ob oh nb nh supplemental cached current_diff=''
@@ -124,8 +231,8 @@ precheck_judge_deltas() {
     | (if .current==.definition.parallel.steps[0] then .definition.parallel.steps[] else .current end) as $judge
     | select(any(.definition.steps[$judge].input[]?; .from=="delta"))
     | ([.history[] | select(.step==$judge and .base!=null and .commit!=null and .outcome!="redo")] | last) as $prior
-    | ($prior.base // .deterministic.rebaseFrom.base) as $ob
-    | ($prior.commit // .deterministic.rebaseFrom.head) as $oh
+    | ($prior.carried.fromBase // $prior.base // .deterministic.rebaseFrom.base) as $ob
+    | ($prior.carried.from // $prior.commit // .deterministic.rebaseFrom.head) as $oh
     | select($ob!=null and [$ob,$oh]!=[.change.base,.change.head])
     | [$judge,$ob,$oh,.change.base,.change.head,($prior==null)] | @tsv
   ' <<<"$state") || return
@@ -156,11 +263,67 @@ precheck_judge_deltas() {
   printf '%s\n' "$state"
 }
 
+# Exact-head gate facts shared by the delivery guard and the rebase tiers.
+PRECHECK_JQ_GATES='
+def latest($s): [.history[] | select(.step==$s and .outcome!="redo")] | last;
+def current_pass($s; $head): latest($s) | .outcome=="pass" and .commit==$head;
+def verified_pass($step; $verify; $head):
+  [.history[] | select(.step==$step or .step==$verify) | select(.outcome!="redo")] as $reports
+  | $reports[-1] as $last
+  | if $last.step==$step then $last.outcome=="pass" and $last.commit==$head
+    else $reports[-2] as $review
+      | ($last.feedback + $last.dropped | map(.id)) as $answered
+      | $last.outcome=="pass" and $last.commit==$head and $review.step==$step
+        and $review.outcome=="fail" and $review.commit==$head
+        and all($review.feedback[] | select(.severity=="BLOCKER" or .severity=="IMPORTANT"); .id as $id | $answered | index($id)!=null)
+    end;
+def gates_pass($head):
+  .attrs.commit==$head and current_pass("qa"; $head) and verified_pass("review"; "verify-review"; $head)
+  and (if .definition.steps["ui-verify"] != null then current_pass("ui-verify"; $head) else true end)
+  and (if .attrs.security=="required" then verified_pass("security"; "verify-security"; $head) else true end);
+'
+
+# Route an accepted rebase by its tier. Rows 1-3 bind the previous head's
+# verdicts, unchanged and with their original provenance, to the exact new
+# head; they are records of a judgment, not a new one. A missing verdict, an
+# isolated fast-check FAIL or a further target move takes the full path.
+precheck_apply_tier() { # stdin: proposed state; <previous state> <tier> <target tip> <new base> <ship receipt|null>
+  jq --argjson old "$1" --argjson tier "$2" --arg tip "$3" --arg nb "$4" --argjson receipt "$5" "$PRECHECK_JQ_GATES"'
+    def demote($why): .rationale = "\($why); the checker proposed row \(.row): \(.rationale)" | .row = 4 | .gates = "full";
+    $old.change.head as $oh | $old.change.base as $ob | .change.head as $nh
+    | (.deterministic.checks // {} | .head == $nh and any(.results[]?; .status == "FAIL")) as $fast_fail
+    | ($tier | if .row == 4 then .
+        elif ($old | gates_pass($oh) | not) then demote("no complete set of passing verdicts at the previous head \($oh) to carry")
+        elif $fast_fail then demote("an isolated fast check failed on the rebased head, so independent QA judges it")
+        elif $tip != $nb then demote("the target moved to \($tip) during the rebase")
+        else . end) as $t
+    | ($receipt != null and any($receipt.results[]?; .status == "FAIL")) as $ship_fail
+    | (if $t.row == 2 then ["classify", "qa", "ui-verify"]
+       elif $t.row < 4 then ["classify", "qa", "ui-verify", "review", "verify-review", "security", "verify-security"]
+         + (if $ship_fail then [] else ["ship"] end)
+       else [] end) as $steps
+    | ({"1":"rebase/unchanged", "2":"rebase/overlap-review", "3":"rebase/document-conflict"}[$t.row | tostring]) as $record
+    | ([ $steps[] as $s | $old.history | to_entries | map(select(.value.step == $s and .value.outcome != "redo")) | last
+         | select(. != null and .value.commit == $oh and ($s != "ship" or .value.outcome == "pass")) ]
+       | sort_by(.key)
+       | map(.value + {commit:$nh, base:$nb, carried:{from:$oh, fromBase:$ob, row:$t.row, record:$record}})) as $carried
+    | .deterministic.tier = $t
+    | .emit += [{event:"rebase-tier", step:$old.current, run:$old.runs[$old.current], commit:$nh,
+                 detail:($t + {carried:[$carried[].step]})}]
+    | if $t.row == 4 then . else
+        .attrs = ($old.attrs + {commit:$nh, carried:{from:$oh, row:$t.row}})
+        | .history += $carried
+        | (if $t.row == 2 then "review" elif any($carried[]; .step == "ship") then .definition.steps.ship.on.pass else "ship" end) as $next
+        | .runs[.current] -= 1 | .current = $next | .runs[$next] = ((.runs[$next] // 0) + 1)
+        | if $t.row == 2 then . else .deterministic.shipChecks = $receipt end
+      end'
+}
+
 # Consume the graph's proposed next state, before assigning any worker or making
 # a delivery available. Holds the existing workflow writer lock through commit.
 precheck_advance() (
   local state=$1 mode=$2 dir=$3 new old step cur report_base head tip target owner branch repo ref work objects format rc
-  local issue='' check='null' action
+  local issue='' check='null' tier='null' receipt='null' action
   new=$(cat) || return
   old=$(jq -c . "$state") || return
   cur=$(jq -r .current <<<"$old")
@@ -225,41 +388,33 @@ precheck_advance() (
     new=$(jq --arg b "$merge_base" --argjson previous "$(jq -c .change <<<"$old")" '
       if $previous != null and $previous.base != $b then .deterministic.rebaseFrom=$previous else . end
       | .change.base=$b | .history[-1].base=$b | .attrs={} | .deterministic.deltas={}
-      | .deterministic.delivery=null | del(.deterministic.shipChecks)' <<<"$new") || return
+      | .deterministic.delivery=null | del(.deterministic.shipChecks)
+      | if .engine >= 6 then .deterministic.tier=null | .deterministic.mergeAsk=null else . end' <<<"$new") || return
     if [ "$step" != classify ]; then printf '%s\n' "$new"; return; fi
     local old_base
     old_base=$(jq -r '.change.base // empty' <<<"$old")
     if [ -z "$issue" ] && [ -n "$target" ] && ! pg merge-base --is-ancestor "$target" "$head"; then issue=incomplete; fi
     if [ -z "$issue" ] && [ -n "$old_base" ] && [ "$old_base" != "$merge_base" ]; then
       check=$(precheck_run_checks "$work" "$work/source.tar" "$merge_base" "$head" checks) || return
+      if [ "$(jq -r .engine <<<"$old")" -ge 6 ]; then
+        tier=$(precheck_rebase_tier "$work" "$dir" "$old_base" "$(jq -r .change.head <<<"$old")" "$merge_base" "$head") || return
+        if [ "$(jq -r .row <<<"$tier")" != 4 ]; then
+          receipt=$(precheck_run_checks "$work" "$work/source.tar" "$merge_base" "$head" shipChecks) || return
+        fi
+      fi
     fi
   elif [ "$action" = ship ] && [ "$merge_base" != "$tip" ] && [ -z "$issue" ]; then
     issue=lagging
   fi
 
-  new=$(jq --arg mode "$mode" --arg action "$action" --arg issue "$issue" --arg tip "$tip" --arg from "$cur" --arg next "$step" --argjson check "$check" '
+  new=$(jq --arg mode "$mode" --arg action "$action" --arg issue "$issue" --arg tip "$tip" --arg from "$cur" --arg next "$step" --argjson check "$check" "$PRECHECK_JQ_GATES"'
     def move($to): .current=$to | .runs[$to]=((.runs[$to] // 0)+1);
     def pre_event($name; $detail): {event:$name, step:$from, run:.runs[$from], commit:.change.head, detail:$detail};
-    def latest($s): [.history[] | select(.step==$s and .outcome!="redo")] | last;
-    def current_pass($s; $head): latest($s) | .outcome=="pass" and .commit==$head;
-    def verified_pass($step; $verify; $head):
-      [.history[] | select(.step==$step or .step==$verify) | select(.outcome!="redo")] as $reports
-      | $reports[-1] as $last
-      | if $last.step==$step then $last.outcome=="pass" and $last.commit==$head
-        else $reports[-2] as $review
-          | ($last.feedback + $last.dropped | map(.id)) as $answered
-          | $last.outcome=="pass" and $last.commit==$head and $review.step==$step
-            and $review.outcome=="fail" and $review.commit==$head
-            and all($review.feedback[] | select(.severity=="BLOCKER" or .severity=="IMPORTANT"); .id as $id | $answered | index($id)!=null)
-        end;
     .change.head as $head
     | .deterministic.rebases as $n | .deterministic.maxRebases as $max
     | .deterministic.delivery as $prior
-    | (if $action=="ship" and (
-         .attrs.commit==$head and current_pass("qa"; $head) and verified_pass("review"; "verify-review"; $head)
-         and (if .definition.steps["ui-verify"] != null then current_pass("ui-verify"; $head) else true end)
-         and (if .attrs.security=="required" then verified_pass("security"; "verify-security"; $head) else true end)
-       | not) then error("ship requires current-head classification, QA, review, and any required UI and security verdicts") else . end)
+    | (if $action=="ship" and (gates_pass($head) | not)
+       then error("ship requires current-head classification, QA, review, and any required UI and security verdicts") else . end)
     | if $action=="ship" then .deterministic.delivery=null else . end
     | if $issue=="conflict" then .emit += [pre_event("merge-conflict"; {target:$tip, preventedRounds:(if $action=="commit" or $action=="qa-entry" then 1 else 0 end)})] else . end
     | if $action=="qa-entry" then .runs[$next] -= 1 else . end
@@ -297,8 +452,80 @@ precheck_advance() (
     check=$(precheck_run_checks "$work" "$work/source.tar" "$merge_base" "$head" shipChecks) || return
     jq --argjson receipt "$check" '.deterministic.shipChecks=$receipt' <<<"$new"
   elif [ "$action" = commit ] && [ -z "$issue" ] && [ "$step" = classify ]; then
+    if [ "$tier" != null ]; then
+      new=$(precheck_apply_tier "$old" "$tier" "$tip" "$merge_base" "$receipt" <<<"$new") || return
+    fi
     precheck_judge_deltas "$work" "$dir" "$new"
   else
     printf '%s\n' "$new"
   fi
+)
+
+# Immediately before a merge-approval ask: the delivered head must still be
+# the live PR head and contain the current target, and hosted CI must have
+# passed on it. A stale head is withheld and returned to its own author
+# (preview only, never a rebase here); a CI failure returns to the author.
+precheck_merge_ask() ( # <state file> <task dir> <live PR head> <passed|failed|pending>
+  local state=$1 dir=$2 pr_head=$3 ci=$4 st head owner branch repo ref tip work objects format merge_base rc=0
+  local fresh=true preview=clean
+  st=$(jq -c . "$state") || return
+  jq -e '.status == "complete" and .deterministic.delivery != null and .deterministic.delivery.head == .change.head' <<<"$st" >/dev/null \
+    || die 'merge ask requires a delivered workflow: record delivery of the exact head first'
+  head=$(jq -r .change.head <<<"$st")
+  [ "$pr_head" = "$head" ] || die "the live PR head $pr_head is not the delivered head $head: do not ask"
+  owner=$(jq -r '.branchOwner // empty' <<<"$st")
+  repo=$(jq -r .deterministic.repo <<<"$st")
+  ref=$(jq -r .deterministic.baseRef <<<"$st")
+  branch="$(jq -r .deterministic.branchPrefix <<<"$st")$owner"
+  [ -n "$owner" ] && [ "$(precheck_git -C "$repo" rev-parse --verify "refs/heads/$branch^{commit}")" = "$head" ] \
+    || die "branch $branch is not at the delivered head $head"
+  tip=$(precheck_git -C "$repo" rev-parse --verify "$ref^{commit}") || die "cannot resolve delivery base $ref"
+  objects=$(precheck_git -C "$repo" rev-parse --path-format=absolute --git-path objects) || return
+  format=$(precheck_git -C "$repo" rev-parse --show-object-format) || return
+  work=$(mktemp -d "$dir/git-preview.XXXXXX") || return
+  trap 'rm -rf -- "$work"' EXIT
+  precheck_git init -q --bare --template= --object-format="$format" "$work" || return
+  printf '%s\n' "$objects" > "$work/objects/info/alternates" || return
+  merge_base=$(precheck_git --git-dir="$work" merge-base "$tip" "$head") || die 'cannot establish the merge base of the target and change'
+  if [ "$merge_base" != "$tip" ]; then
+    fresh=false
+    precheck_git --git-dir="$work" merge-tree --quiet --write-tree "$tip" "$head" || rc=$?
+    [ "$rc" -le 1 ] || die 'Git could not determine mergeability; do not ask'
+    if [ "$rc" -eq 1 ]; then preview=conflict; fi
+  fi
+  jq --arg tip "$tip" --arg ci "$ci" --argjson fresh "$fresh" --arg preview "$preview" --argjson at "$(date +%s)" "$JQ_LIB $JQ_APPLY"'
+    .change.head as $h
+    | def ask_event($name; $detail): {event:$name, step:"deliver", run:.runs.deliver, commit:$h, detail:$detail};
+    (if ($fresh | not) then "stale" elif $ci == "passed" then "ready" elif $ci == "pending" then "ci-pending" else "ci-failed" end) as $why
+    | .deterministic.mergeAsk = {ready:($why == "ready"), reason:$why, head:$h, target:$tip, ci:$ci, at:$at}
+    | .emit = [ask_event("merge-ask"; {ready:($why == "ready"), reason:$why, ci:$ci, target:$tip}
+                + (if $fresh then {} else {preview:$preview} end))]
+    | if $why == "stale" then
+        .status = "running" | .deterministic.delivery = null
+        | (if $preview == "conflict" then "conflict" else "lagging" end) as $issue
+        | (if $issue == "conflict" then .emit += [ask_event("merge-conflict"; {target:$tip, preventedRounds:0})] else . end)
+        | .deterministic.rebases as $n | .deterministic.maxRebases as $max
+        | if $n < $max then
+            .definition.steps.ship.on.fail.to as $fix
+            | .deterministic.rebases += 1
+            | .deterministic.request = {step:$fix, reason:$issue, base:$tip, head:$h, round:($n + 1)}
+            | .emit += [ask_event("rebase-request"; .deterministic.request)]
+            | enter_step($fix)
+          else
+            .status = "escalated"
+            | .escalation = {reason:"Merge ask withheld: rebase limit reached (\($max) requests); head \($h) does not contain target \($tip) (merge preview: \($preview))", step:"deliver", loop:"rebase"}
+            | .emit += [ask_event("round-cap"; {loop:"rebase", max:$max, status:$preview, target:$tip}),
+                        ask_event("escalation"; {reason:"stale at merge ask at the rebase cap", target:$tip})]
+          end
+      elif $why == "ci-failed" then
+        .status = "running" | .deterministic.delivery = null
+        | .runs.ship as $run
+        | {id:"CI-1", severity:"BLOCKER", class:"ci-failure", layer:"ci",
+           what:"hosted CI failed on the delivered head \($h)", where:"the required hosted CI checks of the PR at \($h)"} as $item
+        | .feedback += [{step:"ship", run:$run, outcome:"fail", open:true, items:[$item], commit:$h}]
+        | .emit += [{event:"finding", step:"ship", run:$run, role:"hosted-ci", caughtBy:"hosted-ci", outcome:"fail",
+                     severity:"BLOCKER", class:"ci-failure", id:"CI-1", what:$item.what, where:$item.where,
+                     layer:"ci", disposition:"open", commit:$h}]
+        | route("ship"; "fail"; {parsed:null})
+      else . end' <<<"$st"
 )

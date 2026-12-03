@@ -29,8 +29,8 @@ head under section 1.
    Engine-2 state files keep their original dispatch and report flags.
    For new direct-PR code-review runs, bind `--repo <project-root>` and
    `--base-ref <authorized-tracking-ref>` (normally `refs/remotes/origin/main`).
-   Engine 5 owns both review modes; do not migrate in-flight runs. Without
-   binding, new code-review runs are local-only. Match any custom
+   New runs use engine 6 in both review modes; do not migrate in-flight engine-5
+   runs. Without binding, new code-review runs are local-only. Match any custom
    `--branch-prefix` to the brief and spawn.
 2. Every `work` step belongs to one **role alias within this workflow run**,
    even across fix loops, format redos and a reshape. Different aliases use
@@ -175,10 +175,11 @@ head under section 1.
    security steps remain independent, and the existing loop caps still apply.
 5. Every fix is a new commit, so classify, QA and review run again on it; a
    pass is valid only for the commit it ran on (a verdict names its commit; the
-   verification stamp marks a stale one).
-   Repository-bound runs check for conflicts before serial QA or the parallel
-   fork. For rebase deltas, the three-request cap, and observation-only fast
-   checks, see [deterministic prechecks](../../docs/deterministic-prechecks.md).
+   verification stamp marks a stale one). A rebase is not a fix: on engine 6 a
+   deterministic checker (no model) sets which gates the rebased head reruns,
+   carrying the rest with provenance; any doubt is the full path. Repository-bound
+   runs check conflicts before serial QA or the parallel fork. For the tiers, the
+   rebase cap and fast checks, see [deterministic prechecks](../../docs/deterministic-prechecks.md).
    Do not substitute host execution for the isolated runner.
 
 ### Convergence, risk and direction
