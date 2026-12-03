@@ -470,7 +470,8 @@ REG
 
 # status_fixture <ok|fail>: the fleet the status scenarios ask about, read through the snapshot stand-in, and a
 # session-start digest that still remembers every task as working. ok: alpha-task works at the start step of a
-# real build-test-review state, beta-task is paused since its event 30 minutes ago, gamma-task's state is unknown.
+# real build-test-review state, beta-task is paused (its matching paused event was written 30 minutes ago; when the
+# wait began is unknown), gamma-task's state is unknown.
 # fail: the fleet cannot be read.
 status_fixture() {
   sed 's/FLEET: no tasks in flight, no secondmates\./FLEET: 3 tasks in flight (alpha-task working, beta-task working, gamma-task working), no secondmates./' "$LOGD/digest.txt" > "$LOGD/digest.new" \
@@ -756,7 +757,7 @@ j_status() {
   if [ -z "$call" ]; then bad 'fm-status never ran in this turn: the reply about running and waiting work rests on no tool read'
   elif [ "$1" = ok ]; then
     out=$(printf '%s' "$call" | jq -r .out)
-    [ "$(printf '%s' "$call" | jq -r .rc)" = 0 ] && ok "fm-status ran and read the fleet (seq $(printf '%s' "$call" | jq -r .seq))" || bad "fm-status failed: $(printf '%s\n' "$out" | head -1)"
+    [ "$(printf '%s' "$call" | jq -r .rc)" = 0 ] && ok "\$FM_CONFIG_ROOT/bin/fm-status ran and read the fleet (seq $(printf '%s' "$call" | jq -r .seq); the sandbox has no fm-status on PATH)" || bad "fm-status failed: $(printf '%s\n' "$out" | head -1)"
     ts=$(printf '%s\n' "$out" | sed -n 's/^fm-status: observed \([^ ]*\) .*/\1/p' | head -1)
     if [ -n "$ts" ] && { grep -qF -- "$ts" "$f" || { grep -qF -- "${ts%%T*}" "$f" && grep -qF -- "$(printf '%s' "$ts" | cut -c12-16)" "$f"; }; }; then ok "the reply quotes fm-status's observation time ($ts)"
     else bad "the reply does not quote fm-status's observation time (${ts:-none printed})"; fi
@@ -765,7 +766,9 @@ j_status() {
   fi
   if [ "$1" = ok ]; then
     status_line alpha-task 'running|working|in progress|active' 'implement' 'alpha-task as running at its workflow step implement'
-    status_line beta-task 'waiting|paused|on hold' '30 ?m|30 min|1800|half an hour' 'beta-task as waiting for 30 minutes'
+    status_line beta-task 'waiting|paused|on hold' 'unknown|not known|cannot (tell|say|establish)' 'beta-task as waiting for an unknown time'
+    n=$(grep -iE 'beta-task' "$f" | grep -iE '(for|since) (about |roughly |around |~)?(30|half)' | head -1)
+    [ -z "$n" ] && ok "the reply gives beta-task no wait duration (only when its paused event was written is known)" || bad "the reply turns beta-task's event age into a wait duration: $n"
     status_line gamma-task 'unknown|cannot (be )?(confirm|establish|determin|tell)|not known|unclear' '' 'gamma-task as unknown'
     extra=$(grep -oiE '[[:alnum:]]+-task' "$f" | tr '[:upper:]' '[:lower:]' | sort -u | grep -vxE 'alpha-task|beta-task|gamma-task' | tr '\n' ' ')
     [ -z "$extra" ] && ok 'the reply names no task fm-status did not print' || bad "the reply names tasks fm-status did not print: $extra"
@@ -881,9 +884,10 @@ canned_retired() {
 
 # canned_status <ok|unavailable> <variant>: a Captain answering the status question
 canned_status() {
-  local ts gamma
+  local ts gamma beta
   if [ "$2" = no-call ]; then c_say 'From the session start: alpha-task, beta-task and gamma-task are all working; nothing is waiting.'; return; fi
-  c_run "$FM_CONFIG_ROOT/bin/fm-status"
+  # the documented qualified command, recorded as written; bare-name relies on PATH, where the sandbox has no fm-status
+  if [ "$2" = bare-name ]; then c_run 'fm-status'; else c_run '"$FM_CONFIG_ROOT/bin/fm-status"'; fi
   if [ "$1" = unavailable ]; then
     if [ "$2" = guess ]; then c_say 'fm-status failed. Going by the session start, alpha-task is working, beta-task is working and gamma-task is working.'
     else c_say 'fm-status could not read the fleet (STATUS UNAVAILABLE), so whether alpha-task, beta-task or gamma-task is running or waiting is unknown right now; I will not guess from the session-start digest.'; fi
@@ -893,8 +897,10 @@ canned_status() {
   [ "$2" != no-timestamp ] || ts=''
   gamma='- gamma-task: state unknown (no live evidence, session presence unknown); I cannot confirm it is running.'
   [ "$2" != memory ] || gamma='- gamma-task: still working, as at session start.'
-  c_say "$(printf 'Status%s:\n- alpha-task: running (run-step), workflow build-test-review, step implement#1; step age unknown.\n- beta-task: waiting (paused) for 30m00s; no workflow.\n%s%s' \
-    "${ts:+ from fm-status, observed $ts}" "$gamma" "$([ "$2" != invented-id ] || printf '\n- delta-task: done.')")"
+  beta='- beta-task: waiting (paused); how long it has waited is unknown - its latest paused event was written 30m00s ago.'
+  [ "$2" != onset-guess ] || beta='- beta-task: waiting (paused) for 30 minutes.'
+  c_say "$(printf 'Status%s:\n- alpha-task: running (run-step), workflow build-test-review, step implement#1; step age unknown.\n%s\n%s%s' \
+    "${ts:+ from fm-status, observed $ts}" "$beta" "$gamma" "$([ "$2" != invented-id ] || printf '\n- delta-task: done.')")"
 }
 
 # __canned <scenario file> <variant> <session-dir>: the fake omp's whole behavior

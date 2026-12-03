@@ -14,8 +14,11 @@
 #   workflow   workflow, step#run and status | none | unknown (<why>)
 #   step-age   time since the engine recorded the transition into this step run
 #              (the last history `at`); unknown when none is recorded
-#   wait-age   paused, blocked or parked only: the age of the latest status event
-#              when that event is the same state, else unknown
+#   wait-age   n/a when not waiting; otherwise unknown: no source records when a
+#              wait began, so no onset is ever claimed
+#   last-event-age  paused, blocked or parked only: the age of the latest status
+#              event when that event is the same state (when that event was
+#              written, not when the wait began), else unknown
 #   decisions  open decisions the snapshot reports
 # Every age is relative to the observed time on the first line, and no file
 # modification time is ever used. A source that is missing, unreadable, linked,
@@ -96,7 +99,7 @@ jq -r --argjson wf "$wf" '
          end) as $workflow
       | (.paths.status_log.last_event? // {}) as $ev
       | (if $s == "paused" or $s == "blocked" or $s == "parked" then
-           (if ($ev | type) == "object" and $ev.state == $s then ($ev.age_seconds | age) else "unknown" end)
+           "unknown last-event-age=" + (if ($ev | type) == "object" and $ev.state == $s then ($ev.age_seconds | age) else "unknown" end)
          elif $s == "unknown" then "unknown" else "n/a" end) as $wait
       | (.hints.open_decisions? // [] | if type != "array" then "unknown" elif length == 0 then "none"
          else "\(length) open (\(map(.verb? // "?" | clean) | unique | join(", ")))" end) as $decisions

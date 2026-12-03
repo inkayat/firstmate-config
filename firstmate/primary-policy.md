@@ -14,9 +14,10 @@ none. In new runs, assign one session per role alias and send every repeat
 round to it through its task inbox; do not launch a replacement. This rule
 is stated here so it holds before section 8 is read.
 
-When reporting whether work is running or waiting, run `fm-status` in the
-same turn and include its observation timestamp in the reply; if the tool
-cannot establish the state, say it is unknown rather than relying on memory.
+When reporting whether work is running or waiting, run
+`$FM_CONFIG_ROOT/bin/fm-status` in the same turn and include its observation
+timestamp in the reply; if the tool cannot establish the state, say it is
+unknown rather than relying on memory.
 
 ## Reading the sections
 

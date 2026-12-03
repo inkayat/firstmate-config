@@ -105,12 +105,15 @@ the 300 lines a default OMP read was observed to stop at, so no section depends
 on a long read reaching it. `tests/policy.sh` enforces the index, the size
 limits and the section numbering.
 
-The entry file also asks for a same-turn [`bin/fm-status`](bin/fm-status) read,
-with its observation time quoted, before any claim that work is running or
-waiting. It prints one line per task from the official fleet snapshot and the
-task's workflow state: session presence, current state, workflow step, step age
-and wait age, kept apart and relative to that one time. Whatever its sources
-cannot establish is `unknown`; an unreadable snapshot is `STATUS UNAVAILABLE`.
+The entry file also asks for a same-turn `$FM_CONFIG_ROOT/bin/fm-status`
+([source](bin/fm-status)) read, with its observation time quoted, before any
+claim that work is running or waiting; it is not on PATH. It prints one line per
+task from the official fleet snapshot and the task's workflow state: session
+presence, current state, workflow step and step age, kept apart and relative to
+that one time. A waiting task's wait onset is always `unknown`; only the age of
+its latest matching status event is shown, as that event's age. Whatever its
+sources cannot establish is `unknown`; an unreadable snapshot is
+`STATUS UNAVAILABLE`.
 
 ### Captain startup model
 

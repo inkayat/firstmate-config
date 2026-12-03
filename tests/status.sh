@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # bin/fm-status: one read-only, time-stamped answer to "what is running and what is waiting".
 # No model, network or real home: a synthetic FM_HOME and a stand-in fleet snapshot command.
-#   1. every task row separates session presence, current state, workflow step and wait age
-#   2. a wait age comes only from a status event that matches the current state; a workflow
-#      step age only from the engine's recorded transition time, never from a file time
+#   1. every task row separates session presence, current state, workflow step and wait evidence
+#   2. a wait onset is never claimed: a waiting task's wait age is unknown, and only the age of a status
+#      event that matches the current state is shown, as that event's age; a workflow step age comes only
+#      from the engine's recorded transition time, never from a file time
 #   3. missing, corrupt, linked or remote workflow state and an unsafe task id are unknown
 #   4. a failed, missing or malformed snapshot is STATUS UNAVAILABLE and a non-zero exit
 #   5. the command writes nothing under FM_HOME
@@ -78,8 +79,9 @@ has '1: a working task with a live session' "$(line_of "$out" alpha-task)" 'sess
 has '1: ... its workflow step and run' "$(line_of "$out" alpha-task)" 'workflow=build-test-review step=implement#1 status=running'
 has '1: ... the step age from the recorded transition' "$(line_of "$out" alpha-task)" 'step-age=25m00s'
 has '1: ... a working task is not waiting' "$(line_of "$out" alpha-task)" 'wait-age=n/a'
-has '1: a paused task waits since its matching paused event' "$(line_of "$out" beta-task)" 'state=paused (status-log)'
-has '1: ... for 30m00s' "$(line_of "$out" beta-task)" 'wait-age=30m00s'
+has '1: a paused task is reported paused' "$(line_of "$out" beta-task)" 'state=paused (status-log)'
+has '1: ... its wait onset is unknown, only its matching paused event is dated' "$(line_of "$out" beta-task)" 'wait-age=unknown last-event-age=30m00s'
+check '1: no line claims a known wait age' "$(printf '%s\n' "$out" | grep -cE 'wait-age=[0-9]')" 0
 has '1: ... and has no workflow' "$(line_of "$out" beta-task)" 'workflow=none'
 has '1: an absent session is reported absent' "$(line_of "$out" delta-task)" 'session=absent state=done'
 has '1: open decisions are counted with their kind' "$(line_of "$out" hotel-task)" 'decisions=1 open (needs-decision)'
@@ -87,10 +89,10 @@ has '1: the footer bounds the claims to this observation' "$out" 'Claims hold on
 
 # --- 2. no stale event or file time as a start ----------------------------------------------
 has '2: unknown presence is unknown, never absent' "$(line_of "$out" gamma-task)" 'session=unknown state=unknown (none)'
-has '2: an unknown state has an unknown wait age, whatever its last event says' "$(line_of "$out" gamma-task)" 'wait-age=unknown'
-has '2: a blocked task whose last event is not its block has an unknown wait age' "$(line_of "$out" echo-task)" 'wait-age=unknown'
-has '2: a needs-decision event does not date a blocked state' "$(line_of "$out" hotel-task)" 'wait-age=unknown'
-has '2: a paused event without a time has an unknown wait age' "$(line_of "$out" golf-task)" 'wait-age=unknown'
+has '2: an unknown state has an unknown wait age, whatever its last event says' "$(line_of "$out" gamma-task)" 'wait-age=unknown decisions'
+has '2: a blocked task whose last event is not its block has no dated event' "$(line_of "$out" echo-task)" 'wait-age=unknown last-event-age=unknown'
+has '2: a needs-decision event does not date a blocked state' "$(line_of "$out" hotel-task)" 'wait-age=unknown last-event-age=unknown'
+has '2: a paused event without a time is not dated' "$(line_of "$out" golf-task)" 'wait-age=unknown last-event-age=unknown'
 has '2: a start step with no recorded transition has an unknown step age (file time ignored)' "$(line_of "$out" delta-task)" 'step-age=unknown'
 has '2: a transition time after the observation is unknown' "$(line_of "$out" golf-task)" 'step=qa#1 status=running step-age=unknown'
 
