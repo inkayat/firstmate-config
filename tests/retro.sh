@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # retro.sh - offline automation for bin/fm-retro: the append-only retro log, the
-# report and proposal readers, and the two evals (patterns, replay). No model,
-# network, real home or repository is touched; everything lives under $T.
+# report and proposal readers, the route records and their prune candidates, and the
+# two evals (patterns, replay). No model, network, real home or repository is touched;
+# everything lives under $T.
 # shellcheck source=tests/fixture.sh
 . "$(dirname "${BASH_SOURCE[0]}")/fixture.sh"
 
@@ -455,5 +456,63 @@ EOF
 run "$R" eval patterns --config-root "$CR" --file "$CR/tests/evals/badset.json"
 check 'a set other than test or tuning is an error' "$RC" 1
 has 'the bad set names the pattern id' "$OUT" 'pattern P-011: set must be exactly test or tuning'
+
+# --- 6. route records: every launch's role and workflow, and the prune candidates they feed --------
+run "$R" record --event route --task r-rec --role chore --detail '{"kind":"trivial"}'
+check '6: record accepts a route' "$RC" 0
+check '6: ... keeping its role and kind' "$(jq -r '[.event, .role, .detail.kind] | join(" ")' "$D/r-rec/retro.jsonl")" 'route chore trivial'
+run "$R" record --event route --task r-rec --detail '{"kind":"trivial"}'
+check '6: a route without --role is refused' "$RC" 1
+has '6: ... named' "$OUT" '--role is required'
+run "$R" record --event route --task r-rec --role nobody --detail '{"kind":"trivial"}'
+check '6: a route to a role outside roles/manifest.json is refused' "$RC" 1
+run "$R" record --event route --task r-rec --role chore
+check '6: a route without detail.kind is refused' "$RC" 1
+run "$R" record --event route --task r-rec --role chore --detail '{"kind":"nonsense"}'
+check '6: a route whose kind is not in workflows/selection.json is refused' "$RC" 1
+check '6: refused routes wrote nothing' "$(wc -l < "$D/r-rec/retro.jsonl" | tr -d ' ')" 1
+
+NOW=$(date +%s); DAY=86400
+day() { jq -nr --argjson t "$1" '$t | todate[0:10]'; }
+rt() { # <task> <ts> <role> <kind> [workflow] [step]: one route record line
+  jq -nc --arg t "$1" --argjson ts "$2" --arg r "$3" --arg k "$4" --arg w "${5:-}" --arg s "${6:-}" \
+    '{ts: $ts, task: $t, event: "route", role: $r, detail: {kind: $k}} + (if $w == "" then {} else {workflow: $w} end)
+     + (if $s == "" then {} else {step: $s} end)'
+}
+RT="$T/routes"; mkdir -p "$RT/used" "$RT/m1" "$RT/m2" "$RT/m3" "$RT/m4"
+for role in $(jq -r '.roles | keys[] | select(. != "perf-engineer" and . != "ui-qa")' "$FIX_SRC/roles/manifest.json"); do
+  rt used "$((NOW - DAY))" "$role" question '' "$role"
+done > "$RT/used/retro.jsonl"
+OLD=$((NOW - 40 * DAY))
+rt used "$OLD" perf-engineer feature >> "$RT/used/retro.jsonl"
+for t in m1 m2; do
+  { rt "$t" "$((NOW - 2 * DAY))" chore trivial; rt "$t" "$((NOW - 2 * DAY + 60))" senior-fullstack feature build-test-review implement; } > "$RT/$t/retro.jsonl"
+done
+{ rt m3 "$((NOW - 2 * DAY))" researcher question; rt m3 "$((NOW - 2 * DAY + 60))" scout question; } > "$RT/m3/retro.jsonl"
+{ rt m4 "$((NOW - 3 * DAY))" senior-fullstack feature build-test-review implement
+  rt m4 "$((NOW - 3 * DAY + 60))" risk-classifier feature build-test-review classify
+  rt m4 "$((NOW - 3 * DAY + 120))" senior-fullstack feature build-test-review implement; } > "$RT/m4/retro.jsonl"
+run "$R" propose --root "$RT"
+check '6: propose with route records exits 0' "$RC" 0
+has '6: a role last routed before the window is a prune candidate' "$OUT" \
+  "prune candidate: role perf-engineer unused for >= 30 days (last routed $(day "$OLD")); retire it or record why it stays"
+has '6: a role never routed in a covered window is a prune candidate' "$OUT" \
+  'prune candidate: role ui-qa unused for >= 30 days (never routed in the log); retire it or record why it stays'
+lacks '6: a role routed inside the window is not a candidate' "$OUT" 'role chore unused'
+has '6: the same re-route in two tasks is a misroute candidate' "$OUT" \
+  'misroute candidate: none/chore -> build-test-review/senior-fullstack in 2 tasks (m1, m2); check the selection kind or the routing rule that sent it first'
+lacks '6: a re-route seen in one task is not a candidate' "$OUT" 'none/researcher -> none/scout'
+lacks '6: steps of one workflow and a fix-round relaunch are not misroutes' "$OUT" 'build-test-review/risk-classifier'
+has '6: the rule prune line stays' "$OUT" 'prune: list rules with zero hits'
+run "$R" propose --root "$RT" --unused-days 50
+has '6: a window the route records do not cover is withheld, not guessed' "$OUT" \
+  "prune: unused roles not assessed: the route records cover 40 of the 50 days asked (oldest $(day "$OLD"))"
+lacks '6: ... and names no unused role' "$OUT" 'unused for >='
+run "$R" propose --root "$RT" --unused-days 0
+check '6: --unused-days must be a positive integer' "$RC" 1
+run "$R" propose --root "$H"
+has '6: a log without route records cannot assess unused roles' "$OUT" 'prune: unused roles not assessed: no route records yet'
+run "$R" report --root "$RT"
+has '6: a task routed without a workflow reports under none' "$OUT" '  none: tasks 2,'
 
 finish

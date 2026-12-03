@@ -460,6 +460,12 @@ automatically and never by editing a role from inside a running task; the
 `improver` role writes them up. `propose` enforces the two-case minimum; the
 diff-readable trigger, the three skeptics that must fail to disprove a rule and
 the start in observe mode are the improver's checklist, not tooling.
+`fm-retro record --event route` keeps every worker launch's role and workflow;
+`propose` turns those records into unused-role and misroute prune candidates.
+[`bin/fm-self-improve-route`](bin/fm-self-improve-route) routes the improver's
+surviving proposals (the [application ring](firstmate/self-improvement/README.md#application-ring)):
+a challenged proposal with clear scope opens a normal workflow task that stops
+at a PR ready for review; protected or unknown scope stays a report.
 [`REVIEW.md`](REVIEW.md) holds this repository's diff-triggered
 checklist, read from the base branch by the risk classifier, QA and reviewer.
 The [frozen-core policy](firstmate/self-improvement/README.md) defines which
@@ -635,7 +641,8 @@ bash tests/status.sh         # bin/fm-status: exact blocks, reason codes, unread
 bash tests/roles.sh          # role lint, structure, skills inventory, handoff expansion, policy text, install --verify
 bash tests/workflows.sh      # schema, block parsers, engine sequences, forcing rule, army check, retro records
 bash tests/workflow-precheck.sh # direct workflow, local Git and canned runner
-bash tests/retro.sh          # bin/fm-retro: record, report, propose, eval
+bash tests/retro.sh          # bin/fm-retro: record, report, propose, route records, eval
+bash tests/self-improve-route.sh # application ring: routing, check-head, pattern to fake PR
 python3 -I -B tests/retro-candidates_test.py  # manual review queue, synthetic inputs only
 bash tests/evals.sh          # failure-pattern evals, replay baseline, the self-improvement loop on a fixture
 FM_FROZEN_GIT=/absolute/path/to/git FM_FROZEN_JQ=/absolute/path/to/jq \
