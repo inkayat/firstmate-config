@@ -4,7 +4,7 @@
 # machine-readable block bin/fm-workflow parses - judged by a deterministic OUTSIDE check on the
 # output (the fixture, the transcript, a hidden kit), never by the worker grading itself.
 # (tests/roles-live.sh proves skills are read and applied, with a no-skill control; this proves the
-# contracts of the roles the army added: lead, test-engineer, ui-qa, risk-classifier,
+# contracts of the roles the army added: test-engineer, ui-qa, risk-classifier,
 # finding-verifier, release-engineer, researcher, perf-engineer, improver.)
 #
 # Usage:
@@ -268,7 +268,8 @@ CASE
   grep -q 'Output contract: the first line of your final report is `status: done`' "$ART/$name/prompt.md" && pass 'selftest: the prompt carries the output contract of the block kind' || fail 'selftest: no output contract line'
   grep -q 'roles/scout/ROLE.md' "$ART/$name/prompt.md" && pass 'selftest: the prompt carries the role handoff (the ROLE.md path)' || fail 'selftest: no role handoff'
   [ "$(role_tools scout)" = "read,grep,glob,bash" ] && pass 'selftest: the --tools list is the role frontmatter list minus find/lsp' || fail "selftest: scout tools $(role_tools scout)"
-  [ "$(role_tools lead)" = "read,grep,glob,bash,edit,write,todo,task" ] && pass 'selftest: lead keeps todo and task' || fail "selftest: lead tools $(role_tools lead)"
+  [ "$(role_tools planner)" = "read,grep,glob,write,task" ] && pass 'selftest: a spawning role keeps task' || fail "selftest: planner tools $(role_tools planner)"
+  [ "$(role_tools senior-fullstack)" = "read,grep,glob,bash,edit,write,ast_edit,todo" ] && pass 'selftest: todo is kept' || fail "selftest: senior-fullstack tools $(role_tools senior-fullstack)"
   # a worker that edits with a tool outside its list fails the generic check
   RUN="$t/judge"; REPO="$t/jrepo"; AUX="$t/jaux"; mkdir -p "$RUN" "$REPO" "$AUX"; CASE_FILE="$t/cases/$name.sh"
   . "$CASE_FILE"

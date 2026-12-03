@@ -420,24 +420,6 @@
           "regex": "Proposed beyond brief"
         }
       ]
-    },
-    {
-      "id": "P-020",
-      "set": "test",
-      "source": "primary policy section 6: the parent keeps verification; macro orchestration stays with FirstMate",
-      "pattern": "the lead replaces the workflow's independent QA and review, or drives the workflow itself",
-      "checks": [
-        {
-          "kind": "role",
-          "role": "lead",
-          "regex": "do NOT replace"
-        },
-        {
-          "kind": "role",
-          "role": "lead",
-          "regex": "independent QA, review and security steps"
-        }
-      ]
     }
   ]
 }

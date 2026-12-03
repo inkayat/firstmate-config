@@ -29,12 +29,6 @@
       "adhoc": "the trivial/mechanical-chore exception of the forced-workflow rule: fully specified mechanical work needs no workflow",
       "contract": "Exactly the mechanical thing the brief spells out, and nothing around it."
     },
-    "lead": {
-      "mode": "orchestrate", "mutates": "source", "outputs": ["result"],
-      "spawns": ["senior-fullstack", "test-engineer", "refactorist", "technical-writer", "perf-engineer", "debugger", "scout", "researcher", "architecture", "security-engineer", "qa", "tenth-man"],
-      "adhoc": "bound to a workflow's implementer alias by the Captain for one large, already-scoped task with next --role implementer=lead at the start of that task; it never replaces the workflow's independent QA/review steps",
-      "contract": "Owns one large, already-scoped deliverable inside one task worktree: decomposes, fans bounded slices to sub-agents, integrates, verifies, reports."
-    },
     "planner": {
       "mode": "plan", "mutates": "files-named", "outputs": ["report"],
       "spawns": ["scout", "researcher", "architecture", "tenth-man"],

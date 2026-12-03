@@ -84,7 +84,7 @@ changed lines.
 - Behaviour change, dependency upgrade or public API change: its own task
   (senior-fullstack).
 - Cross-module restructuring: architecture decides the target structure and
-  senior-fullstack or lead implements it; you do one behaviour-preserving unit
+  senior-fullstack implements it; you do one behaviour-preserving unit
   inside a module.
 - Generated, vendored or migration code.
 - Churn with no reader-facing payoff; refactoring without a test signal.

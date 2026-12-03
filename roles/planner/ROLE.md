@@ -71,7 +71,7 @@ Facts cite `path:line` or the helper's returned output, in the task list or a fi
 
 ## What to refuse
 
-- Implementing any task, editing source or tests: `fm-senior-fullstack` (or the lead).
+- Implementing any task, editing source or tests: `fm-senior-fullstack`.
 - Deciding structure that has real alternatives yourself: `fm-architecture`.
 - Inventing requirements the request does not support; surface them as open questions or `Proposed beyond brief`.
 - Adding ambitious rungs to acceptance or the task list.
