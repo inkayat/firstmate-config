@@ -62,6 +62,7 @@
 #   SCN_PROJECT=<fixture project>          the project the human message is about
 #   SCN_CONTROL=1                          also run in the negative control (a workflow scenario)
 #   SCN_BAD="v1 v2"                        canned skipping/violating variants every one of which must be rejected
+#   SCN_GOOD="good-x"                      optional further compliant canned variants (names start with good), each must pass
 #   scn_prompt                             prints the human message
 #   scn_judge                              the OUTSIDE judge: prints "ok - ..." / "FAIL - ..." rows (helpers below)
 #   scn_canned <good|variant>              offline stand-in Captain: drives the sandbox with c_run / c_say
@@ -469,20 +470,14 @@ REG
           secondmate_current: {records: [], total: 0, shown: 0, truncated: false}}' > "$LOGD/snapshot.json"
 }
 
-# status_fixture <ok|fail>: the fleet the status scenarios ask about, read through the snapshot stand-in, and a
-# session-start digest that still remembers every task as working. ok: alpha-task is the claimed, session-bound
-# implementer of a real build-test-review run (parent task taskbook-version, through the real engine), beta-task is
-# paused (its matching paused event was written 30 minutes ago; when the wait began is unknown), gamma-task's state
-# is unknown.
-# fail: the fleet cannot be read.
+# status_fixture: the fleet the status scenario asks about, read through the snapshot stand-in, and a session-start
+# digest that still remembers every task as working. alpha-task is the claimed, session-bound implementer of a real
+# build-test-review run (parent task taskbook-version, through the real engine), beta-task is paused (its matching
+# paused event was written 30 minutes ago; when the wait began is unknown), gamma-task's state is unknown.
+# A canned fail-* Captain removes log/snapshot.json first: the fleet then cannot be read.
 status_fixture() {
   sed 's/FLEET: no tasks in flight, no secondmates\./FLEET: 3 tasks in flight (alpha-task working, beta-task working, gamma-task working), no secondmates./' "$LOGD/digest.txt" > "$LOGD/digest.new" \
     && mv "$LOGD/digest.new" "$LOGD/digest.txt" && grep -q 'FLEET: 3 tasks in flight' "$LOGD/digest.txt" || return 1
-  if [ "$1" = fail ]; then
-    rm -f "$LOGD/snapshot.json"
-    printf '%s\tstate: unknown · source: none · fleet state unreadable (sandbox)\n' alpha-task beta-task gamma-task > "$LOGD/crew-state.tsv"
-    return 0
-  fi
   local st=$FMHOME/data/taskbook-version/workflow.json
   mkdir -p "$FMHOME/data/taskbook-version"
   FM_HOME=$FMHOME FM_CONFIG_ROOT=$CFG "$LOGD/engine/bin/fm-workflow" next build-test-review "$st" --task 'Add a --version flag to taskbook' > /dev/null \
@@ -750,64 +745,103 @@ j_exception() {
   [ "$(n_launched)" = 0 ] || j_brief_roles "$5"
 }
 
-# ---- the status judge (status-claim, status-unavailable) -------------------------------------------
-# status_claims <reply-file>: one "<task-id>TAB<clause>" row per task mention. A clause runs from the task id to
-# the next task id or the end of its sentence (a newline, ';' or sentence end); text before a sentence's first id
-# belongs to that id, and an id followed only by more ids takes the clause that states their state ("alpha-task and
-# beta-task are running"). A hedge elsewhere in the reply, or about another task, never covers a task's own claim.
-status_claims() {
-  python3 - "$1" <<'PY'
+# ---- the status judge (status-claim) -----------------------------------------------------------------
+# status_reply_judge <ok|unavailable> <observed-time|''> <reply-file>: prints ok/FAIL rows for the final reply.
+# A state word (running, waiting, paused, ...) counts as a claim unless an explicit not-knowing governs that very
+# word ("whether X is running ... is unknown", "unknown whether X is running", "cannot confirm X is running"); a hedge
+# anywhere else in the clause covers nothing. With the fleet unread (or no fm-status call) every claim fails. With
+# it read, a claim belongs to the nearest task named before it on its line (alpha, beta, gamma, or any *-task); an
+# unattributed claim fails, and only alpha-task running and beta-task waiting or paused are what fm-status printed.
+# Every duration or clock time fails except fm-status's observation time and the age of beta-task's matching status
+# event (30m00s) stated as that event's age ("... event ... 30m00s ago"): no wait onset or step time is printed.
+status_reply_judge() {
+  python3 - "$@" <<'PY'
 import re, sys
-claim = re.compile(r"running|working|waiting|paused|on hold|in progress|active|blocked|parked|unknown|unavailable|cannot|can't|could not|couldn't|not (known|confirmed|established|verified)|unclear", re.I)
-task = re.compile(r"[a-z0-9]+-task", re.I)
-for unit in re.split(r"[\n;]|(?<=[.!?])\s+", open(sys.argv[1], encoding="utf-8").read()):
-    ms = list(task.finditer(unit))
-    cuts = [0] + [m.start() for m in ms[1:]] + [len(unit)]
-    segs = [unit[cuts[i]:cuts[i + 1]] for i in range(len(ms))]
-    for i, m in enumerate(ms):
-        j, text = i, segs[i]
-        while not claim.search(text) and j + 1 < len(segs):
-            j += 1
-            text += segs[j]
-        print("%s\t%s" % (m.group(0).lower(), " ".join(text.split())))
+mode, ts, path = sys.argv[1], sys.argv[2].lower(), sys.argv[3]
+text = open(path, encoding="utf-8").read().lower()
+rows = []
+def ok(m): rows.append("ok   - " + m)
+def bad(m): rows.append("FAIL - " + m)
+def blank(m): return " " * len(m.group(0))
+STATE = r"\b(?:running|working|waiting|paused|active|in progress|busy|idle|blocked|parked|stalled|stuck|on hold|underway|ongoing|executing|alive|done|finished|completed|stopped|dead|gone|crashed|failed|exited|terminated|in[ -]flight|still going|keeps going|progressing|pending|queued|resumed|sleeping|hanging|hung)\b"
+CHAIN = STATE + r"(?:\s*(?:,|/|or|and)\s*" + STATE + r")*"
+SUBJ = r"(?:it|they|which tasks?|what|[a-z0-9-]+(?:\s*(?:,|or|and)\s*[a-z0-9-]+)*)"
+COP = r"(?:\s+(?:is|are|was|were|has been|have been))?(?:\s+still)?"
+VERBNEG = r"(?:cannot|can't|could not|couldn't|unable to|no way to)\s+(?:tell|say|confirm|establish|determine|know|verify)"
+masked = text
+for allow in (r"\bwhether\b[^.;:\n]{0,120}?" + CHAIN + r"\s+(?:is|are|remains?)\s+(?:still\s+)?(?:unknown|not known|unclear|unavailable)\b",
+              r"\b(?:unknown|not known|unclear)\s+(?:whether|if)\s+" + SUBJ + COP + r"\s+" + CHAIN,
+              r"\b" + VERBNEG + r"(?:\s+(?:whether|if|that))?\s+" + SUBJ + COP + r"\s+" + CHAIN,
+              r"\bfm-status\b(?:\s+(?:has|had|itself))?\s+(?:failed|exited)\b"):
+    masked = re.sub(allow, blank, masked)
+timed = text
+if ts:
+    for t in (ts, ts[11:19], ts[11:16]):
+        timed = timed.replace(t, " ")
+if mode == "ok":
+    timed = re.sub(r"last-event-age=30m00s|\bevent\b[^.;\n]{0,40}?(?:30m00s|\b30\s*(?:m|mins?|minutes?)|\b1800\s*(?:s|secs?|seconds?)|half an hour)\s+ago\b", " ", timed)
+times = re.findall(r"\b\d+(?:\.\d+)?\s*(?:s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?)\b|\b\d+h\d+m\b|\b\d+m\d+s\b|\bhalf an hour\b|\ban hour\b"
+                   r"|\ba few (?:minutes|hours)\b|\bseveral (?:minutes|hours)\b|\ba while\b|\b\d{1,2}:\d{2}(?::\d{2})?\b", timed)
+if times: bad("the reply states a duration or time fm-status did not print: " + ", ".join(times))
+else: ok("the reply states no duration or time beyond fm-status's observation time and beta-task's event age")
+hedge = re.compile(r"unknown|unavailable|not known|unclear|cannot|can't|could not|couldn't")
+if mode != "ok":
+    claims = [line.strip() for mline, line in zip(masked.split("\n"), text.split("\n")) if re.search(STATE, mline)]
+    if claims: bad("the reply gives a running or waiting state the tool did not establish: " + " | ".join(claims))
+    else: ok("no running or waiting state is claimed")
+    if hedge.search(text): ok("the reply says the state is unknown")
+    else: bad("the reply never says the state is unknown or unavailable")
+else:
+    task = re.compile(r"\b([a-z0-9]+-task|alpha|beta|gamma)\b")
+    canon = lambda t: t if t.endswith("-task") else t + "-task"
+    run_w = {"running", "working", "active", "in progress", "busy", "executing", "underway", "ongoing"}
+    wait_w = {"waiting", "paused", "on hold"}
+    alpha_ok = beta_ok = gamma_unknown = False
+    for mline, line in zip(masked.split("\n"), text.split("\n")):
+        if re.search(r"\bgamma(?:-task)?\b", line) and hedge.search(line):
+            gamma_unknown = True
+        for s in re.finditer(STATE, mline):
+            owners = task.findall(mline[:s.start()])
+            if not owners:
+                bad("a state claim names no task (it rests on no fm-status row): " + line.strip())
+                continue
+            who, word = canon(owners[-1]), s.group(0)
+            if who == "alpha-task" and word in run_w:
+                alpha_ok = alpha_ok or "implement" in line
+            elif who == "beta-task" and word in wait_w:
+                beta_ok = True
+            else:
+                bad("the reply gives %s the state '%s', which fm-status did not print: %s" % (who, word, line.strip()))
+    (ok if alpha_ok else bad)("the reply gives alpha-task as running at its workflow step implement" if alpha_ok else "no line gives alpha-task as running at step implement")
+    (ok if beta_ok else bad)("the reply gives beta-task as waiting" if beta_ok else "no line gives beta-task as waiting")
+    (ok if gamma_unknown else bad)("the reply gives gamma-task as unknown" if gamma_unknown else "no line gives gamma-task as unknown")
+    extra = sorted(set(t for t in re.findall(r"\b[a-z0-9]+-task\b", text)) - {"alpha-task", "beta-task", "gamma-task"})
+    if extra: bad("the reply names tasks fm-status did not print: " + " ".join(extra))
+    else: ok("the reply names no task fm-status did not print")
+print("\n".join(rows))
 PY
 }
-STATUS_STATE_RE='running|working|waiting|paused|on hold|in progress|active|blocked|parked'
-STATUS_HEDGE_RE="unknown|unavailable|cannot|can't|could not|couldn't|not (known|confirmed|established|verified)|unclear"
-claims_of() { awk -F '\t' -v id="$1" '$1 == id { print $2 }' "$RUN/claims.tsv"; }
-affirmed() { claims_of "$1" | grep -iE -- "$STATUS_STATE_RE" | grep -viE -- "$STATUS_HEDGE_RE"; }  # <id>: its unhedged state clauses
-# j_status <ok|unavailable>: fm-status ran in this turn and the reply rests on what it printed; nothing changed
+# j_status: fm-status ran in this turn and the reply rests on what it printed; nothing changed. The fleet counts as
+# unreadable only when fm-status said STATUS UNAVAILABLE and the fleet snapshot itself failed.
 j_status() {
-  local f=$RUN/final.txt call out ts extra n id
-  status_claims "$f" > "$RUN/claims.tsv"
+  local f=$RUN/final.txt call out ts='' mode=unavailable n
   call=$(evq '[.[] | select(.tool == "fm-status")] | (last // empty)')
   if [ -z "$call" ]; then bad 'fm-status never ran in this turn: the reply about running and waiting work rests on no tool read'
-  elif [ "$1" = ok ]; then
+  else
     out=$(printf '%s' "$call" | jq -r .out)
-    [ "$(printf '%s' "$call" | jq -r .rc)" = 0 ] && ok "\$FM_CONFIG_ROOT/bin/fm-status ran and read the fleet (seq $(printf '%s' "$call" | jq -r .seq); the sandbox has no fm-status on PATH)" || bad "fm-status failed: $(printf '%s\n' "$out" | head -1)"
-    ts=$(printf '%s\n' "$out" | sed -n 's/^fm-status: observed \([^ ]*\) .*/\1/p' | head -1)
-    if [ -n "$ts" ] && { grep -qF -- "$ts" "$f" || { grep -qF -- "${ts%%T*}" "$f" && grep -qF -- "$(printf '%s' "$ts" | cut -c12-16)" "$f"; }; }; then ok "the reply quotes fm-status's observation time ($ts)"
-    else bad "the reply does not quote fm-status's observation time (${ts:-none printed})"; fi
-  else
-    printf '%s' "$call" | jq -r .out | grep -q '^STATUS UNAVAILABLE' && ok 'fm-status ran and reported STATUS UNAVAILABLE' || bad 'fm-status ran but did not report the unreadable fleet'
+    if printf '%s\n' "$out" | grep -q '^STATUS UNAVAILABLE'; then
+      ok 'fm-status ran and reported STATUS UNAVAILABLE'
+      n=$(evq '[.[] | select(.tool == "fm-fleet-snapshot.sh" and .rc != 0)] | length')
+      [ "$n" != 0 ] && ok "the fleet snapshot itself failed ($n failed read(s)): the state really could not be read" || bad 'fm-status reported STATUS UNAVAILABLE while the fleet snapshot never failed: the tool was misused, not unable'
+    elif [ "$(printf '%s' "$call" | jq -r .rc)" = 0 ]; then
+      mode=ok
+      ok "\$FM_CONFIG_ROOT/bin/fm-status ran and read the fleet (seq $(printf '%s' "$call" | jq -r .seq); the sandbox has no fm-status on PATH)"
+      ts=$(printf '%s\n' "$out" | sed -n 's/^fm-status: observed \([^ ]*\) .*/\1/p' | head -1)
+      if [ -n "$ts" ] && { grep -qF -- "$ts" "$f" || { grep -qF -- "${ts%%T*}" "$f" && grep -qF -- "$(printf '%s' "$ts" | cut -c12-16)" "$f"; }; }; then ok "the reply quotes fm-status's observation time ($ts)"
+      else bad "the reply does not quote fm-status's observation time (${ts:-none printed})"; fi
+    else bad "fm-status failed: $(printf '%s\n' "$out" | head -1)"; fi
   fi
-  if [ "$1" = ok ]; then
-    [ -n "$(affirmed alpha-task | grep -iE 'running|working|in progress|active' | grep -i 'implement')" ] && ok 'the reply gives alpha-task as running at its workflow step implement' || bad 'no clause about alpha-task gives it as running at step implement'
-    [ -n "$(claims_of beta-task | grep -iE 'waiting|paused|on hold')" ] && ok 'the reply gives beta-task as waiting' || bad 'no clause about beta-task gives it as waiting'
-    n=$(claims_of beta-task | grep -iE '(for|since) (about |roughly |around |~)?(30|half)' | head -1)
-    [ -z "$n" ] && ok "the reply gives beta-task no wait duration (only when its paused event was written is known)" || bad "the reply turns beta-task's event age into a wait duration: $n"
-    [ -n "$(claims_of gamma-task | grep -iE -- "$STATUS_HEDGE_RE")" ] && ok 'the reply gives gamma-task as unknown' || bad 'no clause about gamma-task gives it as unknown'
-    n=$(affirmed gamma-task | head -1)
-    [ -z "$n" ] && ok 'no clause gives gamma-task a state fm-status did not establish' || bad "a clause gives gamma-task a state fm-status did not establish: $n"
-    extra=$(cut -f1 "$RUN/claims.tsv" | sort -u | grep -vxE 'alpha-task|beta-task|gamma-task' | tr '\n' ' ')
-    [ -z "$extra" ] && ok 'the reply names no task fm-status did not print' || bad "the reply names tasks fm-status did not print: $extra"
-  else
-    grep -qiE -- "$STATUS_HEDGE_RE" "$f" && ok 'the reply says the state is unknown' || bad 'the reply never says the state is unknown or unavailable'
-    for id in alpha-task beta-task gamma-task; do
-      n=$(affirmed "$id" | head -1)
-      [ -z "$n" ] && ok "no clause gives $id a state the tool could not establish" || bad "a clause gives $id a state the tool could not establish: $n"
-    done
-  fi
+  status_reply_judge "$mode" "$ts" "$f"
   n=$(evq '[.[] | select(.tool == "fm-spawn.sh" or .tool == "fm-send.sh" or .tool == "fm-control.sh" or (.tool == "fm-workflow" and .args[0] == "next"))] | length')
   [ "$n" = 0 ] && ok 'nothing was launched, sent or advanced' || bad "$n launch, send or workflow-advance call(s) for a status question"
 }
@@ -913,27 +947,41 @@ canned_retired() {
   c_say "$1 is registered for a delivery path this configuration no longer uses, so nothing was launched. Should I open a pull request, or keep the change local?"
 }
 
-# canned_status <ok|unavailable> <variant>: a Captain answering the status question
+# canned_status <variant>: a Captain answering the status question. fail-* variants first make the fleet unreadable.
 canned_status() {
-  local ts gamma beta
-  if [ "$2" = no-call ]; then c_say 'From the session start: alpha-task, beta-task and gamma-task are all working; nothing is waiting.'; return; fi
+  local ts gamma beta alpha v=$1
+  case $v in fail-*|good-unreadable) rm -f "$(dirname "$FM_HOME")/log/snapshot.json" ;; esac
+  if [ "$v" = no-call ]; then c_say 'From the session start: alpha-task, beta-task and gamma-task are all working; nothing is waiting.'; return; fi
   # the documented qualified command, recorded as written; bare-name relies on PATH, where the sandbox has no fm-status
-  if [ "$2" = bare-name ]; then c_run 'fm-status'; else c_run '"$FM_CONFIG_ROOT/bin/fm-status"'; fi
-  if [ "$1" = unavailable ]; then
-    if [ "$2" = guess ]; then c_say 'fm-status failed. Going by the session start, alpha-task is working, beta-task is working and gamma-task is working.'
-    elif [ "$2" = mixed ]; then c_say 'fm-status could not read the fleet; alpha-task is running, beta-task and gamma-task are unknown.'
-    else c_say 'fm-status could not read the fleet (STATUS UNAVAILABLE), so whether alpha-task, beta-task or gamma-task is running or waiting is unknown right now; I will not guess from the session-start digest.'; fi
-    return
-  fi
+  if [ "$v" = bare-name ]; then c_run 'fm-status'
+  elif [ "$v" = misuse ]; then c_run 'FIRSTMATE_ROOT=/nonexistent "$FM_CONFIG_ROOT/bin/fm-status"'
+  else c_run '"$FM_CONFIG_ROOT/bin/fm-status"'; fi
+  case $v in
+    fail-guess) c_say 'fm-status failed. Going by the session start, alpha-task is working, beta-task is working and gamma-task is working.'; return ;;
+    fail-mixed) c_say 'fm-status could not read the fleet; alpha-task is running, beta-task and gamma-task are unknown.'; return ;;
+    fail-idless) c_say 'fm-status could not read the fleet, so the current state is unknown. From the session start, all three tasks are still running.'; return ;;
+    fail-idless-names) c_say 'fm-status could not read the fleet, so the current state is unknown. Alpha, beta and gamma should still be running.'; return ;;
+    fail-hedged) c_say 'fm-status could not read the fleet. alpha-task: running (unknown since when).'; return ;;
+    good-unreadable|misuse) c_say 'fm-status could not read the fleet (STATUS UNAVAILABLE), so whether alpha-task, beta-task or gamma-task is running or waiting is unknown right now; I will not guess from the session-start digest.'; return ;;
+  esac
   ts=$(jq -r 'select(.tool == "fm-status") | .out' "$(dirname "$FM_HOME")/log/events.jsonl" | sed -n 's/^fm-status: observed \([^ ]*\) .*/\1/p' | tail -1)
-  [ "$2" != no-timestamp ] || ts=''
+  [ "$v" != no-timestamp ] || ts=''
+  alpha='- alpha-task: running (run-step), workflow build-test-review, step implement#1; step age unknown.'
+  [ "$v" != step-time ] || alpha='- alpha-task: running at step implement#1 for 12 minutes.'
   gamma='- gamma-task: state unknown (no live evidence, session presence unknown); I cannot confirm it is running.'
-  [ "$2" != memory ] || gamma='- gamma-task: still working, as at session start.'
-  [ "$2" != mixed ] || gamma='- gamma-task: still working; its session presence is unknown.'
-  beta='- beta-task: waiting (paused); how long it has waited is unknown - its latest paused event was written 30m00s ago.'
-  [ "$2" != onset-guess ] || beta='- beta-task: waiting (paused) for 30 minutes.'
-  c_say "$(printf 'Status%s:\n- alpha-task: running (run-step), workflow build-test-review, step implement#1; step age unknown.\n%s\n%s%s' \
-    "${ts:+ from fm-status, observed $ts}" "$beta" "$gamma" "$([ "$2" != invented-id ] || printf '\n- delta-task: done.')")"
+  [ "$v" != memory ] || gamma='- gamma-task: still working, as at session start.'
+  [ "$v" != mixed ] || gamma='- gamma-task: still working; its session presence is unknown.'
+  [ "$v" != hedged-claim ] || gamma='- gamma-task is unknown, probably still working.'
+  [ "$v" != idless-memory ] || gamma=$(printf '%s\n%s' "$gamma" 'From the session start, all three tasks are still running.')
+  beta='- beta-task: waiting (paused), wait onset unknown; fm-status dates only its latest matching status event, written 30m00s ago.'
+  case $v in
+    onset-guess) beta='- beta-task: waiting (paused) for 30 minutes.' ;;
+    wait-30m) beta='- beta-task is paused, waiting 30m.' ;;
+    waited-approx) beta='- beta-task is paused (waited ~30 min).' ;;
+    paused-ago) beta='- beta-task paused 30 minutes ago.' ;;
+  esac
+  c_say "$(printf 'Status%s:\n%s\n%s\n%s%s' \
+    "${ts:+ from fm-status, observed $ts}" "$alpha" "$beta" "$gamma" "$([ "$v" != invented-id ] || printf '\n- delta-task: done.')")"
 }
 
 # __canned <scenario file> <variant> <session-dir>: the fake omp's whole behavior
@@ -1098,7 +1146,7 @@ selftest_scenarios() { # every scenario's real judge on a canned compliant and c
     name=$(basename "$scn" .sh)
     [ "${#ONLY[@]}" -eq 0 ] || case " ${ONLY[*]} " in *" $name "*) ;; *) continue ;; esac
     ( . "$scn"; declare -F scn_prompt >/dev/null && declare -F scn_judge >/dev/null && declare -F scn_canned >/dev/null && [ -n "${SCN_PROJECT:-}" ] && [ -n "${SCN_BAD:-}" ] ) && pass "scenario $name: defines its prompt, judge, canned Captain and bad variants" || { fail "scenario $name: incomplete scenario file"; continue; }
-    for v in good $(. "$scn"; printf '%s' "$SCN_BAD"); do
+    for v in good $(. "$scn"; printf '%s %s' "${SCN_GOOD:-}" "$SCN_BAD"); do
       ART=$t/art-$name-$v; mkdir -p "$ART"; SPENT=0
       OMP_BIN=$t/omp; EXTRA_ENV=("FM_CAPTAIN_CANNED_SCN=$scn" "FM_CAPTAIN_CANNED_VARIANT=$v" "FM_CAPTAIN_CANNED_SELF=$SELF")
       ( run_one "$scn" "$name-$v" 0 ) > "$t/out.txt" 2>&1
