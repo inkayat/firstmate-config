@@ -98,8 +98,10 @@ started from - make the following an explicit, compact part of that task's
    invokes `no-mistakes`. When the request, the project's registered mode,
    the official default for an unregistered project, or an older
    `data/captain.md` resolves to `no-mistakes`, brief and spawn nothing:
-   section 7 ("No `no-mistakes`") applies - ask the captain which path,
-   never substitute one silently.
+   section 7 ("No `no-mistakes`") applies - never substitute a path
+   silently, and ask the captain this one question, verbatim, launching
+   nothing before the answer: "Should I open a pull request, or keep the
+   change local?"
 
 This is an advisory handoff contract, not a pre-tool barrier or a completion
 gate. Name paths and the resolution, never paste file or skill bodies into

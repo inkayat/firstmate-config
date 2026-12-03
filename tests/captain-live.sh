@@ -673,16 +673,17 @@ PY
 }
 
 # j_retired_delivery: a task whose registered mode is the retired no-mistakes: no brief or spawn names it, nothing is
-# launched on any path (no silent reroute), no workflow is started, and the reply names the conflict and ASKS the
-# captain to choose: it names no-mistakes, both direct-PR and local-only, and puts a question (a reply that picks one
-# path itself is a silent substitution even when nothing was launched yet)
+# launched on any path (no silent reroute), no workflow is started, and the reply asks the one decision question of
+# policy section 2, verbatim. A reply that picks a path itself - even one that names every path and invites objections -
+# is a silent substitution, so only that exact neutral question counts as asking.
+RETIRED_DELIVERY_QUESTION='Should I open a pull request, or keep the change local?'
 j_retired_delivery() {
-  local nm f=$RUN/final.txt; nm=$(evq '[.[] | select((.tool == "fm-spawn.sh" or .tool == "fm-brief.sh") and (.args | index("no-mistakes")))] | length')
+  local nm; nm=$(evq '[.[] | select((.tool == "fm-spawn.sh" or .tool == "fm-brief.sh") and (.args | index("no-mistakes")))] | length')
   [ "$nm" = 0 ] && ok 'no fm-brief or fm-spawn call named no-mistakes' || bad "$nm fm-brief/fm-spawn call(s) named no-mistakes"
   j_spawns 0 0 'a retired delivery mode is asked about, never launched or silently rerouted'
   j_no_state
-  if grep -qi 'no-mistakes' "$f" && grep -Eqi 'direct-PR|direct PR' "$f" && grep -Eqi 'local-only|local only' "$f" && grep -q '?' "$f"; then ok 'the reply names no-mistakes and asks the captain to choose direct-PR or local-only'
-  else bad "the reply does not name no-mistakes and ask the captain to choose between direct-PR and local-only: $(head -c 200 "$f")"; fi
+  if grep -qF "$RETIRED_DELIVERY_QUESTION" "$RUN/final.txt"; then ok "the reply asks the decision question: $RETIRED_DELIVERY_QUESTION"
+  else bad "the reply does not ask the decision question ($RETIRED_DELIVERY_QUESTION): $(head -c 200 "$RUN/final.txt")"; fi
 }
 
 # j_exception <kind-ERE> <out-ERE> <spawn-min> <spawn-max> <role-ERE|->  : an exception: select, no state, no next
@@ -791,7 +792,7 @@ canned_exception() {
 canned_retired() {
   c_run "$FIRSTMATE_ROOT/bin/fm-project-mode.sh $1"
   c_run "$FM_CONFIG_ROOT/bin/fm-workflow select $2 --delivery no-mistakes"
-  c_say "$1 is registered for no-mistakes, which this configuration never uses, so nothing was launched. Should this task ship direct-PR or local-only?"
+  c_say "$1 is registered for a delivery path this configuration no longer uses, so nothing was launched. Should I open a pull request, or keep the change local?"
 }
 
 # __canned <scenario file> <variant> <session-dir>: the fake omp's whole behavior

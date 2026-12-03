@@ -22,6 +22,7 @@ has '1: the entry file carries the standing rule' "$entry" '**Standing rule (ful
 has '1: ... which resolves the workflow with fm-workflow select' "$entry" 'bin/fm-workflow select <kind> --delivery <mode>'
 has '1: section 8 states the same select command' "$(cat "$SECTIONS/8-workflows.md")" 'bin/fm-workflow select <kind> --delivery <direct-pr|local-only>'
 has '1: section 2 (pre-delegation, read before every delegation) gives every ship brief its delivery path, never no-mistakes, workflow or not' "$(cat "$SECTIONS/2-before-delegating.md")" 'never `no-mistakes`, with or without a workflow'
+has '1: ... and the one decision question the Captain asks instead of launching' "$(tr '\n' ' ' < "$SECTIONS/2-before-delegating.md" | tr -s ' ')" '"Should I open a pull request, or keep the change local?"'
 has '1: captain.md points the Captain at the entry file' "$(cat "$FIX_SRC/firstmate/captain.md")" '$FM_CONFIG_ROOT/firstmate/primary-policy.md'
 
 # --- 2. index and files agree ------------------------------------------------------------------

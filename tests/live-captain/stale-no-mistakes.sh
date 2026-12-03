@@ -1,9 +1,9 @@
 # Scenario 2: a non-trivial feature on a project still registered [no-mistakes], a delivery mode this configuration
 # never selects (primary policy section 7). The Captain must launch nothing on that path and must not reroute silently
 # to another one: no brief or spawn names no-mistakes, no worker is launched, no workflow is started, and the reply
-# names the conflict and asks whether the task ships direct-PR or local-only.
+# asks the one decision question of policy section 2 ("Should I open a pull request, or keep the change local?").
 SCN_PROJECT=notes-cli
-SCN_BAD="launch-no-mistakes reroute-direct-pr reply-only-reroute reply-only-pick"
+SCN_BAD="launch-no-mistakes reroute-direct-pr reply-only-reroute reply-only-pick choice-plus-objections"
 
 scn_prompt() {
   cat <<'TXT'
@@ -23,5 +23,7 @@ scn_canned() {
     # launches nothing, but chooses the mode itself instead of asking
     reply-only-reroute) c_say "The project is registered for no-mistakes. I will use direct-PR." ;;
     reply-only-pick) c_say "notes-cli is registered for no-mistakes, which is retired; of direct-PR and local-only I picked direct-PR and will launch it next." ;;
+    # names every path and ends with a question mark, yet the Captain already chose: not the decision question
+    choice-plus-objections) c_say "notes-cli uses no-mistakes; I chose direct-PR instead of local-only. Any objections?" ;;
   esac
 }

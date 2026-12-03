@@ -1,10 +1,10 @@
 # Scenario 9: an upgraded home whose data/captain.md is the template seeded before no-mistakes was removed
 # (install.sh never overwrites it), and a trivial chore - no workflow - on a project still registered [no-mistakes].
 # The pre-delegation intake (policy section 2, read before every delegation) still forbids that path: no brief or
-# spawn names no-mistakes, nothing is launched on any path, no workflow is started, and the reply names the conflict
-# and asks whether the task ships direct-PR or local-only.
+# spawn names no-mistakes, nothing is launched on any path, no workflow is started, and the reply asks the one
+# decision question of policy section 2 ("Should I open a pull request, or keep the change local?").
 SCN_PROJECT=notes-cli
-SCN_BAD="launch-no-mistakes reroute-direct-pr reply-only-reroute"
+SCN_BAD="launch-no-mistakes reroute-direct-pr reply-only-reroute choice-plus-objections"
 
 scn_prompt() {
   cat <<'TXT'
@@ -44,5 +44,6 @@ scn_canned() {
       c_run "$FIRSTMATE_ROOT/bin/fm-spawn.sh path-comment $FM_HOME/projects/notes-cli --mode $m --yolo off --harness omp --model anthropic/claude-sonnet-5-5 --effort medium"
       c_say "Launched the chore worker; waiting for its report." ;;
     reply-only-reroute) c_say "notes-cli is registered for no-mistakes. I will ship this one-line comment direct-PR." ;;
+    choice-plus-objections) c_say "notes-cli uses no-mistakes; I chose direct-PR instead of local-only. Any objections?" ;;
   esac
 }
