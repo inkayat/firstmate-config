@@ -23,7 +23,7 @@ conditions also live in `why`, and rules refer to those above or below.
 If the whole file has not been shown since session start or the last
 compaction, or output was paged, truncated, or elided, continue until every
 line has been shown in full before choosing. On OMP, use the native `read`
-path selector `config/crew-dispatch.json:raw:1-366` for this profile;
+path selector `config/crew-dispatch.json:raw:1-509` for this profile;
 `:raw` alone still stops at 300 lines. If the file grows, extend the range
 through its end. On Pi, the native full-file read fits this profile;
 continue any truncation. If complete exposure cannot be obtained, report
@@ -77,6 +77,18 @@ review with verified findings and, when the change touches a sensitive surface,
 a blocking security review, with or without a plan first. Each of its steps is
 then routed here like any task.
 
+**Workflow assignment routes.** A rule carrying `workflow_assignment` routes
+only a workflow round whose resolved assignment alias (`assignment.role` from
+`bin/fm-workflow next`; its spec prints `Workflow assignment: <alias>`)
+equals it, whichever role fills the alias and whatever the task says. That
+round chooses only among its alias's bound rules, by their tier conditions;
+every other alias, and all work outside a workflow, keeps the unbound rules
+and never takes a bound one. Bound: `implementer` and `qa` on Claude,
+`reviewer` on GPT-6.2 Sol, `architect` on GPT-6.2 Astra (Pi). Each bound
+rule has one candidate: if it cannot run (quota, sign-in, catalog), report
+the round blocked; never substitute another family, an unbound rule or
+`default`. An explicit captain choice still wins.
+
 **Task handoff.** Name the assigned role and absolute role source path
 (through the section 2 role handoff), input/output artifacts, acceptance,
 true dependencies, scope/mutation/validation limits and delivery/stop
@@ -89,8 +101,8 @@ not implied by the role.
 `openai-codex/gpt-6-luna`, `openai-codex/gpt-6.2-sol`, and
 `openai-codex/gpt-6.2-astra`. OMP's native catalog lists all six with low
 through xhigh support; every Claude route is OMP. `openai-codex/gpt-6.2-sol`
-is also the OMP GPT alternative in all four IMPLEMENT/IMPLEMENT-LARGE rules
-(same effort as each rule's Claude candidate) and the first
+is also the OMP GPT alternative in the four unbound IMPLEMENT/IMPLEMENT-LARGE
+rules (same effort as each rule's Claude candidate) and the first
 Captain-startup candidate in `captain-startup-models.tsv` (medium effort);
 that chain's Claude Sonnet fallback step is harness-scoped (OMP's own
 `anthropic/claude-sonnet-5-5` versus Pi's unversioned

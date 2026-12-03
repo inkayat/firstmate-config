@@ -1224,6 +1224,55 @@ for role in $(for name in $ALL; do workflow_definition "$WF/$name.json"; done | 
   [ "$("$FIX_SRC/bin/fm-role-handoff" --skills "$role" | grep -c .)" -le 3 ] && ok "4: role $role stays within the skill budget" || bad "4: role $role exceeds the skill budget"
 done
 check '4: the qa role loads exactly one skill' "$("$FIX_SRC/bin/fm-role-handoff" --skills qa)" verification-before-completion
+# Workflow assignment routes (policy section 3): a dispatch rule that carries workflow_assignment routes only
+# a round whose resolved assignment alias equals it, and such an alias routes only through its bound rules;
+# every other alias and all work outside a workflow keep the unbound rules.
+DISPATCH="$FIX_SRC/firstmate/crew-dispatch.json"
+routes() { # <alias, or - outside a workflow> <category> [profile field, default model]: what that round may route to
+  jq -r --arg a "$1" --arg c "$2" --arg f "${3:-model}" '
+    [.rules[] | select(.workflow_assignment == $a)] as $bound
+    | (if ($bound | length) > 0 then $bound else [.rules[] | select(has("workflow_assignment") | not)] end)
+    | [.[] | select(.category == $c) | .use | if type == "array" then .[] else . end | .[$f]] | unique | join(" ")' "$DISPATCH"
+}
+family() { routes "$@" | tr ' ' '\n' | sed 's|/.*||' | sort -u | paste -sd ' ' -; }
+rst=$S/routes/workflow.json; mkdir -p "$S/routes"
+adv $BTR "$rst" --task 'TASK-ROUTE'
+check '4: routes: the implement round resolves to the implementer assignment' "$(o .role)" implementer
+has '4: ... and its spec prints the assignment line the bound rules name' "$(o .spec)" 'Workflow assignment: implementer'
+check '4: routes: a workflow implementer routes only to Claude in IMPLEMENT' "$(family implementer IMPLEMENT)" anthropic
+check '4: routes: ... and in IMPLEMENT-LARGE' "$(family implementer IMPLEMENT-LARGE)" anthropic
+st_impl $BTR "$rst" aaaaaaa bbbbbbb
+check '4: routes: classify is the unbound classifier assignment' "$(o .role)" classifier
+check '4: routes: ... which routes in REVIEW exactly like review outside a workflow' "$(routes classifier REVIEW)" "$(routes - REVIEW)"
+st_risk $BTR "$rst" medium not-required bbbbbbb
+check '4: routes: the qa round resolves to the qa assignment' "$(o .role)" qa
+check '4: routes: a workflow qa routes only to Claude in REVIEW' "$(family qa REVIEW)" anthropic
+st_vd $BTR "$rst" PASS bbbbbbb
+check '4: routes: the review round resolves to the reviewer assignment' "$(o .role)" reviewer
+check '4: routes: a workflow reviewer routes only to GPT-6.2 Sol in REVIEW' "$(routes reviewer REVIEW)" openai-codex/gpt-6.2-sol
+st_vd $BTR "$rst" FAIL bbbbbbb 'REV-1:IMPORTANT:x'
+check '4: routes: verify-review is the unbound verifier assignment' "$(o .role)" verifier
+check '4: routes: ... which routes in REVIEW exactly like review outside a workflow' "$(routes verifier REVIEW)" "$(routes - REVIEW)"
+adv $BTR "$S/routes-swap.json" --task 'TASK-ROUTE-SWAP' --role implementer=lead
+check '4: routes: a swapped implementer (--role implementer=lead) keeps the implementer assignment' "$(o '"\(.role) \(.roleName)"')" 'implementer lead'
+check '4: routes: ... so it still routes only to Claude (the assignment binds, not the role or task wording)' "$(family "$(o .role)" IMPLEMENT)" anthropic
+rrd=$S/routes-rd/workflow.json; mkdir -p "$S/routes-rd"
+adv research-decide "$rrd" --task 'TASK-ROUTE-RD'
+check '4: routes: research is the unbound researcher assignment, routed like research outside a workflow' "$(routes "$(o .role)" RESEARCH)" "$(routes - RESEARCH)"
+adv research-decide "$rrd" --outcome done --report "$T/research.md"
+check '4: routes: the options round resolves to the architect assignment' "$(o .role)" architect
+check '4: routes: a workflow architect routes only to GPT-6.2 Astra in ARCHITECTURE' "$(routes architect ARCHITECTURE)" openai-codex/gpt-6.2-astra
+check '4: routes: ... on its Pi route' "$(routes architect ARCHITECTURE harness)" pi
+adv research-decide "$rrd" --outcome done --report "$T/options.md"
+check '4: routes: challenge is the unbound challenger assignment, routed like TENTH-MAN outside a workflow' "$(routes "$(o .role)" TENTH-MAN)" "$(routes - TENTH-MAN)"
+has '4: routes: implementation outside a workflow keeps the GPT-6.2 Sol alternative in IMPLEMENT' "$(routes - IMPLEMENT)" openai-codex/gpt-6.2-sol
+has '4: routes: ... and in IMPLEMENT-LARGE' "$(routes - IMPLEMENT-LARGE)" openai-codex/gpt-6.2-sol
+has '4: routes: architecture outside a workflow keeps its Opus 5.5 primary' "$(routes - ARCHITECTURE)" anthropic/claude-opus-5-5
+check '4: routes: exactly the four approved assignments are bound' "$(jq -r '[.rules[] | .workflow_assignment // empty] | unique | join(" ")' "$DISPATCH")" 'architect implementer qa reviewer'
+check '4: routes: every bound rule has one candidate, so no quota fallback can cross families' \
+  "$(jq '[.rules[] | select(has("workflow_assignment")) | .use | if type == "array" then length else 1 end | select(. != 1)] | length' "$DISPATCH")" 0
+check '4: routes: every bound rule names the assignment line the engine prints' \
+  "$(jq '[.rules[] | select(has("workflow_assignment")) | . as $r | select($r.when | contains("Workflow assignment: " + $r.workflow_assignment) | not)] | length' "$DISPATCH")" 0
 
 # --- 5. read-only inspection ----------------------------------------------------------------
 st=$S/e/workflow.json
@@ -1268,6 +1317,9 @@ has 'policy: the Captain still never merges' "$POL" 'never merges'
 has 'policy: the state lives in the task data folder' "$POL" 'data/<task-id>/workflow.json'
 has 'README documents the workflows' "$(cat "$FIX_SRC/README.md")" 'bin/fm-workflow'
 check 'crew-dispatch.json still never mentions skills' "$(grep -ci skill "$FIX_SRC/firstmate/crew-dispatch.json")" 0
+range_end=$(grep -o 'crew-dispatch.json:raw:1-[0-9]*' "$POLICY" | sed 's/.*-//')
+check 'policy section 3 reads the whole dispatch profile (its raw range reaches the last line)' \
+  "$([ "${range_end:-0}" -ge "$(wc -l < "$DISPATCH" | tr -d ' ')" ] && echo yes || echo "no (1-${range_end:-none})")" yes
 
 # --- 7. the army check, the call graph, the role manifest and the forcing rule ----------------------
 out=$("$W" check 2>&1); rc=$?
