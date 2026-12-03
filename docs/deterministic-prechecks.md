@@ -78,25 +78,35 @@ and fixed rules only; no model takes part. It reads:
 
 | Row | Facts | Gates on the new head |
 | --- | --- | --- |
-| 1 | Empty range-diff; no overlap and no rule-file change | Tests and hosted CI only; every earlier verdict is carried (`rebase/unchanged`) |
-| 2 | Empty range-diff; upstream touched the change's paths or rule files without conflict | Tests and a review of the overlap only; classification and QA are carried (`rebase/overlap-review`) |
-| 3 | Only document or text conflicts were resolved, and the patch changed only there | Tests only; every earlier verdict is carried (`rebase/document-conflict`) |
-| 4 | A code conflict was resolved, the code range-diff changed, or anything else | The full path: tests, classification, QA and review of the resolution |
+| 1 | Empty range-diff; no overlap and no rule-file change | Tests and hosted CI only; every earlier verdict, classification included, is carried (`rebase/unchanged`) |
+| 2 | Upstream touched the change's paths or rule files without conflict: an empty range-diff, or only document conflicts beside such a clean change | Tests and a fresh classification, then a review of the overlap only; QA is carried (`rebase/overlap-review`) |
+| 3 | Only document conflicts were resolved, the patch changed only there, and upstream touched nothing else of the change and no rule file | Tests and a fresh classification, no routine judge; QA, review and ship are carried (`rebase/document-conflict`) |
+| 4 | A code or rule-file conflict was resolved, or a code or rule-file patch changed | The full path: tests, classification, QA and review of the resolution |
+
+The strongest condition wins: any code or rule-file conflict or changed code
+or rule-file patch is row 4, so a `REVIEW.md` conflict is row 4; a clean
+upstream rule-file change is row 2. In rows 2 and 3 the classifier runs again
+on the new head. If its tier is unchanged or lower and it requires no new
+security review, the row continues. If the tier rises or security becomes
+required, the engine records the rise, marks security required
+(`attrs.addedJudges`) and routes through the security review and its
+verifier before ship; row 2 still reviews the overlap.
 
 Documents are `.md`, `.markdown`, `.rst`, `.adoc`, `.asciidoc`, and `.txt`
-under `doc/` or `docs/`; rule files and skills are never documents. A Git
-error, an indeterminate input (for example a rewritten upstream where the old
-base is not an ancestor of the new one, or a changed range-diff with no
-changed path) and every unclassified or mixed case take the full path with
-`fallback: true`; nothing is downgraded. Rows 1 to 3 also fall back to the
-full path when the old head lacks a complete set of passing verdicts, when an
-isolated fast check failed on the rebased head (independent QA then judges
-it; fast checks stay observe-only), or when the target moved again during the
-rebase.
+under `doc/` or `docs/`; rule files (`AGENTS.md` in every repository included)
+and skills are never documents. Only a Git error or an indeterminate or
+unclassified input takes the full path with `fallback: true`: for example a
+rewritten upstream where the old base is not an ancestor of the new one, a
+changed range-diff with no changed path, or document edits outside every
+resolved conflict. Nothing is downgraded. Rows 1 to 3 also take the full path
+when the old head lacks a complete set of passing verdicts, when an isolated
+fast check failed on the rebased head (independent QA then judges it; fast
+checks stay observe-only), or when the target moved again during the rebase.
 
 A carried verdict is a record of the original judgment, not a new one: the
 history entry is bound to the exact new head and keeps the original judge,
-run, report and base under `carried` (`from`, `fromBase`, `row`, `record`).
+run and report under `carried` (`from` and `fromBase`: the head and base the
+judge actually judged, unchanged across repeated carries; `row`; `record`).
 The verification stamp marks it as carried and not rerun. Ship is carried
 only when it had passed on the old head and the new head's isolated ship
 receipt shows no `FAIL`. "Tests" are the rebasing implementer's reported
@@ -105,7 +115,8 @@ receipts where a runner exists; every test or CI failure returns to the
 implementer. For rows 1 and 3 the delivery and the merge ask carry a
 disclosure of the residual risk: a semantic interaction through paths neither
 side touches is not reviewed. Each decision is logged to `retro.jsonl` as a
-`rebase-tier` event with the row, rationale, paths and carried steps.
+`rebase-tier` event with the row, rationale, paths and carried steps; a fresh
+row-2 or row-3 classification adds a `rebase-tier-route` event with any rise.
 
 ## Merge ask (engine 6)
 

@@ -506,7 +506,8 @@ def resolve_inputs($st; $step):
         if $st.change == null and $i.optional then empty else {name: $i.name, from: "change", value: change_text($st.change)} end
       elif $i.from == "delta" then
         $st.deterministic.deltas[$st.current] as $d
-        | ($st.deterministic.tier | if .row == 2 and .newHead == $st.change.head then . else null end) as $scope
+        | ($st.deterministic.tier | if .row == 2 and .newHead == $st.change.head and $step.output != "risk"
+            and ($d.supplemental | not) then . else null end) as $scope
         | if $d != null then $d + {name:$i.name, from:"rebase-delta", scope:$scope}
           elif $step.output == "risk" then empty
           else
@@ -538,13 +539,14 @@ def resolve_inputs($st; $step):
 def items_block($items): "```json\n[\n" + ($items | map(tojson) | join(",\n")) + "\n]\n```";
 def carried_text($c): " (carried from \($c.from) by deterministic rebase row \($c.row), \($c.record // "rebase"); not rerun on this head)";
 def render_attrs($a): "tier \($a.tier), security review \($a.security), approvals required from humans: \($a.approvals), sensitive surfaces: \(if ($a.sensitive | length) == 0 then "none" else ($a.sensitive | join(", ")) end), checklist items matched: \(if ($a.checklist | length) == 0 then "none" else ($a.checklist | join(", ")) end), commit \($a.commit // "unknown")"
-  + (if $a.carried != null then carried_text($a.carried) else "" end);
+  + (if $a.carried != null then carried_text($a.carried) else "" end)
+  + (if ($a.addedJudges // []) != [] then " (added by the deterministic rebase tier because the classification rose: \($a.addedJudges | join(", ")))" else "" end);
 def render_input:
   if .from == "task" then "- \(.name): \(.text)"
   elif .from == "change" then "- \(.name): " + (if .value == null then "not recorded yet; the orchestrator attaches it" else "\(.value) (the commit range of the whole change under work)" end)
   elif .from == "delta" then "- \(.name): \(.value) (the commits since the last commit this step judged: re-check the open findings and this delta, not the whole change again)"
   elif .from == "rebase-delta" and .scope != null then
-    "- \(.name): Deterministic rebase row 2 (\(.scope.oldHead) rebased to \(.scope.newHead)): the patch series is unchanged (empty range-diff) and upstream touched \(.scope.paths.overlap + .scope.paths.rules | unique | join(", ")) without conflict. Review only how these upstream changes interact with this unchanged change and judge this exact head; the upstream changes to those paths are at \(.scope.overlapDiff). Earlier verdicts for other gates were carried, not rerun. Supporting data: range-diff at \(.rangeDiff)" + (if .currentDiff then "; complete current PR patch at \(.currentDiff)." else "." end)
+    "- \(.name): Deterministic rebase row 2 (\(.scope.oldHead) rebased to \(.scope.newHead)): \(.scope.rationale). Review only how these upstream changes interact with this change, including any resolved document conflict, and judge this exact head; the upstream changes to \(.scope.paths.overlap + .scope.paths.rules | unique | join(", ")) are at \(.scope.overlapDiff). QA was carried, not rerun; classification ran again on this head. Supporting data: range-diff at \(.rangeDiff)" + (if .currentDiff then "; complete current PR patch at \(.currentDiff)." else "." end)
   elif .from == "rebase-delta" then
     (if .supplemental then
       "- \(.name): Review the full current change \(.newBase)..\(.newHead) on this exact head. These artifacts are supplemental; they neither narrow the review nor establish prior approval. Pre-rebase comparison: \(.oldBase)..\(.oldHead)."
@@ -1053,6 +1055,9 @@ fork_view as $fork
    else "" end) as $rebasenote
 | (if $step.output == "risk" and any($inputs[]; .from == "rebase-delta") then
       "\n\nReclassify the exact current head using the full current change and both scoped rebase artifacts. Apply the trusted base rules to the new context: if relevant upstream changes expose a sensitive surface, require security review even when the previous classification did not."
+      + ($st.deterministic.tier | if (.row == 2 or .row == 3) and .newHead == $st.change.head then
+          " Deterministic rebase row \(.row): \(.rationale). Other carried verdicts stand only if your tier and security requirement do not rise; a rise adds the security review before ship."
+        else "" end)
    else "" end) as $risk_delta_note
 | (if $ship_check_policy then
       "\n\nShip check policy: Do not run candidate commands on the host, including on a proposed merge, even when the project requires tests."

@@ -244,6 +244,7 @@ JQ_REPORT=$(cat <<'JQ'
     + (if ($tiers|length)>0 then [
         "rebase tiers: " + ([1,2,3] | map(. as $r | "row \($r) \([$tiers[] | select(dget("row")==$r)] | length)") | join(", "))
           + ", full path \([$tiers[] | select(dget("row")==4)] | length) (checker fallback \([$tiers[] | select(dget("fallback")==true)] | length))"
+          + "; classification rose \([$all[] | select(.event=="rebase-tier-route" and dget("rose")==true)] | length)"
       ] else [] end)
     + (if ($asks|length)>0 then [
         "merge asks: ready \([$asks[] | select(dget("ready")==true)] | length), withheld stale \([$asks[] | select(dget("reason")=="stale")] | length), CI pending \([$asks[] | select(dget("reason")=="ci-pending")] | length), CI failed \([$asks[] | select(dget("reason")=="ci-failed")] | length)"

@@ -41,9 +41,9 @@ implement() {
   write_result "$1" "$HEAD"
   record
 }
-classify() {
-  { printf '%s\n' '```risk'; jq -nc --arg h "$HEAD" --arg s "${1:-not-required}" --arg surface "${2:-}" \
-    '{tier:(if $s=="required" then "medium" else "low" end),security:$s,commit:$h,
+classify() { # [<security>] [<sensitive surface>] [<tier>]
+  { printf '%s\n' '```risk'; jq -nc --arg h "$HEAD" --arg s "${1:-not-required}" --arg surface "${2:-}" --arg t "${3:-}" \
+    '{tier:(if $t != "" then $t elif $s=="required" then "medium" else "low" end),security:$s,commit:$h,
       sensitive:([$surface] | map(select(length>0))),checklist:[],reasons:["fixture"]}'; printf '%s\n' '```'; } > "$REP"
   record
 }
@@ -459,22 +459,65 @@ rebase_tiers() {
   expect 'row 1: a fresh exact head with passing CI may be proposed' .mergeAskReady true
   has 'row 1: the merge ask carries the residual-risk disclosure' "$(view .spec)" 'Residual risk'
   has 'the merge ask names the exact head and target tip' "$(view .spec)" "head $HEAD against target tip $MAIN"
+  # A second refresh re-carries; the record still names the head and base actually judged.
+  local judged=$OLD
+  on_main 'second unrelated upstream' unrelated2.txt two
+  OUT=$(next --merge-ask --head "$HEAD" --ci passed)
+  expect 'row 1 chain: a stale ask returns for a refresh' '[.step,.deterministic.request.reason] | join(" ")' 'implement lagging'
+  rebase_onto_main
+  implement "$MAIN"
+  expect 'row 1 chain: the second refresh carries again' '[.deterministic.tier.row,.step] | join(" ")' '1 deliver'
+  check 'row 1 chain: a re-carried verdict keeps the judged head, base, judge and run' \
+    "$(jq -r --arg h "$HEAD" '[.history[] | select(.step == "qa" and .commit == $h)] | last | [.carried.from,.carried.fromBase,.worker,.run] | join(" ")' "$S")" \
+    "$judged $BASE fixture-qa 1"
+  expect 'row 1 chain: the re-carried classification keeps its judged head' .attrs.carried.from "$judged"
+  OUT=$(next --prepare-delivery)
+  OUT=$(next --outcome done)
+  on_main 'upstream appends to a PR path' app.txt "$APP_LINES
+ten-upstream"
+  OUT=$(next --merge-ask --head "$HEAD" --ci passed)
+  rebase_onto_main
+  implement "$MAIN"
+  expect 'chain row 2: the classifier reruns first' '[.deterministic.tier.row,.step] | join(" ")' '2 classify'
+  classify
+  expect 'chain row 2: the overlap review follows' .step review
+  expect 'chain row 2: the reviewer compares the range it actually judged' \
+    '.inputs[] | select(.from=="rebase-delta") | [.oldBase,.oldHead] | join(" ")' "$BASE $judged"
 
   setup tier-row2
   pass_to_ship_lag on_main 'upstream appends to a PR path' app.txt "$APP_LINES
 ten-upstream"
   rebase_onto_main
   implement "$MAIN"
-  expect 'row 2: upstream touched a PR path without conflict: overlap review only' \
+  expect 'row 2: upstream touched a PR path without conflict: fresh classification, then overlap review' \
     '[.deterministic.tier.row,.deterministic.tier.gates,.step,(.deterministic.tier.paths.overlap | join(","))] | join(" ")' \
-    '2 tests-and-overlap-review review app.txt'
-  check 'row 2: classification and QA carry; review reruns' "$(carried)" 'classify qa'
+    '2 tests-and-overlap-review classify app.txt'
+  check 'row 2: QA carries; classification and review rerun' "$(carried)" 'qa'
+  has 'row 2: the classifier is told which row it reruns for' "$(view .spec)" 'Deterministic rebase row 2'
+  lacks 'row 2: the classifier is not narrowed to the overlap' "$(view .spec)" 'Review only how'
+  classify
+  expect 'row 2: an unchanged classification continues to the overlap review' \
+    '[.step,(.attrs.addedJudges // [] | length)] | join(" ")' 'review 0'
   has 'row 2: the review is scoped to the overlap' "$(view .spec)" 'Review only how these upstream changes interact'
   has 'row 2: the overlap artifact holds the upstream change' "$(cat "$(view .deterministic.tier.overlapDiff)")" ten-upstream
   verdict "$OLD"
   expect 'row 2: an old-head review cannot pass the overlap review' .step review
   verdict "$HEAD"
   expect 'row 2: an exact-head overlap review reaches ship' .step ship
+
+  setup tier-row2-rises
+  pass_to_ship_lag on_main 'upstream appends to a PR path' app.txt "$APP_LINES
+ten-upstream"
+  rebase_onto_main
+  implement "$MAIN"
+  classify required 'authorization surface'
+  expect 'row 2 rise: a fresh classification that requires security adds it' \
+    '[.step,.attrs.tier,.attrs.security,.deterministic.tier.escalated.from.tier,.deterministic.tier.escalated.to.tier] | join(" ")' \
+    'review medium required low medium'
+  verdict "$HEAD"
+  expect 'row 2 rise: the overlap review routes to the added security judge' .step security
+  verdict "$HEAD"
+  expect 'row 2 rise: ship follows only the exact-head security pass' .step ship
 
   setup tier-rules
   pass_to_ship_lag on_main 'upstream rule files' REVIEW.md '# rules' AGENTS.md '# agents' sub/AGENTS.md '# nested' \
@@ -493,13 +536,40 @@ ten-upstream"
   rebase_onto_main notes.md 'upstream notes
 topic notes'
   implement "$MAIN"
-  expect 'row 3: only a document conflict was resolved: tests only' \
-    '[.deterministic.tier.row,.deterministic.tier.gates,.step,(.deterministic.tier.paths.conflicts | join(","))] | join(" ")' '3 tests ship notes.md'
+  expect 'row 3: only a document conflict was resolved: tests and a fresh classification' \
+    '[.deterministic.tier.row,.deterministic.tier.gates,.step,(.deterministic.tier.paths.conflicts | join(","))] | join(" ")' '3 tests classify notes.md'
+  check 'row 3: QA and review carry; classification reruns' "$(carried)" 'qa review'
   check 'row 3: verdicts carry as rebase/document-conflict' \
     "$(jq -r --arg h "$HEAD" '[.history[] | select(.commit == $h and .carried != null) | .carried.record] | unique | join(" ")' "$S")" rebase/document-conflict
+  classify
+  expect 'row 3: an unchanged classification continues to ship with no routine judge' .step ship
   verdict "$HEAD"
   OUT=$(next --prepare-delivery)
   has 'row 3: the PR disclosure states the residual semantic interaction risk' "$(view .spec)" 'Residual risk'
+
+  setup tier-row3-rises
+  printf '%s\n' 'topic notes' > "$R/notes.md"
+  commit_all 'topic notes'
+  pass_to_ship_lag on_main 'upstream notes' notes.md 'upstream notes'
+  rebase_onto_main notes.md 'upstream notes
+topic notes'
+  implement "$MAIN"
+  classify not-required '' medium
+  expect 'row 3 rise: a higher tier adds security even when the classifier did not require it' \
+    '[.step,.attrs.tier,.attrs.security,(.attrs.addedJudges | join(","))] | join(" ")' 'security medium required security'
+  verdict "$HEAD"
+  expect 'row 3 rise: ship follows the added security pass' .step ship
+
+  setup tier-review-conflict
+  printf '%s\n' '# topic rule' > "$R/REVIEW.md"
+  commit_all 'topic rule'
+  pass_to_ship_lag on_main 'upstream rule' REVIEW.md '# upstream rule'
+  rebase_onto_main REVIEW.md '# upstream rule
+# topic rule'
+  implement "$MAIN"
+  expect 'REVIEW.md conflict: a resolved rule-file conflict takes the full path' \
+    '[.deterministic.tier.row,.deterministic.tier.fallback,.step,(.attrs | length)] | join(" ")' '4 false classify 0'
+  has 'REVIEW.md conflict: the rationale names the rule file' "$(view .deterministic.tier.rationale)" 'rule-file conflicts resolved in REVIEW.md'
 
   setup tier-row4
   pass_to_ship_lag on_main 'upstream edits the PR line' app.txt "upstream
@@ -541,9 +611,12 @@ nine"
   rebase_onto_main notes.md 'upstream notes
 topic notes'
   implement "$MAIN"
-  expect 'mixed: a doc conflict with an upstream rule change is never downgraded' \
-    '[.deterministic.tier.row,.step] | join(" ")' '4 classify'
+  expect 'mixed: a doc conflict with a clean upstream rule change is row 2' \
+    '[.deterministic.tier.row,.step] | join(" ")' '2 classify'
   has 'mixed: the rationale names the rule file' "$(view .deterministic.tier.rationale)" REVIEW.md
+  classify
+  expect 'mixed: the overlap review follows the fresh classification' .step review
+  has 'mixed: the overlap review covers the resolved document' "$(view .spec)" notes.md
 
   setup tier-rewrite
   on_main 'first upstream' unrelated.txt one
@@ -589,16 +662,18 @@ ten-upstream"
   expect 'parallel: the join returns ship lag to the author' .step implement
   rebase_onto_main
   implement "$MAIN"
-  expect 'parallel row 2: only the overlap review runs, without a fork' \
-    '[.deterministic.tier.row,.step,(.fork == null)] | join(" ")' '2 review true'
+  expect 'parallel row 2: the classifier reruns first, without a fork' \
+    '[.deterministic.tier.row,.step,(.fork == null)] | join(" ")' '2 classify true'
+  classify
+  expect 'parallel row 2: only the overlap review runs, without a fork' '[.step,(.fork == null)] | join(" ")' 'review true'
   claim_member review
   write_verdict "$HEAD" PASS
   record_member
   expect 'parallel row 2: the overlap review pass reaches ship' .step ship
   mkdir -p "$T/tier-retro"
   cp -R "$T/data"/tier-* "$T/tier-retro/"
-  has 'retro reports rebase tiers, including checker fallbacks' "$("$FIX_SRC/bin/fm-retro" report --root "$T/tier-retro")" \
-    'rebase tiers: row 1 1, row 2 3, row 3 1, full path 4 (checker fallback 1)'
+  has 'retro reports rebase tiers, including checker fallbacks and rises' "$("$FIX_SRC/bin/fm-retro" report --root "$T/tier-retro")" \
+    'rebase tiers: row 1 2, row 2 6, row 3 2, full path 4 (checker fallback 1); classification rose 2'
 }
 
 # --- the merge ask: exact head, live target and hosted CI ---------------------

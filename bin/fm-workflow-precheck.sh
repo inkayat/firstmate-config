@@ -187,7 +187,7 @@ precheck_rebase_tier() ( # <object-only git dir> <task dir> <old base> <old head
        rangeDiff:{pairs:$pairs, changed:$unequal},
        paths:{conflicts:$conflicts, changed:$changed, overlap:$overlap, rules:$rules}} as $facts
     | def row($n; $gates; $why): $facts + {row:$n, gates:$gates, rationale:$why};
-      def full($why): row(4; "full"; $why) + {fallback:($why | startswith("indeterminate"))};
+      def full($why): row(4; "full"; $why) + {fallback:($why | test("^(indeterminate|unclassified)"))};
     if $pairs == 0 then full("indeterminate: git range-diff paired no commits")
     elif $unequal == 0 then
       if ($conflicts | length) > 0 then full("indeterminate: Git replays conflicts in \($conflicts | names) but the patch series is unchanged")
@@ -197,16 +197,22 @@ precheck_rebase_tier() ( # <object-only git dir> <task dir> <old base> <old head
       end
     elif ($conflicts | length) == 0 then
       if ($changed | length) == 0 then full("indeterminate: the range-diff changed but no path patch changed")
+      elif all($changed[]; doc) then full("unclassified: document changes without a resolved conflict in \($changed | names)")
       else full("the patch series changed without a resolved conflict in \($changed | names)") end
     else
-      [ ($conflicts | map(select(doc | not)) | select(length > 0) | "code conflicts resolved in \(names)"),
-        ($changed | map(select(doc | not)) | select(length > 0) | "code range-diff changed in \(names)"),
-        ($changed - $conflicts | select(length > 0) | "patch changes beyond the resolved conflicts in \(names)"),
-        ($rules | select(length > 0) | "upstream changed rule files \(names)"),
-        ($overlap | map(select(doc | not)) | select(length > 0) | "upstream touched code paths \(names)"),
-        (if ($changed | length) == 0 then "indeterminate: conflicts resolved but no path patch changed" else empty end) ] as $why
-      | if ($why | length) == 0 then row(3; "tests"; "only document or text conflicts were resolved in \($conflicts | names)")
-        else full($why | join("; ")) end
+      # Strongest condition first: a code or rule-file conflict, or a changed
+      # code or rule-file patch, is row 4; a clean upstream overlap or rule
+      # change beside document conflicts is row 2; document conflicts alone are row 3.
+      [ ($conflicts | map(select(rule)) | select(length > 0) | "rule-file conflicts resolved in \(names)"),
+        ($conflicts | map(select((doc or rule) | not)) | select(length > 0) | "code conflicts resolved in \(names)"),
+        ($changed | map(select(doc | not)) | select(length > 0) | "code or rule-file range-diff changed in \(names)") ] as $stronger
+      | ($overlap - $conflicts + $rules | unique) as $clean
+      | if ($stronger | length) > 0 then full($stronger | join("; "))
+        elif ($changed | length) == 0 then full("indeterminate: conflicts resolved but no path patch changed")
+        elif ($changed - $conflicts | length) > 0 then full("unclassified: document changes beyond the resolved conflicts in \($changed - $conflicts | names)")
+        elif ($clean | length) > 0 then
+          row(2; "tests-and-overlap-review"; "only document conflicts were resolved in \($conflicts | names), and upstream touched \($clean | names) without conflict")
+        else row(3; "tests"; "only document or text conflicts were resolved in \($conflicts | names)") end
     end') || fallback 'checker error: cannot classify the facts'
   if [ "$(jq -r .row <<<"$record")" = 2 ]; then
     local -a scope=()
@@ -283,10 +289,12 @@ def gates_pass($head):
   and (if .attrs.security=="required" then verified_pass("security"; "verify-security"; $head) else true end);
 '
 
-# Route an accepted rebase by its tier. Rows 1-3 bind the previous head's
-# verdicts, unchanged and with their original provenance, to the exact new
-# head; they are records of a judgment, not a new one. A missing verdict, an
-# isolated fast-check FAIL or a further target move takes the full path.
+# Route an accepted rebase by its tier. Carried verdicts bind the previous
+# head's verdicts, unchanged, to the exact new head; they are records of a
+# judgment, not a new one, and always name the head and base actually judged.
+# Row 1 carries classification too; rows 2 and 3 classify again (QA entry then
+# applies precheck_tier_route). A missing verdict, an isolated fast-check FAIL
+# or a further target move takes the full path.
 precheck_apply_tier() { # stdin: proposed state; <previous state> <tier> <target tip> <new base> <ship receipt|null>
   jq --argjson old "$1" --argjson tier "$2" --arg tip "$3" --arg nb "$4" --argjson receipt "$5" "$PRECHECK_JQ_GATES"'
     def demote($why): .rationale = "\($why); the checker proposed row \(.row): \(.rationale)" | .row = 4 | .gates = "full";
@@ -298,24 +306,55 @@ precheck_apply_tier() { # stdin: proposed state; <previous state> <tier> <target
         elif $tip != $nb then demote("the target moved to \($tip) during the rebase")
         else . end) as $t
     | ($receipt != null and any($receipt.results[]?; .status == "FAIL")) as $ship_fail
-    | (if $t.row == 2 then ["classify", "qa", "ui-verify"]
-       elif $t.row < 4 then ["classify", "qa", "ui-verify", "review", "verify-review", "security", "verify-security"]
-         + (if $ship_fail then [] else ["ship"] end)
+    | (["review", "verify-review", "security", "verify-security"] + (if $ship_fail then [] else ["ship"] end)) as $judged_later
+    | (if $t.row == 1 then ["classify", "qa", "ui-verify"] + $judged_later
+       elif $t.row == 2 then ["qa", "ui-verify"]
+       elif $t.row == 3 then ["qa", "ui-verify"] + $judged_later
        else [] end) as $steps
     | ({"1":"rebase/unchanged", "2":"rebase/overlap-review", "3":"rebase/document-conflict"}[$t.row | tostring]) as $record
     | ([ $steps[] as $s | $old.history | to_entries | map(select(.value.step == $s and .value.outcome != "redo")) | last
          | select(. != null and .value.commit == $oh and ($s != "ship" or .value.outcome == "pass")) ]
        | sort_by(.key)
-       | map(.value + {commit:$nh, base:$nb, carried:{from:$oh, fromBase:$ob, row:$t.row, record:$record}})) as $carried
-    | .deterministic.tier = $t
+       | map(.value + {commit:$nh, base:$nb, carried:{from:(.value.carried.from // $oh), fromBase:(.value.carried.fromBase // $ob),
+                                                     row:$t.row, record:$record}})) as $carried
+    | .deterministic.tier = ($t + (if $t.row == 2 or $t.row == 3 then {previous:($old.attrs | {tier, security, commit})} else {} end))
     | .emit += [{event:"rebase-tier", step:$old.current, run:$old.runs[$old.current], commit:$nh,
                  detail:($t + {carried:[$carried[].step]})}]
-    | if $t.row == 4 then . else
-        .attrs = ($old.attrs + {commit:$nh, carried:{from:$oh, row:$t.row}})
+    | if $t.row == 4 then .
+      elif $t.row == 1 then
+        .attrs = ($old.attrs + {commit:$nh, carried:{from:($old.attrs.carried.from // $oh), row:$t.row}})
         | .history += $carried
-        | (if $t.row == 2 then "review" elif any($carried[]; .step == "ship") then .definition.steps.ship.on.pass else "ship" end) as $next
+        | (if any($carried[]; .step == "ship") then .definition.steps.ship.on.pass else "ship" end) as $next
         | .runs[.current] -= 1 | .current = $next | .runs[$next] = ((.runs[$next] // 0) + 1)
-        | if $t.row == 2 then . else .deterministic.shipChecks = $receipt end
+        | .deterministic.shipChecks = $receipt
+      else
+        .history += $carried
+        | if $t.row == 3 then .deterministic.shipChecks = $receipt else . end
+      end'
+}
+
+# At QA entry after a row-2 or row-3 rebase, the fresh classification decides:
+# unchanged or lower, the row continues (row 2: the overlap review; row 3: ship
+# or delivery). A higher tier or a newly required security review adds the
+# security judge before ship.
+precheck_tier_route() { # stdin: proposed state at QA entry
+  jq "$PRECHECK_JQ_GATES"'
+    def rank: if . == null then 3 else ({"low":0, "medium":1, "high":2}[.] // 3) end;
+    .change.head as $h | (.deterministic.tier // null) as $t
+    | if (.engine // 0) < 6 or $t == null or ($t.row != 2 and $t.row != 3) or $t.newHead != $h or (current_pass("qa"; $h) | not) then .
+      else
+        ($t.previous // {}) as $p
+        | {tier:.attrs.tier, security:.attrs.security} as $now
+        | (($now.tier | rank) > ($p.tier | rank) or ($now.security == "required" and $p.security != "required")) as $rose
+        | (if $rose then
+             .deterministic.tier.escalated = {from:{tier:$p.tier, security:$p.security}, to:$now}
+             | .attrs.security = "required" | .attrs.addedJudges = ["security"]
+           else . end)
+        | (if $t.row == 2 then "review" elif $rose then "security"
+           elif current_pass("ship"; $h) then .definition.steps.ship.on.pass else "ship" end) as $next
+        | .emit += [{event:"rebase-tier-route", step:.current, run:.runs[.current], commit:$h,
+                     detail:{row:$t.row, rose:$rose, next:$next, from:{tier:$p.tier, security:$p.security}, to:$now}}]
+        | .runs[.current] -= 1 | .current = $next | .runs[$next] = ((.runs[$next] // 0) + 1)
       end'
 }
 
@@ -379,6 +418,7 @@ precheck_advance() (
     if [ "$rc" -eq 1 ]; then issue=conflict; fi
   fi
   if [ "$action" = delta ] || { [ "$action" = qa-entry ] && [ -z "$issue" ]; }; then
+    if [ "$action" = qa-entry ]; then new=$(precheck_tier_route <<<"$new") || return; fi
     precheck_judge_deltas "$work" "$dir" "$new"
     return
   fi

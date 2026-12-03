@@ -176,10 +176,10 @@ head under section 1.
 5. Every fix is a new commit, so classify, QA and review run again on it; a
    pass is valid only for the commit it ran on (a verdict names its commit; the
    verification stamp marks a stale one). A rebase is not a fix: on engine 6 a
-   deterministic checker (no model) sets which gates the rebased head reruns,
-   carrying the rest with provenance; any doubt is the full path. Repository-bound
-   runs check conflicts before serial QA or the parallel fork. For the tiers, the
-   rebase cap and fast checks, see [deterministic prechecks](../../docs/deterministic-prechecks.md).
+   deterministic checker (no model) sets which gates the rebased head reruns and carries the
+   rest with provenance; rows 2 and 3 always reclassify and add security if the tier rises. Only
+   code or rule-file conflicts or changes, checker errors and indeterminate inputs take the full
+   path. Conflicts are checked before QA or the fork; see [deterministic prechecks](../../docs/deterministic-prechecks.md).
    Do not substitute host execution for the isolated runner.
 
 ### Convergence, risk and direction
