@@ -295,7 +295,7 @@ parallel_cases() {
     build-test-review "$T/parallel-without-declaration.json"
   refuse_assignment 'parallel: serial review cannot precede QA' 'expected round qa#1' build-test-review "$ps" --worker fixture-reviewer --round 'review#1'
   refuse_assignment 'parallel: not an in-flight switch' 'only applies when the state file is created' build-test-review "$ps" --parallel
-  for alias in plan-build-test-review bug-fix refactor ui-build-verify-review research-decide delegated-build; do
+  for alias in plan-build-test-review bug-fix refactor ui-build-verify-review research-decide; do
     ps="$S/no-$alias/workflow.json"
     adv "$alias" "$ps" --task 'serial only' --parallel
     check "parallel: $alias refuses opt-in" "$RC" 1

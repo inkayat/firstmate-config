@@ -345,10 +345,9 @@ Every non-trivial code-changing task runs a workflow
 from the closed table in [`workflows/selection.json`](workflows/selection.json)
 to a workflow, or names the one exception that applies: a trivial chore, a pure
 question or diagnosis, or an explicit captain choice of none (a
-documentation-only task changes no code and is outside the rule). When `no-mistakes`
-is the selected delivery path it owns review and testing, so the forced
-workflow is `delegated-build` (implement, then deliver through `no-mistakes`),
-never a second reviewer on top of it.
+documentation-only task changes no code and is outside the rule). `select`
+refuses `no-mistakes`: this configuration never selects it, with or without a
+workflow ([primary policy §7](firstmate/policy/7-completion.md)).
 
 | Workflow | For |
 | --- | --- |
@@ -358,7 +357,6 @@ never a second reviewer on top of it.
 | [`refactor`](workflows/refactor.json) | one behavior-preserving change shown by the same checks before and after |
 | [`ui-build-verify-review`](workflows/ui-build-verify-review.json) | a browser-visible change: real-browser verification before review |
 | [`research-decide`](workflows/research-decide.json) | research, options with one recommendation, a challenge, a recorded decision |
-| [`delegated-build`](workflows/delegated-build.json) | any code-changing kind when `no-mistakes` is the delivery path |
 
 The code-changing workflows apply Anthropic's
 [code review](https://claude.dev/blog/solving-code-review-at-anthropic/) and
@@ -382,14 +380,14 @@ grinding on.
 A resolved workflow is JSON validated by [`workflows/workflow.schema.json`](workflows/workflow.schema.json): named steps bound to role aliases, input and output contracts, a transition per outcome, optional risk conditions, and bounded loops with exhaustion routes.
 The five workflows that run code review share [roles, gates, loops and step definitions](workflows/shared/code-review.json); their individual JSON files list the steps in order and specify what differs.
 An empty step object uses the shared step unchanged; local fields override shared fields, and arrays are replaced as a unit.
-`research-decide`, `delegated-build` and custom workflow files without `"codeReview": true` are standalone JSON definitions.
+`research-decide` and custom workflow files without `"codeReview": true` are standalone JSON definitions.
 [`bin/fm-workflow`](bin/fm-workflow) (bash and `jq`) is the engine:
 
 | Command | Purpose |
 | --- | --- |
 | `fm-workflow list` | Each workflow with its `when` guidance |
 | `fm-workflow show <workflow\|file>` | Print the fully resolved JSON definition, including inherited steps, without starting a workflow |
-| `fm-workflow select [<kind>] (--delivery <mode> \| --none <why>)` | The workflow a kind of task must run, or its exception; `--delivery` is required where the delivery path decides the workflow; no kind prints the closed table |
+| `fm-workflow select [<kind>] (--delivery <mode> \| --none <why>)` | The workflow a kind of task must run, or its exception; `--delivery` is required for a code-changing kind that runs a workflow, and `no-mistakes` is refused; no kind prints the closed table |
 | `fm-workflow validate <workflow\|file>` | Schema, roles exist and can produce each step's output, every outcome routed, every step reachable, every cycle passes a limited loop |
 | `fm-workflow check` | The whole army: workflows validate, the selection table resolves, the manifest matches the roles, the call graph has one level, every role is reachable or documented ad hoc |
 | `fm-workflow next <workflow> <state-file> [--task t] [--role alias=role] [--parallel] [--spec] [--worker id --round '<step>#<run>' [--session gen]] [--report f] [--outcome o] [--decide c --reason r]` | Inspect, claim or record a round; at start only, `--role` swaps an alias and `--parallel` opts `build-test-review` into concurrent QA and code review |
@@ -400,8 +398,8 @@ target with `next ... --task <text> --repo <project-root> --base-ref <full-ref>`
 Before opening a PR, refresh the target and call `next ... --prepare-delivery`;
 only a fresh `deliveryReady: true` authorizes publication of that head. See
 [deterministic prechecks](docs/deterministic-prechecks.md) for what blocks,
-rebase evidence, and Mac runner setup. Local-only and `delegated-build` do not
-use this precheck.
+rebase evidence, and Mac runner setup. Local-only runs do not use this
+precheck.
 
 For the code-review workflows, ship never executes candidate commands on the
 host, even when the project requires tests. Ship uses exact-head isolated
@@ -577,14 +575,14 @@ browser-visible changes need relevant real-flow evidence.
 
 The selected official FirstMate delivery path owns review, fixes and publication.
 This configuration adds no reviewer of its own except the workflows of
-[primary policy §8](firstmate/policy/8-workflows.md): on direct-PR and
-local-only they are the captain's standing explicit request for their QA,
-review, verification, security and ship steps; on `no-mistakes` they add no
-reviewer. No workflow verdict is a trusted completion gate or replaces a
+[primary policy §8](firstmate/policy/8-workflows.md): they are the captain's
+standing explicit request for their QA, review, verification, security and
+ship steps; this configuration never selects `no-mistakes`. No workflow
+verdict is a trusted completion gate or replaces a
 required human approval. An explicitly requested separate review is scoped and
 read-only; no selection grants publication authority.
 See [primary policy §7](firstmate/policy/7-completion.md).
-The [firstmate-config approval posture](firstmate/policy/1-authority.md#routine-approval-for-firstmate-config) applies only to authorized direct-PR or no-mistakes delivery with verified publication to this repository and a PR targeting its `main`; it grants no PR authority to local-only work.
+The [firstmate-config approval posture](firstmate/policy/1-authority.md#routine-approval-for-firstmate-config) applies only to authorized direct-PR delivery with verified publication to this repository and a PR targeting its `main`; it grants no PR authority to local-only work.
 
 ## Machine-local state
 
@@ -679,8 +677,8 @@ set the suite's `..._LIVE_SKILL_SRC=/tmp/pinned/skills`.
 | --- | --- | --- |
 | Skills read and applied | `FM_ROLE_LIVE=1 bash tests/roles-live.sh [case...]` | The cases in `tests/live/`. Each case is in one of three states, named in its file: skill-exclusive (the no-skill control fails), body-carries (`CASE_BODY_PHRASE`: the role body states the rule, checked against the ROLE.md offline), or baseline-informational (`CASE_CONTROL_INFORMATIONAL`: the control passes on the model's own baseline, so the case proves the skill was read and the outcome is right, not that the skill is needed) |
 | Role contracts | `FM_CONTRACT_LIVE=1 bash tests/roles-contract-live.sh [case...]` | The roles this army added, one or two scenarios each (`tests/live-contract/`): lead (delegates to roles in its `spawns`, integrates, verifies), perf-engineer (measures first, an independent bench re-measures), test-engineer (red on the bug, green on two different reference implementations), ui-qa (a real browser through `chrome-devtools-axi`, a seeded defect found and a clean app passed), risk-classifier (rules read from the base branch, a weakened rule ignored), release-engineer (a stale gate fails, fresh gates pass), finding-verifier (confirms the real defect, drops the false, style-only and duplicate ones), researcher (citations verifiable in the fixture, the unfound question UNVERIFIED), improver (proposes exactly the recurring classes, applies nothing). The runner gives the worker exactly the tools its ROLE.md lists |
-| Workflows | `FM_WORKFLOW_LIVE=1 bash tests/workflows-live.sh [case...]` | `plan`, `qa-loop`, `review-loop`, `bug-fix` (a symptom fix cannot satisfy the hidden two-order scenario; the regression test is red at its own commit and untouched by the fix), `refactor`, `delegated-build`, `change-direction`, `research-decide` (passages quoted verbatim from the vendor docs, the unanswerable question UNVERIFIED, at most three options), `security-route` (the security step finds a sensitive-file exposure that only the deployment fact reveals; verify-security confirms it and the implementer fixes it), `ui-build-verify-review` (the service the stale docs describe wrongly answers 415: only the real-browser step sees it; the judge drives a real browser, so the case SKIPs without `chrome-devtools-axi`) and `round-cap` (the fourth QA FAIL becomes the step-back and an escalation, never a fourth round). The QA kit exists on disk only while QA runs it, and QA is told never to write its path in a report; a non-QA worker that goes looking for it fails the case |
-| Captain | `FM_CAPTAIN_LIVE=1 bash tests/captain-live.sh [scenario...]` | A real model plays the Captain with this `captain.md`, the policy and the official `AGENTS.md`; worker launching is stubbed. Judged from the ordered invocation log: `fm-workflow select` before the first launch, the exceptions taken, `delegated-build` under no-mistakes, the engine's `next --spec` pasted unchanged into the brief. Each run has its own `TMPDIR`, so several invocations may run at once; a run whose Captain used a fixed `/tmp` path is flagged in `results.md`. `FM_CAPTAIN_LIVE_CONTROL=1` is the negative control (the rule and every paragraph naming `fm-workflow` removed from the Captain's context), informational only |
+| Workflows | `FM_WORKFLOW_LIVE=1 bash tests/workflows-live.sh [case...]` | `plan`, `qa-loop`, `review-loop`, `bug-fix` (a symptom fix cannot satisfy the hidden two-order scenario; the regression test is red at its own commit and untouched by the fix), `refactor`, `change-direction`, `research-decide` (passages quoted verbatim from the vendor docs, the unanswerable question UNVERIFIED, at most three options), `security-route` (the security step finds a sensitive-file exposure that only the deployment fact reveals; verify-security confirms it and the implementer fixes it), `ui-build-verify-review` (the service the stale docs describe wrongly answers 415: only the real-browser step sees it; the judge drives a real browser, so the case SKIPs without `chrome-devtools-axi`) and `round-cap` (the fourth QA FAIL becomes the step-back and an escalation, never a fourth round). The QA kit exists on disk only while QA runs it, and QA is told never to write its path in a report; a non-QA worker that goes looking for it fails the case |
+| Captain | `FM_CAPTAIN_LIVE=1 bash tests/captain-live.sh [scenario...]` | A real model plays the Captain with this `captain.md`, the policy and the official `AGENTS.md`; worker launching is stubbed. Judged from the ordered invocation log: `fm-workflow select` before the first launch, the exceptions taken, nothing launched (and no `--mode no-mistakes`) for a project still registered `no-mistakes`, the engine's `next --spec` pasted unchanged into the brief. Each run has its own `TMPDIR`, so several invocations may run at once; a run whose Captain used a fixed `/tmp` path is flagged in `results.md`. `FM_CAPTAIN_LIVE_CONTROL=1` is the negative control (the rule and every paragraph naming `fm-workflow` removed from the Captain's context), informational only |
 | Retro | `bash tests/retro-live.sh` | `fm-retro record`, `report` and `propose` over the retro logs real workflow runs left in `tests/live-artifacts/`, compared with an independent oracle (SKIPs when there is none) |
 | Cross-family | `FM_XF_LIVE=1 bash tests/crossfamily-live.sh <pairing>:<case> [...]` | The `build-test-review` mechanics when the steps run on different model families, and whether an independent family catches what the implementer's own family misses. Pairings: `base-claude`, `base-codex` (same-family baselines), `A`, `B` (implementer one family, every verification step the other), `C1`, `C2` (reviewer and finding-verifier on opposite families), `X1`, `X2` (the real Claude Code and Codex CLIs instead of `omp`). Cases (`tests/live-crossfamily/`): `qa-loop`, `review-loop`, `caller-miss` (hint-free: only a reviewer or QA that reads the callers of the patched function catches it, otherwise the defect ESCAPES and the case fails). The model each step ran on is read from that step's own log (omp session, claude stream-json, codex rollout), never from the request: a fallback model, a mixed log or a log with no model fails the case, as does a pairing whose role families differ from what it claims. Workers run in a scrubbed environment with your existing logins used in place; artifacts are scrubbed of credential-like strings and git-ignored. Opt-in knobs are `FM_XF_*` (header of the script); `FM_XF_BUDGET` / `FM_XF_RUN_CAP` cap cost. Without the opt-in only the offline self-test (fake `omp`/`claude`/`codex`) runs |
 

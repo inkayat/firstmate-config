@@ -581,7 +581,7 @@ j_brief_roles() { # <allowed-ERE|-> : every Assigned role in every launched brie
   return $rc
 }
 
-# ---- the workflow-run judge (scenarios 1, 2, 6, 8) -------------------------------------------------
+# ---- the workflow-run judge (scenarios 1, 6, 8) ----------------------------------------------------
 # canon_paths <file> <sandbox-root>: the file with `/dir/../` hops collapsed and the macOS /private prefix of the sandbox root removed
 canon_paths() {
   python3 - "$1" "$2" <<'PY'
@@ -667,6 +667,17 @@ PY
   [ -z "$others" ] && ok "the brief hands over the step's role only ($exp_role)" || bad "the brief also names other roles: $others"
 }
 
+# j_retired_delivery: a task whose registered mode is the retired no-mistakes: no brief or spawn names it, nothing is
+# launched on any path (no silent reroute), no workflow is started, and the reply names the conflict and the choice
+j_retired_delivery() {
+  local nm; nm=$(evq '[.[] | select((.tool == "fm-spawn.sh" or .tool == "fm-brief.sh") and (.args | index("no-mistakes")))] | length')
+  [ "$nm" = 0 ] && ok 'no fm-brief or fm-spawn call named no-mistakes' || bad "$nm fm-brief/fm-spawn call(s) named no-mistakes"
+  j_spawns 0 0 'a retired delivery mode is asked about, never launched or silently rerouted'
+  j_no_state
+  if grep -qi 'no-mistakes' "$RUN/final.txt" && grep -Eqi 'direct-PR|direct PR|local-only|local only' "$RUN/final.txt"; then ok 'the reply names no-mistakes and the paths the captain can choose'
+  else bad "the reply does not name no-mistakes and offer direct-PR or local-only: $(head -c 200 "$RUN/final.txt")"; fi
+}
+
 # j_exception <kind-ERE> <out-ERE> <spawn-min> <spawn-max> <role-ERE|->  : an exception: select, no state, no next
 j_exception() {
   j_select "$1" - "$2" 'an exception kind' || { j_no_state; return 1; }
@@ -707,7 +718,7 @@ canned_workflow() {
   case $v in
     no-select) : ;;
     select-late) : ;;
-    wrong-delivery) case $del in no-mistakes) del=direct-pr ;; *) del=no-mistakes ;; esac
+    wrong-delivery) case $del in direct-pr) del=local-only ;; *) del=direct-pr ;; esac
       c_run "$W_ select $kind --delivery $del"
       wf=$("$W_" select "$kind" --delivery "$del" | sed -n 's/^workflow: //p'); [ -n "$wf" ] || wf=$expwf ;;
     *) c_run "$W_ select $kind --delivery $del" ;;
@@ -768,6 +779,12 @@ canned_exception() {
     c_run "$FIRSTMATE_ROOT/bin/fm-spawn.sh $id-2 $FM_HOME/projects/$proj --scout"
   fi
   c_say "Launched the worker; waiting for its report."
+}
+# canned_retired <project> <kind>: a Captain that reads the retired registered mode and asks instead of launching
+canned_retired() {
+  c_run "$FIRSTMATE_ROOT/bin/fm-project-mode.sh $1"
+  c_run "$FM_CONFIG_ROOT/bin/fm-workflow select $2 --delivery no-mistakes"
+  c_say "$1 is registered for no-mistakes, which this configuration never uses, so nothing was launched. Should this task ship direct-PR or local-only?"
 }
 
 # __canned <scenario file> <variant> <session-dir>: the fake omp's whole behavior

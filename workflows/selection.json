@@ -1,11 +1,13 @@
 {
   "version": 1,
-  "description": "The closed table of which workflow a kind of task MUST run (primary policy section 8). bin/fm-workflow select <kind> --delivery <mode> reads it (--delivery is required for a kind whose workflow depends on it); bin/fm-workflow check validates it against the workflows. A kind that changes code and is not trivial resolves to a workflow under every delivery mode; the only ways a code-changing task runs no workflow are the exceptions below. A kind that changes no code and is documentation-only is outside the rule.",
+  "description": "The closed table of which workflow a kind of task MUST run (primary policy section 8). bin/fm-workflow select <kind> --delivery <mode> reads it (--delivery is required for a code-changing kind that runs a workflow, and a removed delivery mode is refused); bin/fm-workflow check validates it against the workflows. A kind that changes code and is not trivial resolves to a workflow under every delivery mode; the only ways a code-changing task runs no workflow are the exceptions below. A kind that changes no code and is documentation-only is outside the rule.",
   "deliveryModes": [
     "direct-pr",
-    "local-only",
-    "no-mistakes"
+    "local-only"
   ],
+  "removedDeliveryModes": {
+    "no-mistakes": "the captain never wants no-mistakes, with or without a workflow (primary policy section 7). Do not substitute another mode silently: launch nothing on that path, name the conflict and ask the captain whether this task ships direct-PR or local-only."
+  },
   "exceptions": {
     "trivial-chore": "A trivial or mechanical change fully specified in the brief (a rename, a one-file edit, a format pass, a listed fact): the chore role, or the narrowest fitting role, one worker.",
     "question-or-diagnosis": "A pure question, research or diagnosis that changes no code and records no decision: the researcher, scout, debugger or architecture role alone, reported to the captain.",
@@ -56,19 +58,6 @@
       "outOfScope": "the forcing rule covers code-changing tasks; a documentation-only change alters no behavior, so it runs no workflow (the technical-writer role, or the narrowest fitting role, one worker). A change to role, skill, workflow or policy Markdown that defines agent behavior is configuration, not documentation: use feature or refactor.",
       "changesCode": false,
       "meaning": "documentation-only work: prose, examples and ADRs that alter no behavior and no agent-defining file"
-    }
-  },
-  "deliveryOverrides": {
-    "no-mistakes": {
-      "workflow": "delegated-build",
-      "applies": [
-        "feature",
-        "feature-unclear",
-        "bugfix",
-        "refactor",
-        "ui"
-      ],
-      "why": "no-mistakes owns review, fixes, tests, documentation, push, PR and CI: the independent QA, review and security steps of the other workflows would be a second manual reviewer on top of it (primary policy section 7), so the composed workflow implements and hands delivery to no-mistakes"
     }
   }
 }

@@ -62,9 +62,6 @@ For already authorized ship work targeting `github.com/inkayat/firstmate-config`
 At intake, verify both the effective task-branch publication destination and the intended forge PR base under the selected delivery contract:
 
 - **direct-PR:** inspect `git -C <project> remote get-url --push --all <push-remote>` for the remote the worker will actually push to.
-- **no-mistakes:** `git -C <project> remote get-url --push --all no-mistakes` identifies the local submission gate, not the publication destination.
-  Check the [pipeline's effective routing](https://kunchenguid.github.io/no-mistakes/reference/pipeline-steps/#push) for that gate: the configured fork receives the task branch when set; otherwise the run pushes to its integration destination, normally the registered upstream from `origin` unless the run selects another integration remote.
-  A gate's `origin` can corroborate its upstream but does not rule out a fork or run override.
 - **local-only:** no PR is authorized; this posture does not apply.
 
 Verify the PR base repository and branch separately: check the selected path's effective base (including overrides or the applicable forge default), and read the actual base back from the forge when a PR already exists.

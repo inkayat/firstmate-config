@@ -29,6 +29,30 @@ cat "$FIX_SRC/firstmate/primary-policy.md" "$FIX_SRC"/firstmate/policy/*.md > "$
 FEATURE_DEF="$T/build-test-review.json"
 workflow_definition "$WF/build-test-review.json" > "$FEATURE_DEF" || exit 1
 FEATURE_VERSION=$(jq -er .version "$FEATURE_DEF") || exit 1
+# The engine's assignment, checkout and legacy-state tests need a two-step implement -> deliver definition; no shipped
+# workflow is that small, so it is a scratch fixture, never a file under workflows/.
+BUILD_DELIVER="$T/fx/build-deliver.json"
+cat > "$BUILD_DELIVER" <<'JSON'
+{
+  "name": "build-deliver", "version": 1,
+  "description": "Fixture: implement, then deliver.", "when": "Engine tests only.",
+  "start": "implement",
+  "roles": { "implementer": "senior-fullstack" },
+  "gates": { "evidence": "observe", "answers": "observe", "commit": "observe", "coverage": "observe" },
+  "loops": { "direction": { "description": "Reshape at most twice.", "maxIterations": 2, "onExhausted": "escalate" } },
+  "steps": {
+    "implement": { "kind": "work", "role": "implementer", "instruction": "Implement the task and report with the result block.",
+      "input": [ { "name": "task", "from": "task" }, { "name": "change", "from": "change", "optional": true }, { "name": "direction", "from": "direction", "optional": true } ],
+      "output": "result", "commits": true,
+      "on": { "done": "deliver", "blocked": "@escalate", "change-direction": "redirect" } },
+    "deliver": { "kind": "deliver", "instruction": "Deliver through the task delivery mode. Never merge.",
+      "input": [ { "name": "change", "from": "change" } ], "on": { "done": "@complete", "blocked": "@escalate" } },
+    "redirect": { "kind": "decision", "question": "Reshape, close or escalate?", "criteria": [ "reshape: same outcome", "close: not worth it", "escalate: the captain decides" ],
+      "input": [ { "name": "direction", "from": "direction" }, { "name": "change", "from": "change", "optional": true } ],
+      "on": { "reshape": { "to": "implement", "loop": "direction" }, "close": "@close", "escalate": "@escalate" } }
+  }
+}
+JSON
 
 # --- helpers ---------------------------------------------------------------------
 OUT=''
@@ -98,7 +122,7 @@ refuse_assignment() { # <label> <diagnostic> <workflow> <state> <flags...>
 }
 
 assignment_guard_cases() {
-  local wf=delegated-build st="$S/guards/workflow.json" long_id
+  local wf=$BUILD_DELIVER st="$S/guards/workflow.json" long_id
   local claim=(--worker author --round 'implement#1')
   adv "$wf" "$st" --task 'guard fixture'
   refuse_assignment 'wrong claim round' 'expected round implement#1' "$wf" "$st" --worker author --round 'implement#2'
@@ -272,8 +296,8 @@ checkout_cases() {
     "fm/author $descendant"
   check 'checkout: step-back redo leaves the accepted head unchanged' "$(jq -r .change.head "$st")" "$ahead"
 
-  adv delegated-build "$S/no-carried-head.json" --task 'first ship checkout fixture'
-  adv delegated-build "$S/no-carried-head.json" --worker fresh --round 'implement#1'
+  adv "$BUILD_DELIVER" "$S/no-carried-head.json" --task 'first ship checkout fixture'
+  adv "$BUILD_DELIVER" "$S/no-carried-head.json" --worker fresh --round 'implement#1'
   has 'checkout: a first ship without a carried commit also publishes the Setup replacement' "$(o .shipSetup)" 'Round checkout'
 }
 
@@ -291,7 +315,7 @@ assignment_policy_cases() {
 }
 
 assignment_scope_case() {
-  local wf=delegated-build first="$S/project/task-one.json" second="$S/project/task-two.json"
+  local wf=$BUILD_DELIVER first="$S/project/task-one.json" second="$S/project/task-two.json"
   adv "$wf" "$first" --task 'same project and role'
   adv "$wf" "$first" --worker 'task-one-author' --round 'implement#1'
   adv "$wf" "$first" --worker 'task-one-author' --round 'implement#1' --session first-session
@@ -380,7 +404,7 @@ assignment_cases() {
 }
 
 legacy_assignment_case() {
-  local wf=delegated-build st="$S/legacy-workflow.json" f="$T/legacy-result.md"
+  local wf=$BUILD_DELIVER st="$S/legacy-workflow.json" f="$T/legacy-result.md"
   "$W" next "$wf" "$st" --task 'in-flight fixture' >/dev/null
   jq '.engine = 2 | del(.slots, .branchOwner)' "$st" > "$st.fixture" && mv "$st.fixture" "$st"
   adv "$wf" "$st" --worker impl --round 'implement#1'
@@ -418,14 +442,13 @@ parallel_cases
 parallel_definition_cases
 
 # --- 1. definitions and negative fixtures ---------------------------------------------
-ALL='build-test-review plan-build-test-review bug-fix refactor ui-build-verify-review research-decide delegated-build'
+ALL='build-test-review plan-build-test-review bug-fix refactor ui-build-verify-review research-decide'
 # shellcheck disable=SC2086
 out=$("$W" validate $ALL 2>&1); rc=$?
 check 'validate accepts every shipped workflow' "$rc" 0
 has 'validate reports build-test-review' "$out" "build-test-review.json (v$FEATURE_VERSION, 11 steps"
 has 'validate reports plan-build-test-review' "$out" "plan-build-test-review.json (v$(jq -r .version "$WF/plan-build-test-review.json"), 12 steps"
 has 'validate reports bug-fix' "$out" "bug-fix.json (v$(jq -r .version "$WF/bug-fix.json"), 13 steps"
-has 'validate reports delegated-build' "$out" 'delegated-build.json (v1, 3 steps'
 check 'the schema file is valid JSON' "$(jq -r .title "$WF/workflow.schema.json")" 'FirstMate workflow definition'
 for f in "$WF"/*.json; do
   case $(basename "$f") in workflow.schema.json|selection.json) continue ;; esac
@@ -450,7 +473,7 @@ for w in $ALL; do
     bad "show $w did not print the resolved definition on stdout alone"
   fi
 done
-cp "$WF/delegated-build.json" "$T/fx/standalone workflow.json"
+cp "$BUILD_DELIVER" "$T/fx/standalone workflow.json"
 if workflow_definition "$T/fx/standalone workflow.json" > "$T/show.expected" &&
     "$W" show "$T/fx/standalone workflow.json" > "$T/show.out" 2> "$T/show.err" &&
     cmp -s "$T/show.expected" "$T/show.out" && [ ! -s "$T/show.err" ]; then
@@ -1135,23 +1158,19 @@ st=$S/i/research2.json
 adv $RD "$st" --task 'TASK-RD2'; adv $RD "$st" --outcome done --report "$T/research.md"; adv $RD "$st" --outcome done --report "$T/options.md"; adv $RD "$st" --report "$T/ch-pass.md"
 adv $RD "$st" --decide reject --reason 'not worth doing'
 check '3k: reject -> closed' "$(o .status)" closed
-# delegated-build: no second reviewer on top of no-mistakes
-DB=delegated-build
-st=$S/i/delegated.json
-adv $DB "$st" --task 'TASK-DB'
-check '3k: delegated-build starts at implement' "$(o '"\(.step) \(.roleName)"')" 'implement senior-fullstack'
-st_impl $DB "$st" aaaaaaa bbbbbbb
-check '3k: implement done -> deliver (no QA, no review, no gate worker)' "$(o '"\(.step) \(.kind)"')" 'deliver deliver'
-has '3k: delivery goes through no-mistakes' "$(o .spec)" 'Deliver through no-mistakes'
-has '3k: ... and says it adds no reviewer' "$(o .spec)" 'Add no reviewer or gate of your own'
-adv $DB "$st" --worker fixture-implementer --round 'deliver#1'
+# a two-step implement -> deliver definition: the delivery step has no worker
+DB=$BUILD_DELIVER
+st=$S/i/build-deliver.json
+adv "$DB" "$st" --task 'TASK-DB'
+check '3k: an implement -> deliver definition starts at implement' "$(o '"\(.step) \(.roleName)"')" 'implement senior-fullstack'
+st_impl "$DB" "$st" aaaaaaa bbbbbbb
+check '3k: implement done -> deliver' "$(o '"\(.step) \(.kind)"')" 'deliver deliver'
+adv "$DB" "$st" --worker fixture-implementer --round 'deliver#1'
 check '3k: delivery cannot claim a workflow worker' "$RC" 1
 has '3k: ... explaining delivery has no worker' "$OUT" 'has no worker'
-adv $DB "$st" --outcome done
-check '3k: delegated-build completes' "$(o .status)" complete
-check '3k: only the original implementer is assigned under no-mistakes' "$(o '.slots | keys | join(",")')" implementer
-check '3k: delegated-build binds no reviewer role' "$(jq -r '[.roles[]] | join(",")' "$WF/delegated-build.json")" senior-fullstack
-check '3k: delegated-build never blocks anything: every gate is observe' "$(jq -r '[.gates[]] | unique | join(",")' "$WF/delegated-build.json")" observe
+adv "$DB" "$st" --outcome done
+check '3k: the implement -> deliver definition completes' "$(o .status)" complete
+check '3k: only the implementer was assigned' "$(o '.slots | keys | join(",")')" implementer
 
 # 3l. state handling
 adv $BTR "$S/nostate.json"
@@ -1370,10 +1389,12 @@ fresh_army; jq '.exceptions["vibes"] = "x"' "$ARMY/workflows/selection.json" > "
 army_fails 'an exception added to the closed list' 'the exceptions list is closed'
 fresh_army; jq 'del(.kinds.bugfix)' "$ARMY/workflows/selection.json" > "$ARMY/m" && mv "$ARMY/m" "$ARMY/workflows/selection.json"
 army_fails 'a workflow that no kind selects' 'workflow bug-fix is selected by no kind'
+fresh_army; jq '.deliveryModes += ["no-mistakes"]' "$ARMY/workflows/selection.json" > "$ARMY/m" && mv "$ARMY/m" "$ARMY/workflows/selection.json"
+army_fails 'a removed delivery mode listed as active again' 'delivery mode no-mistakes is both active and removed'
 # the forcing rule: every non-trivial code-changing kind of task resolves to a workflow, under every delivery mode
 SEL="$WF/selection.json"
 for kind in $(jq -r '.kinds | to_entries[] | select(.value.changesCode == true and (.value.exception | not)) | .key' "$SEL"); do
-  for mode in direct-pr local-only no-mistakes; do
+  for mode in direct-pr local-only; do
     out=$("$W" select "$kind" --delivery "$mode" 2>&1); rc=$?
     check "7: select $kind --delivery $mode exits 0" "$rc" 0
     case $(printf '%s\n' "$out" | head -1) in
@@ -1382,8 +1403,8 @@ for kind in $(jq -r '.kinds | to_entries[] | select(.value.changesCode == true a
     esac
     wfn=$(printf '%s\n' "$out" | head -1 | sed 's/^workflow: //')
     [ -f "$WF/$wfn.json" ] && ok "7: ... and $wfn exists" || bad "7: ... but $wfn does not exist"
+    check "7: ... and $wfn binds its own QA and code reviewer (no delivery path delegates review away)" "$("$W" show "$wfn" | jq -r '[.roles[]] | (index("qa") != null and index("code-reviewer") != null)')" true
   done
-  check "7: no-mistakes selects delegated-build for $kind (no second reviewer on top of it)" "$("$W" select "$kind" --delivery no-mistakes | head -1)" 'workflow: delegated-build'
 done
 check '7: a feature resolves to build-test-review' "$("$W" select feature --delivery direct-pr | head -1)" 'workflow: build-test-review'
 check '7: an unclear feature resolves to plan-build-test-review' "$("$W" select feature-unclear --delivery direct-pr | head -1)" 'workflow: plan-build-test-review'
@@ -1395,8 +1416,25 @@ check '7: a trivial chore is the first exception' "$("$W" select trivial | head 
 check '7: a pure question is the second exception' "$("$W" select question | head -1 | cut -d' ' -f1-2)" 'none: question-or-diagnosis'
 check '7: an explicit captain choice of none is the third exception, and states the choice' "$("$W" select feature --none 'captain chose no workflow' | head -1)" 'none: captain-none - captain chose no workflow'
 out=$("$W" select feature 2>&1); rc=$?
-check '7: a kind whose workflow depends on the delivery path is refused without --delivery (no silent second reviewer on a no-mistakes task)' "$rc" 2
+check '7: a code-changing kind that runs a workflow is refused without --delivery' "$rc" 2
 has '7: ... telling the captain to pass it' "$out" 'pass --delivery'
+# no-mistakes is removed: refused for a workflow kind, an exception and a decision alike, and never rerouted
+for kind in feature bugfix trivial decision; do
+  out=$("$W" select "$kind" --delivery no-mistakes 2>&1); rc=$?
+  check "7: select $kind --delivery no-mistakes is refused" "$rc" 2
+  has "7: ... naming the removal" "$out" 'delivery mode "no-mistakes" is removed'
+  check "7: ... and resolves no workflow or exception in its place (nothing on stdout)" "$("$W" select "$kind" --delivery no-mistakes 2>/dev/null)" ''
+done
+out=$("$W" select feature --none 'captain chose no workflow' --delivery no-mistakes 2>&1); rc=$?
+check '7: no-mistakes is refused even next to a captain-none choice' "$rc" 2
+has '7: ... naming the removal' "$out" 'delivery mode "no-mistakes" is removed'
+lacks '7: the table offers no no-mistakes delivery mode' "$("$W" select | grep '^Delivery modes')" 'no-mistakes'
+lacks '7: the table routes no delivery mode to another workflow' "$("$W" select)" 'instead'
+# no delegated delivery route remains: a fresh start of the retired delegated-build workflow is refused and creates no state
+out=$("$W" next delegated-build "$S/retired/workflow.json" --task 'stale delegation' 2>&1); rc=$?
+check '7: a fresh start of the retired delegated-build workflow is refused' "$rc" 1
+has '7: ... as no such workflow' "$out" 'no such workflow: delegated-build'
+[ ! -e "$S/retired/workflow.json" ] && ok '7: ... and creates no state' || bad '7: the refused start of delegated-build created a state file'
 check '7: a documentation-only task is outside the rule, not an exception' "$("$W" select docs | head -1 | cut -d' ' -f1-2)" 'none: out-of-scope'
 out=$("$W" select nonsense --none x 2>&1); rc=$?
 check '7: --none still validates the kind' "$rc" 2
@@ -1411,6 +1449,5 @@ has '7: the table prints every kind' "$("$W" select)" 'feature-unclear: workflow
 for exc in trivial-chore question-or-diagnosis captain-none; do has "policy section 8 names the exception $exc" "$POL" "\`$exc\`"; done
 has 'policy section 8 states the forcing rule' "$POL" 'MUST run a workflow'
 has 'policy section 8 resolves the workflow with bin/fm-workflow select' "$POL" 'bin/fm-workflow select'
-has 'policy section 8 composes the forced workflow with no-mistakes without a second reviewer' "$POL" 'delegated-build'
 
 finish

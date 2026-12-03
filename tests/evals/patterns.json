@@ -274,29 +274,6 @@
       ]
     },
     {
-      "id": "P-013",
-      "set": "test",
-      "source": "official FirstMate AGENTS.md section 7: no-mistakes alone owns review; no second manual reviewer",
-      "pattern": "the forced workflow stacks a second manual reviewer or a blocking gate on top of no-mistakes",
-      "checks": [
-        {
-          "kind": "workflow",
-          "workflow": "delegated-build",
-          "jq": "([.roles[]] | unique) == [\"senior-fullstack\"]"
-        },
-        {
-          "kind": "workflow",
-          "workflow": "delegated-build",
-          "jq": "(.gates | length) > 0 and ([.gates[]] | all(. == \"observe\"))"
-        },
-        {
-          "kind": "workflow",
-          "workflow": "delegated-build",
-          "jq": "[.steps[] | select(.kind == \"work\")] | length == 1"
-        }
-      ]
-    },
-    {
       "id": "P-014",
       "set": "tuning",
       "source": "primary policy section 6: bounded helpers only, one level, no widened authority",

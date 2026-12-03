@@ -20,7 +20,7 @@ check "1: the entry file is at most $ENTRY_MAX_LINES lines" "$([ "$lines" -le "$
 entry=$(cat "$ENTRY")
 has '1: the entry file carries the standing rule' "$entry" '**Standing rule (full text in section 8).**'
 has '1: ... which resolves the workflow with fm-workflow select' "$entry" 'bin/fm-workflow select <kind> --delivery <mode>'
-has '1: section 8 states the same select command' "$(cat "$SECTIONS/8-workflows.md")" 'bin/fm-workflow select <kind> --delivery <direct-pr|local-only|no-mistakes>'
+has '1: section 8 states the same select command' "$(cat "$SECTIONS/8-workflows.md")" 'bin/fm-workflow select <kind> --delivery <direct-pr|local-only>'
 has '1: captain.md points the Captain at the entry file' "$(cat "$FIX_SRC/firstmate/captain.md")" '$FM_CONFIG_ROOT/firstmate/primary-policy.md'
 
 # --- 2. index and files agree ------------------------------------------------------------------

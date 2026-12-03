@@ -1,8 +1,8 @@
 # Deterministic prechecks for direct delivery
 
 The five code-review workflows apply these checks only to new direct-PR runs.
-`delegated-build` leaves the entire `no-mistakes` path alone. Local-only runs
-and already-started workflows do not acquire a new delivery path.
+Local-only runs and already-started workflows do not acquire a new delivery
+path.
 
 ## What the workflow does
 

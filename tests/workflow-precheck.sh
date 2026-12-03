@@ -125,7 +125,7 @@ refusal_case() {
   case "$name" in
     unsupported-workflow)
       expect_refused "$name" 1 'this workflow does not use direct prechecks' \
-        "$W" next delegated-build "$S" "${start[@]}" --repo "$R" --base-ref "$ref" ;;
+        "$W" next research-decide "$S" "${start[@]}" --repo "$R" --base-ref "$ref" ;;
     short-base-ref)
       expect_refused "$name" 1 '--base-ref must be a full branch or tracking ref' \
         next "${start[@]}" --repo "$R" --base-ref main ;;
@@ -176,8 +176,8 @@ refusal_case() {
       expect_refused "$name" 1 "$reason" next --worker "fixture-$MEMBER" --round "$ROUND" \
         --session "fixture-session-$MEMBER" --report "$REP" ;;
     invalid-direct-precheck)
-      local definition="${S%/*}/delegated-build.json"
-      jq '.directPrecheck = false' "$FIX_SRC/workflows/delegated-build.json" > "$definition"
+      local definition="${S%/*}/research-decide.json"
+      jq '.directPrecheck = false' "$FIX_SRC/workflows/research-decide.json" > "$definition"
       expect_refused "$name" 1 'directPrecheck must be true' "$W" validate "$definition" ;;
   esac
 }

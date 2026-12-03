@@ -10,9 +10,10 @@
 # Usage:
 #   fm-workflow list                         every workflow: name, version, description, when
 #   fm-workflow show <workflow|file>         print the fully resolved JSON definition
-#   fm-workflow select [<kind>] --delivery <direct-pr|local-only|no-mistakes> | --none <reason>
+#   fm-workflow select [<kind>] --delivery <direct-pr|local-only> | --none <reason>
 #                                            which workflow a kind of task MUST run (workflows/selection.json;
-#                                            --delivery is required for a kind that runs a workflow), or the
+#                                            --delivery is required for a code-changing kind that runs a workflow,
+#                                            and a removed mode such as no-mistakes is refused), or the
 #                                            named exception; no kind prints the closed table
 #   fm-workflow validate <workflow|file>...  schema + roles exist and can produce each step output +
 #                                            every outcome routed + every step reachable + every cycle
@@ -1196,7 +1197,7 @@ cmd_block() { # <verdict|result|risk> <report-file>
 
 # --- 6. select: the closed table of which workflow a kind of task must run.
 cmd_select() {
-  local sel="$WORKFLOWS_ROOT/selection.json" kind='' delivery='' none='' have_none=0
+  local sel="$WORKFLOWS_ROOT/selection.json" kind='' delivery='' none='' have_none=0 why=''
   while [ "$#" -gt 0 ]; do
     case $1 in
       --delivery) [ "$#" -ge 2 ] || usage; delivery=$2; shift 2 ;;
@@ -1211,13 +1212,16 @@ cmd_select() {
     [ "$have_none" -eq 0 ] || usage
     jq -r '"Every kind of task and what it runs (the closed list; an unlisted kind is not a case):",
       (.kinds | to_entries[] | "  \(.key): " + (if .value.workflow then "workflow \(.value.workflow)" elif .value.exception then "no workflow (exception \(.value.exception))" else "outside the rule" end) + " - \(.value.meaning)"),
-      "Delivery modes (required for a kind that runs a workflow): \(.deliveryModes | join(", "))",
-      (.deliveryOverrides | to_entries[] | "  delivery \(.key): \(.value.applies | join(", ")) run \(.value.workflow) instead - \(.value.why)"),
+      "Delivery modes (required for a code-changing kind that runs a workflow): \(.deliveryModes | join(", "))",
+      (.removedDeliveryModes // {} | to_entries[] | "  delivery \(.key) is removed: \(.value)"),
       "Exceptions (the only ways a code-changing task runs no workflow):",
       (.exceptions | to_entries[] | "  \(.key): \(.value)")' "$sel"
     return 0
   fi
   jq -e --arg k "$kind" '.kinds | has($k)' "$sel" >/dev/null || { printf 'fm-workflow: unknown kind "%s"; kinds: %s\n' "$kind" "$(jq -r '.kinds | keys | join(", ")' "$sel")" >&2; exit 2; }
+  # a removed mode is refused before any exception, captain-none included: nothing resolves in its place
+  why=$(jq -r --arg m "$delivery" '.removedDeliveryModes[$m] // empty' "$sel")
+  [ -z "$why" ] || { printf 'fm-workflow: delivery mode "%s" is removed: %s\n' "$delivery" "$why" >&2; exit 2; }
   if [ "$have_none" -eq 1 ]; then
     [ -n "$none" ] || die '--none needs the captain choice, stated'
     printf 'none: captain-none - %s\nkind: %s\n' "$none" "$kind"
@@ -1225,19 +1229,15 @@ cmd_select() {
   fi
   if [ -n "$delivery" ]; then
     jq -e --arg m "$delivery" '.deliveryModes | index($m) != null' "$sel" >/dev/null || { printf 'fm-workflow: unknown delivery mode "%s"; modes: %s\n' "$delivery" "$(jq -r '.deliveryModes | join(", ")' "$sel")" >&2; exit 2; }
-  elif jq -e --arg k "$kind" '[.deliveryOverrides[].applies[]] | index($k) != null' "$sel" >/dev/null; then
-    printf 'fm-workflow: the delivery path decides which workflow kind "%s" runs: pass --delivery <%s> (no-mistakes runs delegated-build, never a second reviewer on top of it)\n' "$kind" "$(jq -r '.deliveryModes | join("|")' "$sel")" >&2
+  elif jq -e --arg k "$kind" '.kinds[$k] | .changesCode == true and .workflow != null' "$sel" >/dev/null; then
+    printf 'fm-workflow: kind "%s" changes code and runs a workflow: pass --delivery <%s>, the delivery path resolved for this task\n' "$kind" "$(jq -r '.deliveryModes | join("|")' "$sel")" >&2
     exit 2
   fi
-  jq -r --arg k "$kind" --arg m "$delivery" '
+  jq -r --arg k "$kind" '
     .kinds[$k] as $kd
     | if $kd.exception then "none: \($kd.exception) - \(.exceptions[$kd.exception])\nkind: \($k) - \($kd.meaning)"
       elif $kd.outOfScope then "none: out-of-scope - \($kd.outOfScope)\nkind: \($k) - \($kd.meaning)"
-      else
-        ((.deliveryOverrides[$m] // null) as $ov
-         | if $ov != null and ($ov.applies | index($k)) != null then
-             "workflow: \($ov.workflow)\nkind: \($k) - \($kd.meaning)\ndelivery: \($m) - \($ov.why)"
-           else "workflow: \($kd.workflow)\nkind: \($k) - \($kd.meaning)" end)
+      else "workflow: \($kd.workflow)\nkind: \($k) - \($kd.meaning)"
       end' "$sel"
 }
 
@@ -1321,11 +1321,8 @@ cmd_check() {
             elif $v.outOfScope then (if $v.changesCode == false then empty else "kind \($k): an out-of-scope kind must change no code" end)
             else "kind \($k) resolves to neither a workflow, an exception nor an out-of-scope statement" end ),
         ( $s.kinds | to_entries[] | select(.value.changesCode == true and (.value.exception | not) and (.value.workflow | not)) | "kind \(.key) changes code, is not an exception, and has no workflow" ),
-        ( $s.deliveryOverrides | to_entries[] | .key as $m | .value as $o
-          | ( if ($s.deliveryModes | index($m)) != null then empty else "delivery override \($m) is not a delivery mode" end ),
-            ( if ($wfs | index($o.workflow)) != null then empty else "delivery override \($m): workflow \($o.workflow) does not exist" end ),
-            ( $o.applies[] | select(. as $k | ($s.kinds | has($k)) | not) | "delivery override \($m): applies to unknown kind \(.)" ) ),
-        ( $wfs[] | . as $w | select(([$s.kinds[] | .workflow] + [$s.deliveryOverrides[] | .workflow]) | index($w) | not) | "workflow \($w) is selected by no kind and no delivery override" ),
+        ( ($s.removedDeliveryModes // {}) | keys[] | select(. as $m | $s.deliveryModes | index($m)) | "delivery mode \(.) is both active and removed" ),
+        ( $wfs[] | . as $w | select([$s.kinds[] | .workflow] | index($w) | not) | "workflow \($w) is selected by no kind" ),
         ( if ($s.exceptions | keys | sort) == ["captain-none", "question-or-diagnosis", "trivial-chore"] then empty else "the exceptions list is closed: captain-none, question-or-diagnosis, trivial-chore" end )' 2>&1) || { fail "selection check could not run: $errs"; return 1; }
     if [ -n "$errs" ]; then printf '%s\n' "$errs" | while IFS= read -r line; do printf 'FAIL - %s\n' "$line"; done; rc=1; else printf 'ok   - every code-changing kind of task resolves to an existing workflow or a closed exception\n'; fi
   fi

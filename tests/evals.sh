@@ -52,8 +52,6 @@ mutant 'drops the early change-direction outcome from QA' P-008 build-test-revie
 mutant 'ships a gate in enforce mode' P-018 build-test-review '.gates.commit = "enforce"'
 mutant 'ships a gate in enforce mode in bug-fix' P-018 bug-fix '.gates.commit = "enforce"'
 mutant 'ships a gate in enforce mode in ui-build-verify-review' P-018 ui-build-verify-review '.gates.evidence = "enforce"'
-mutant 'deletes every gate of the delegated build (a vacuous gate check must not pass)' P-013 delegated-build 'del(.gates)'
-mutant 'lets a reviewer in on top of no-mistakes' P-013 delegated-build '.roles.reviewer = "code-reviewer"'
 mutant 'lets the fixer also write the regression test' P-010 bug-fix '.roles.tester = "senior-fullstack"'
 mutant 'removes the security gate from the review route' P-007 build-test-review '.steps.review.on.pass = "ship"'
 mutant 'removes the delta from the re-review' P-002 build-test-review '.steps.review.input |= map(select(.from != "delta"))'

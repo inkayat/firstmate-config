@@ -612,7 +612,7 @@ SH
     [ "$(jq -r .status "$ART/$name/data/workflow.json" 2>/dev/null)" = "$( . "$c"; printf '%s' "${CASE_EXPECT_STATUS:-complete}" )" ] && pass "selftest $name: the engine state ends as the case expects" || fail "selftest $name: state not as expected"
     grep -q 'forced\|plan-driven' "$ART/results.md" && pass "selftest $name: results row written" || fail "selftest $name: no results row"
     # a case with a hidden kit and a QA step: every QA worker is told the kit is private (no path or file name in its report, nothing for a
-    # later step to chase); a case whose workflow has no QA step (delegated-build) has nobody to tell
+    # later step to chase); a case whose workflow has no QA step (research-decide) has nobody to tell
     qp=$(ls "$ART/$name"/steps/[0-9][0-9]-qa/prompt.md 2>/dev/null)
     if ( . "$c"; declare -F case_kit_setup >/dev/null ) && [ -n "$qp" ]; then
       [ -z "$(grep -L 'acceptance kit is private to QA' $qp)" ] \

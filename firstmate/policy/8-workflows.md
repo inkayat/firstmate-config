@@ -9,7 +9,7 @@ sends no message, merges nothing and never writes to a project; Firstmate
 owns worker launch and continuation. The scripts `bin/fm-workflow`
 and `bin/fm-role-handoff` belong to this configuration repository: run them as
 `$FM_CONFIG_ROOT/bin/<script>`, never from the Firstmate checkout's `bin/`,
-which has neither. Seven workflows exist;
+which has neither. Six workflows exist;
 `bin/fm-workflow list` prints each with its `when`:
 
 - Workflow `build-test-review`: implement, classify the risk of the change,
@@ -30,17 +30,16 @@ which has neither. Seven workflows exist;
   real-browser verification with screenshot evidence before the review.
 - Workflow `research-decide`: research from primary sources, options with one
   recommendation, a challenge, a recorded decision; changes no code.
-- Workflow `delegated-build`: implement, then delivery through `no-mistakes`
-  (see Composing with no-mistakes).
 
 ### Forcing
 
 Every non-trivial code-changing task MUST run a workflow. Before the first
 worker is launched, classify the task into one kind of
 `workflows/selection.json` and resolve it with
-`bin/fm-workflow select <kind> --delivery <direct-pr|local-only|no-mistakes>`
-(`--delivery` is required where the delivery path decides the workflow, and
-`select` refuses without it);
+`bin/fm-workflow select <kind> --delivery <direct-pr|local-only>`
+(`--delivery` is required for every code-changing kind that runs a workflow;
+`select` refuses without it, and refuses `no-mistakes`, which this
+configuration never selects: section 7);
 it prints `workflow: <name>` (start that workflow, below) or the one exception
 that applies. The exceptions are a closed list; nothing else exempts a task:
 
@@ -59,8 +58,7 @@ its worker is launched, with `bin/fm-workflow select docs`, which prints the
 documentation: a change to a role, skill, workflow or policy file defines
 agent behavior and is configuration, so classify it `feature` or `refactor`.
 
-A task whose selected delivery path is `no-mistakes` is not a fourth way out:
-it runs `delegated-build`. When unsure whether a task is trivial, it is not.
+When unsure whether a task is trivial, it is not.
 `bin/fm-workflow check` and `tests/workflows.sh` prove mechanically that every
 non-trivial code-changing kind resolves to an existing workflow under every
 delivery mode, that every workflow's roles exist and can produce their step's
@@ -68,25 +66,6 @@ output, and that every role in `roles/manifest.json` is bound by a workflow,
 called by a bound role, or documented adhoc. They cannot prove that the Captain
 classified the task correctly or ran `select`; the printed result is the audit
 trail.
-
-### Composing with no-mistakes
-
-Official FirstMate (`AGENTS.md` section 7, "Selected delivery path and merge
-authority") gives `no-mistakes`, when selected, sole ownership of review,
-fixes, tests, documentation, push, PR and CI, and allows a separate review only
-on the captain's explicit request. A workflow is that explicit request for its
-own QA and review steps (section 7), but never on top of `no-mistakes`. So for
-a `no-mistakes` task the forced workflow is `delegated-build`: the implementer
-commits and shows what it ran (a result block), then Firstmate instructs that
-same branch owner to deliver through `no-mistakes`. Do not send any workflow
-round to a worker with an active `no-mistakes` run. It has no QA, review,
-verification or security worker; all its
-gates are observe-only, so no review gate blocks it; a change of direction can still
-be raised early. It adds tracking, an evidence record and an early-exit outcome,
-and nothing that holds work outside `no-mistakes` for a manual verdict. If the
-change needs more rigor than `no-mistakes` gives, escalate whether to use
-another path; never silently add a reviewer. The captain may withdraw the whole
-workflow for a task with `captain-none`.
 
 ### Choosing
 
