@@ -226,12 +226,14 @@ def extract(data_root, scope):
     entries = read_object(scope).get("sources")
     require(isinstance(entries, list) and bool(entries) and all(isinstance(e, dict) for e in entries))
     tasks, text, by_commit = set(), defaultdict(set), defaultdict(set)
+    listed_source_count = Counter()
     candidates, excluded = [], []
     for entry in entries:
         directory, state, log = load_source(data_root, entry)
         task, source = entry["task"], entry["source"]
         require(task.casefold() not in tasks)
         tasks.add(task.casefold())
+        listed_source_count[source.casefold()] += 1
         by_id = defaultdict(list)
         for line, (record, digest) in log.items():
             ident = record["id"]
@@ -250,17 +252,18 @@ def extract(data_root, scope):
                 keys = [text_key(log[result[k]["line"]][0]["what"]) for k in ("finding", "verification")]
                 candidates.append((result | {"task": task, "source": source}, keys))
 
-    source_count = Counter(c["source"].casefold() for c, _ in candidates)
+    candidate_source_count = Counter(c["source"].casefold() for c, _ in candidates)
     recording_count = Counter(digest for c, _ in candidates for digest in recording_digests(c))
     queue = []
     for candidate, keys in candidates:
         task, source, commit = (candidate[k] for k in ("task", "source", "commit"))
-        if (sources.intersection((task.casefold(), source.casefold())) or commit in commits
+        group = source.casefold()
+        if (sources.intersection((task.casefold(), group)) or commit in commits
                 or any(key in corpus_text for key in keys)):
             reason = "corpus-overlap"
         elif any(len(text[key]) != 1 for key in keys) or any(recording_count[d] > 1 for d in recording_digests(candidate)):
             reason = "duplicate-output"
-        elif source_count[source.casefold()] != 1 or len(by_commit[commit]) != 1:
+        elif listed_source_count[group] != 1 or candidate_source_count[group] != 1 or len(by_commit[commit]) != 1:
             reason = "shared-provenance"
         else:
             queue.append(candidate)

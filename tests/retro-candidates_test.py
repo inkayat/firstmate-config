@@ -122,6 +122,18 @@ class ExtractorTest(unittest.TestCase):
             "run-a": "shared-provenance", "run-b": "shared-provenance",
         })
 
+    def test_listed_siblings_count_even_when_not_queued(self):
+        only_overlap = self.source("overlap-only", "SHARED", what="The header uses two spaces.",
+                                   commit="b" * 40) | {"benign": {}}
+        excluded = self.source("excluded", "OTHER", kind="answer", what="The footer has an empty cell.",
+                               commit="c" * 40)
+        queue = self.run_cli(self.source("first", "shared"), only_overlap, excluded,
+                             self.source("second", "other", what="The row labels are clipped.", commit="d" * 40))
+        self.assertEqual(queue["candidates"], [])
+        self.assertEqual({row["task"]: row["reason"] for row in queue["excluded"]}, {
+            "first": "shared-provenance", "second": "shared-provenance", "excluded": "not-verified",
+        })
+
     def test_labels_and_ambiguous_evidence_stay_out_of_queue(self):
         stale = self.source("stale", "stale", what="The worksheet uses a stale title.")
         (self.data / "stale/workflow.json.reports/verify-review#1.abc123").unlink()
