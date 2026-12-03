@@ -588,14 +588,24 @@ def stamp_lines($st):
   + [ $st.definition.steps | to_entries[] | select(.value.kind == "work" and .value.output == "result") | .key as $sn
     | ([$st.history[] | select(.step == $sn and .outcome == "done")] | .[-1]) as $h | select($h != null)
     | "- \($sn): done" + (if $h.commit != null then " at commit \($h.commit)" else "" end) + ", \(($h.evidence // []) | length) command(s) shown (run \($h.run))" ];
-# Rows 1 and 3 carry verdicts without any post-rebase review: say what that leaves.
+# Rows 1 and 3 run no routine review: name what was carried, what was judged on this head, and what that leaves.
 def tier_disclosure($st):
+  def ordered: reduce .[] as $x ([]; if any(.[]; . == $x) then . else . + [$x] end);
+  def names: if length == 0 then "none" else join(", ") end;
   ($st.deterministic.tier // null) as $t
   | if $t == null or ($t.row != 1 and $t.row != 3) or $t.newHead != $st.change.head then null
-    else "Deterministic rebase row \($t.row) on head \($t.newHead) (rebased from \($t.oldHead) onto \($t.newBase)): \($t.rationale). "
-      + "Classification, QA and review verdicts were carried from \($t.oldHead), not rerun. "
+    else [$st.history[] | select(.commit == $t.newHead and .outcome != "redo")] as $here
+      | [$here[] | select(.carried != null)] as $carried
+      | [$here[] | select(.carried == null) | .step | select(. as $s | $st.definition.steps[$s]
+          | .kind == "work" and (.output == "verdict" or .output == "risk"))] as $fresh
+      | "Deterministic rebase row \($t.row) on head \($t.newHead) (rebased from \($t.oldHead) onto \($t.newBase)): \($t.rationale). "
+      + "Carried from the judged head \([$carried[].carried.from] | ordered | names), not rerun: \([$carried[].step] | ordered | names). "
+      + "Judged on this head: \($fresh | ordered | names). "
+      + (if $t.escalated != null then
+           "Classification rose from \($t.escalated.from.tier)/\($t.escalated.from.security) to \($t.escalated.to.tier)/\($t.escalated.to.security); added judges: \($st.attrs.addedJudges // [] | names). "
+         else "" end)
       + "Residual risk: a semantic interaction between upstream changes and this change through paths neither touches is not reviewed; "
-      + "tests and hosted CI on this exact head are the only post-rebase evidence."
+      + "beyond the judgments named here, tests and hosted CI on this exact head are the post-rebase evidence."
     end;
 JQ
 )

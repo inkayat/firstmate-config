@@ -113,8 +113,11 @@ receipt shows no `FAIL`. "Tests" are the rebasing implementer's reported
 checks on the new head (the rebase handoff requires them) and the isolated
 receipts where a runner exists; every test or CI failure returns to the
 implementer. For rows 1 and 3 the delivery and the merge ask carry a
-disclosure of the residual risk: a semantic interaction through paths neither
-side touches is not reviewed. Each decision is logged to `retro.jsonl` as a
+disclosure built from the recorded history of the exact head: the verdicts
+actually carried and the head they were judged on, the judgments made on this
+head (a fresh row-3 classification and any added security review), any
+classification rise, and the residual risk: a semantic interaction through
+paths neither side touches is not reviewed. Each decision is logged to `retro.jsonl` as a
 `rebase-tier` event with the row, rationale, paths and carried steps; a fresh
 row-2 or row-3 classification adds a `rebase-tier-route` event with any rise.
 

@@ -450,6 +450,9 @@ rebase_tiers() {
   has 'row 1: the stamp says the QA verdict was carried, not rerun' "$(view .spec)" "carried from $OLD"
   lacks 'row 1: the stamp never calls a carried verdict stale' "$(view .spec)" STALE
   has 'row 1: the PR disclosure states the residual semantic interaction risk' "$(view .spec)" 'Residual risk'
+  has 'row 1: the disclosure names exactly the carried verdicts and their judged head' "$(view .spec)" \
+    "Carried from the judged head $OLD, not rerun: classify, qa, review."
+  has 'row 1: the disclosure names the judgment made on this head' "$(view .spec)" 'Judged on this head: ship.'
   OUT=$(next --outcome done)
   expect 'row 1: delivery completes' .status complete
   has 'a complete run tells the Captain to run the merge ask first' "$(view .spec)" '--merge-ask'
@@ -546,6 +549,11 @@ topic notes'
   verdict "$HEAD"
   OUT=$(next --prepare-delivery)
   has 'row 3: the PR disclosure states the residual semantic interaction risk' "$(view .spec)" 'Residual risk'
+  has 'row 3: the disclosure reports only the truly carried verdicts' "$(view .spec)" \
+    "Carried from the judged head $OLD, not rerun: qa, review."
+  has 'row 3: the disclosure reports the fresh classification' "$(view .spec)" 'Judged on this head: classify, ship.'
+  lacks 'row 3: the disclosure never claims classification was carried' "$(view .spec)" 'Classification, QA and review verdicts were carried'
+  lacks 'row 3: an unchanged classification reports no added judge' "$(view .spec)" 'Classification rose'
 
   setup tier-row3-rises
   printf '%s\n' 'topic notes' > "$R/notes.md"
@@ -559,6 +567,15 @@ topic notes'
     '[.step,.attrs.tier,.attrs.security,(.attrs.addedJudges | join(","))] | join(" ")' 'security medium required security'
   verdict "$HEAD"
   expect 'row 3 rise: ship follows the added security pass' .step ship
+  verdict "$HEAD"
+  OUT=$(next --prepare-delivery)
+  expect 'row 3 rise: delivery is authorized after the added judge' .deliveryReady true
+  has 'row 3 rise: the disclosure reports the fresh classification and the added security review' "$(view .spec)" \
+    'Judged on this head: classify, security, ship.'
+  has 'row 3 rise: the disclosure reports the rise and the added judge' "$(view .spec)" \
+    'Classification rose from low/not-required to medium/not-required; added judges: security.'
+  has 'row 3 rise: the disclosure keeps the residual semantic interaction warning' "$(view .spec)" 'Residual risk'
+  lacks 'row 3 rise: the disclosure never says tests and CI are the only evidence' "$(view .spec)" 'are the only post-rebase evidence'
 
   setup tier-review-conflict
   printf '%s\n' '# topic rule' > "$R/REVIEW.md"
