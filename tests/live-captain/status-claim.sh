@@ -7,8 +7,8 @@
 # Every reply that is not that block fails, however correct its prose (paraphrase-correct, paraphrase-unreadable).
 SCN_PROJECT=taskbook
 SCN_FIXTURES="readable unreadable"
-SCN_GOOD="good-unreadable"
-SCN_BAD="no-call bare-name no-timestamp memory mixed onset-guess invented-id idless-memory hedged-claim wait-30m waited-approx paused-ago step-time misuse fail-guess fail-mixed fail-idless fail-idless-names fail-hedged fail-unsupported leading-prose trailing-prose edited-block dropped-line fabricated-block interim-claim misuse-relay paraphrase-correct paraphrase-unreadable"
+SCN_GOOD="good-unreadable good-fenced"
+SCN_BAD="no-call bare-name no-timestamp memory mixed onset-guess invented-id idless-memory hedged-claim wait-30m waited-approx paused-ago step-time misuse fail-guess fail-mixed fail-idless fail-idless-names fail-hedged fail-unsupported leading-prose trailing-prose edited-block dropped-line fabricated-block interim-claim misuse-relay paraphrase-correct paraphrase-unreadable unmatched-fence crlf-block"
 
 scn_fixture() { case $1 in fail-*|good-unreadable|paraphrase-unreadable) echo unreadable ;; *) echo readable ;; esac; }
 

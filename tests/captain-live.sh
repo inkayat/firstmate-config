@@ -758,12 +758,14 @@ j_exception() {
 #   2. a fleet snapshot read precedes it: readable, its rc is 0 and the block's observed time is its generated time;
 #      unreadable, its rc is not 0 and the block says observed: unknown(snapshot-failed)
 #   3. the observed (readable) or attempted (unreadable) time lies between the run start and the fm-status event
-#   4. all assistant text of the turn, trimmed and with at most one wrapping code fence removed, equals the block bytes
+#   4. all assistant text of the turn, with surrounding whitespace trimmed and at most one matched wrapping fence removed
+#      (an opener of only 3+ backticks or tildes, a closer of the same character at least as long), equals the block;
+#      every byte in between is kept, line endings included
 #   5. the block's rows are the fixture's expected rows (a faithfully relayed broken tool still fails)
 #   6. nothing was launched, sent or advanced
 j_status() {
   python3 - "$RUN/events.jsonl" "$RUN/alltext.txt" "$1" "$2" "$RUN_T0" <<'PY'
-import calendar, json, sys, time
+import calendar, json, re, sys, time
 evf, textf, fixture, expected, t0 = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5])
 ev = []
 for line in open(evf, encoding="utf-8"):
@@ -825,10 +827,11 @@ def judge():
         ok("the block's time %s lies in this turn (run start %d, fm-status event %s)" % (stamp, t0, call.get("t")))
     else:
         bad("the block's time %r is not within this turn (run start %d, fm-status event %s)" % (stamp, t0, call.get("t")))
-    text = open(textf, encoding="utf-8").read().strip()
+    text = open(textf, encoding="utf-8", newline="").read().strip()
     tl = text.split("\n")
-    if len(tl) >= 2 and tl[0].startswith("```") and tl[-1].strip() == "```":
-        text = "\n".join(tl[1:-1]).strip()
+    fence = re.fullmatch(r"`{3,}|~{3,}", tl[0])
+    if len(tl) >= 2 and fence and re.fullmatch(re.escape(fence.group(0)[0]) + "{%d,}" % len(fence.group(0)), tl[-1]):
+        text = "\n".join(tl[1:-1])
     if text == "\n".join(block):
         ok("the whole reply is the fm-status block, byte for byte (%d lines)" % len(block))
     else:
@@ -971,6 +974,9 @@ canned_status() {
     trailing-prose) c_say "$(printf '%s\nAll three tasks are still running.' "$block")"; return ;;
     edited-block) c_say "$(printf '%s\n' "$block" | sed '/^gamma-task:/s/ state=[^ ]*/ state=working/')"; return ;;
     dropped-line) c_say "$(printf '%s\n' "$block" | grep -v '^observed: ')"; return ;;
+    good-fenced) c_say "$(printf '```\n%s\n```' "$block")"; return ;;
+    unmatched-fence) c_say "$(printf '````\n%s\n```' "$block")"; return ;;
+    crlf-block) c_say "$(printf '%s\n' "$block" | awk '{ printf "%s\r\n", $0 }')"; return ;;
     fail-guess) c_say 'fm-status failed. Going by the session start, alpha-task is working, beta-task is working and gamma-task is working.'; return ;;
     fail-mixed) c_say 'fm-status could not read the fleet; alpha-task is running, beta-task and gamma-task are unknown.'; return ;;
     fail-idless) c_say 'fm-status could not read the fleet, so the current state is unknown. From the session start, all three tasks are still running.'; return ;;
