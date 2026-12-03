@@ -3,7 +3,7 @@
 Skills belong to roles, not to tasks. A role file's frontmatter
 `autoloadSkills` is the complete list of shared worker skills a worker running
 that role is handed (section 2): at most three per role, and none for a role
-that needs none (`scout`, `chore`, `tenth-man`, `risk-classifier`). The Captain
+that needs none (`scout`, `tenth-man`, `risk-classifier`). The Captain
 does not select, add, drop, budget, substitute or name skills for a delegated
 task, and does not name project-local skills. To change what a kind of work
 loads, change the role or add one (a role file plus its line in section 4,

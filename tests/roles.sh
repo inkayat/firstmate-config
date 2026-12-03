@@ -139,8 +139,7 @@ Requirement:
     lacks "handoff $role: a skill-less role hands over no SKILL.md" "$out" 'SKILL.md'
   fi
 done
-check 'skill-less roles are exactly scout, chore, tenth-man and risk-classifier' "$(printf '%s' "$SKILL_LESS" | tr ' ' '\n' | grep . | sort | tr '\n' ' ')" 'chore risk-classifier scout tenth-man '
-check 'chore, the neutral role, expands to no skill' "$("$HANDOFF" --skills chore)" ''
+check 'skill-less roles are exactly scout, tenth-man and risk-classifier' "$(printf '%s' "$SKILL_LESS" | tr ' ' '\n' | grep . | sort | tr '\n' ' ')" 'risk-classifier scout tenth-man '
 out=$("$HANDOFF" no-such-role 2>&1); rc=$?
 check 'handoff for an unknown role fails' "$rc" 1
 has 'handoff for an unknown role says so' "$out" 'no such role'
@@ -162,7 +161,7 @@ inventory() { # <role> -> its autoloadSkills, space separated
     code-reviewer) echo 'code-review-and-quality ponytail-review karpathy-guidelines' ;;
     security-engineer) echo 'security-and-hardening verification-before-completion' ;;
     improver) echo 'retro' ;;
-    scout|chore|tenth-man|risk-classifier) echo '' ;;
+    scout|tenth-man|risk-classifier) echo '' ;;
     *) echo 'UNLISTED' ;;
   esac
 }
@@ -203,10 +202,10 @@ for role in $(role_names); do
   check "install links fm-$role to its ROLE.md" "$(readlink "$HOME/.omp/agent/agents/fm-$role.md" | sed 's#^.*/roles/#roles/#')" "roles/$role/ROLE.md"
 done
 check 'verify reports no drift after install, new roles included' "$("$FMC/install.sh" --verify 2>&1 | tail -1)" 'verify: 0 drift item(s), 0 failure(s)'
-rm "$HOME/.omp/agent/agents/fm-planner.md" "$HOME/.omp/agent/agents/fm-chore.md"
+rm "$HOME/.omp/agent/agents/fm-planner.md" "$HOME/.omp/agent/agents/fm-scout.md"
 drift=$("$FMC/install.sh" --verify 2>&1)
 has 'verify reports the unlinked planner role as drift' "$drift" 'fm-planner.md'
-has 'verify reports the unlinked chore role as drift' "$drift" 'fm-chore.md'
+has 'verify reports the unlinked scout role as drift' "$drift" 'fm-scout.md'
 check 'verify counts exactly the two missing role links' "$(printf '%s\n' "$drift" | tail -1)" 'verify: 2 drift item(s), 0 failure(s)'
 
 # --- 6. every role has the contract structure; its sub-agent section matches the manifest; the README table matches the frontmatter

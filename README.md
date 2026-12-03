@@ -288,7 +288,7 @@ only per-task capability choice is a role: the narrowest fitting one, with
 coherent mixed work staying with `senior-fullstack`. It never selects skills.
 Every skill a worker gets is the role's frontmatter `autoloadSkills`, handed
 over by [`bin/fm-role-handoff <role>`](bin/fm-role-handoff). "No skills" is a
-role too (`chore`, `scout`, `tenth-man`, `risk-classifier`). Project-local
+role too (`scout`, `tenth-man`, `risk-classifier`). Project-local
 skills are not selected by the Captain: a worker applies them where the
 project's own instructions require it. Role, route and skills therefore stay
 separate: the route is model/effort, the skills come with the role. The
@@ -315,7 +315,6 @@ instructions outrank every role and skill.
 | `test-engineer` | test-driven-development, principle-test-behavior-not-implementation | the TDD skill's test-craft companion is the bar for regression, property and differential tests; the two-edit test rejects vacuous and implementation-pinned tests |
 | `refactorist` | code-simplification, verification-before-completion, karpathy-guidelines | behavior-preserving change shown by the same checks before and after |
 | `technical-writer` | documentation-and-adrs | scoped documentation and ADRs of settled decisions |
-| `chore` | none | mechanical work needs no method |
 | `planner` | spec-driven-development, planning-and-task-breakdown, be-ambitious | spec first, then ordered tasks; the outcome beyond the task and an outside judge, under a scope guard |
 | `architecture` | api-and-interface-design, codebase-design, be-ambitious | contract design; deep-module vocabulary (deletion test, seams, leverage); depth and an outside judge per option |
 | `researcher` | source-driven-development, be-ambitious | primary-source hierarchy, deep-link citations, UNVERIFIED instead of hedging; name missing access, never fake it |

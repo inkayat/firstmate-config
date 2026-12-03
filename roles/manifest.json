@@ -19,11 +19,6 @@
       "adhoc": "documentation-only tasks change no behavior, so they are not code-changing tasks: the selection kind docs is outside the forcing rule",
       "contract": "Scoped documentation of settled behavior or decisions from authoritative source."
     },
-    "chore": {
-      "mode": "ship", "mutates": "source", "outputs": ["result"], "spawns": [],
-      "adhoc": "the trivial/mechanical-chore exception of the forced-workflow rule: fully specified mechanical work needs no workflow",
-      "contract": "Exactly the mechanical thing the brief spells out, and nothing around it."
-    },
     "planner": {
       "mode": "plan", "mutates": "files-named", "outputs": ["report"],
       "spawns": ["scout", "researcher", "architecture", "tenth-man"],
