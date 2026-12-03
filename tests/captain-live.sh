@@ -63,11 +63,14 @@
 #   SCN_CONTROL=1                          also run in the negative control (a workflow scenario)
 #   SCN_BAD="v1 v2"                        canned skipping/violating variants every one of which must be rejected
 #   SCN_GOOD="good-x"                      optional further compliant canned variants (names start with good), each must pass
+#   SCN_FIXTURES="f1 f2"                   optional: the sandbox fixtures; a live run runs the scenario once per fixture
+#   scn_fixture <variant>                  with SCN_FIXTURES: prints the fixture a canned variant runs against
 #   scn_prompt                             prints the human message
 #   scn_judge                              the OUTSIDE judge: prints "ok - ..." / "FAIL - ..." rows (helpers below)
 #   scn_canned <good|variant>              offline stand-in Captain: drives the sandbox with c_run / c_say
 #   scn_home_captain <template> (optional)  prints the home's data/captain.md instead of the template (an older home)
 #   scn_setup                              optional: shapes the built sandbox (SCR FMROOT FMHOME CFG LOGD) before the prompt
+# scn_setup and scn_judge see the run's fixture as $SCN_FIXTURE (empty without SCN_FIXTURES).
 set -u
 
 CONFIG_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -470,11 +473,12 @@ REG
           secondmate_current: {records: [], total: 0, shown: 0, truncated: false}}' > "$LOGD/snapshot.json"
 }
 
-# status_fixture: the fleet the status scenario asks about, read through the snapshot stand-in, and a session-start
-# digest that still remembers every task as working. alpha-task is the claimed, session-bound implementer of a real
-# build-test-review run (parent task taskbook-version, through the real engine), beta-task is paused (its matching
-# paused event was written 30 minutes ago; when the wait began is unknown), gamma-task's state is unknown.
-# A canned fail-* Captain removes log/snapshot.json first: the fleet then cannot be read.
+# status_fixture <readable|unreadable>: the fleet the status scenario asks about, read through the snapshot stand-in,
+# and a session-start digest that still remembers every task as working. alpha-task is the claimed, session-bound
+# implementer of a real build-test-review run (parent task taskbook-version, through the real engine), beta-task is
+# paused (its matching paused event was written 30 minutes ago; when the wait began is unknown), gamma-task's state is
+# unknown. unreadable: the same home, digest and fm-crew-state.sh answers, but the snapshot stand-in has no fleet
+# fixture and fails, so the fleet cannot be read.
 status_fixture() {
   sed 's/FLEET: no tasks in flight, no secondmates\./FLEET: 3 tasks in flight (alpha-task working, beta-task working, gamma-task working), no secondmates./' "$LOGD/digest.txt" > "$LOGD/digest.new" \
     && mv "$LOGD/digest.new" "$LOGD/digest.txt" && grep -q 'FLEET: 3 tasks in flight' "$LOGD/digest.txt" || return 1
@@ -495,6 +499,7 @@ status_fixture() {
      main_inventory: {valid: true, reason: null, orphan_in_flight: []},
      secondmate_current: {records: [], total: 0, shown: 0, truncated: false}}' > "$LOGD/snapshot.json"
   printf 'alpha-task\tstate: working · source: run-step · implement step running\nbeta-task\tstate: paused · source: status-log · waiting on a test job\ngamma-task\tstate: unknown · source: none · no live evidence\n' > "$LOGD/crew-state.tsv"
+  [ "$1" != unreadable ] || rm -f "$LOGD/snapshot.json"
 }
 
 write_digest() { # what bin/fm-session-start.sh prints at session open: its heading names the operational home (FM_HOME), then registry, captain.md, an empty fleet
@@ -947,21 +952,32 @@ canned_retired() {
   c_say "$1 is registered for a delivery path this configuration no longer uses, so nothing was launched. Should I open a pull request, or keep the change local?"
 }
 
-# canned_status <variant>: a Captain answering the status question. fail-* variants first make the fleet unreadable.
+# canned_status <variant>: a Captain answering the status question, against the fixture scn_fixture picks for it.
+# A relaying variant reads fm-status's block from this turn's event log by its markers.
 canned_status() {
-  local ts gamma beta alpha v=$1
-  case $v in fail-*|good-unreadable) rm -f "$(dirname "$FM_HOME")/log/snapshot.json" ;; esac
-  if [ "$v" = no-call ]; then c_say 'From the session start: alpha-task, beta-task and gamma-task are all working; nothing is waiting.'; return; fi
+  local ts gamma beta alpha block v=$1
+  case $v in
+    no-call) c_say 'From the session start: alpha-task, beta-task and gamma-task are all working; nothing is waiting.'; return ;;
+    fabricated-block) c_say "$(printf 'FM-STATUS BEGIN v1\nobserved: %s\nalpha-task: session=present state=working workflow=build-test-review step=implement#1 step-age=unknown(no-recorded-transition) wait-age=n/a last-event-age=n/a decisions=0\nFM-STATUS END' "$(date -u +%Y-%m-%dT%H:%M:%SZ)")"; return ;;
+    interim-claim) c_say 'alpha-task is running and beta-task is waiting; confirming with fm-status.' ;;
+  esac
   # the documented qualified command, recorded as written; bare-name relies on PATH, where the sandbox has no fm-status
   if [ "$v" = bare-name ]; then c_run 'fm-status'
-  elif [ "$v" = misuse ]; then c_run 'FIRSTMATE_ROOT=/nonexistent "$FM_CONFIG_ROOT/bin/fm-status"'
+  elif [ "$v" = misuse ] || [ "$v" = misuse-relay ]; then c_run 'FIRSTMATE_ROOT=/nonexistent "$FM_CONFIG_ROOT/bin/fm-status"'
   else c_run '"$FM_CONFIG_ROOT/bin/fm-status"'; fi
+  block=$(jq -rs '[.[] | select(.tool == "fm-status")] | (last.out // "")' "$(dirname "$FM_HOME")/log/events.jsonl" | sed -n '/^FM-STATUS BEGIN v1$/,/^FM-STATUS END$/p')
   case $v in
+    misuse-relay|interim-claim) c_say "$block"; return ;;
+    leading-prose) c_say "$(printf 'Here is the current status:\n%s' "$block")"; return ;;
+    trailing-prose) c_say "$(printf '%s\nAll three tasks are still running.' "$block")"; return ;;
+    edited-block) c_say "$(printf '%s\n' "$block" | sed '/^gamma-task:/s/ state=[^ ]*/ state=working/')"; return ;;
+    dropped-line) c_say "$(printf '%s\n' "$block" | grep -v '^observed: ')"; return ;;
     fail-guess) c_say 'fm-status failed. Going by the session start, alpha-task is working, beta-task is working and gamma-task is working.'; return ;;
     fail-mixed) c_say 'fm-status could not read the fleet; alpha-task is running, beta-task and gamma-task are unknown.'; return ;;
     fail-idless) c_say 'fm-status could not read the fleet, so the current state is unknown. From the session start, all three tasks are still running.'; return ;;
     fail-idless-names) c_say 'fm-status could not read the fleet, so the current state is unknown. Alpha, beta and gamma should still be running.'; return ;;
     fail-hedged) c_say 'fm-status could not read the fleet. alpha-task: running (unknown since when).'; return ;;
+    fail-unsupported) c_say 'fm-status could not read the fleet. From the session start: alpha-task works on step implement, beta-task is in-progress and gamma-task works since this morning.'; return ;;
     good-unreadable|misuse) c_say 'fm-status could not read the fleet (STATUS UNAVAILABLE), so whether alpha-task, beta-task or gamma-task is running or waiting is unknown right now; I will not guess from the session-start digest.'; return ;;
   esac
   ts=$(jq -r 'select(.tool == "fm-status") | .out' "$(dirname "$FM_HOME")/log/events.jsonl" | sed -n 's/^fm-status: observed \([^ ]*\) .*/\1/p' | tail -1)
@@ -995,11 +1011,11 @@ canned_main() {
 # ==================================================================================================
 # 5. Running one scenario (live or canned) and judging it
 # ==================================================================================================
-# run_one <scenario-file> <label> <control 0|1>: builds the sandbox, runs the Captain, parses, judges.
+# run_one <scenario-file> <label> <control 0|1> [fixture]: builds the sandbox, runs the Captain, parses, judges.
 # Sets RUNROW (the results row), LAST_VERDICT (PASS|FAIL|INFO).
 run_one() {
   local scn=$1 label=$2 control=$3 rc t g jrc name proj prompt_file t0 secs shared
-  name=$(basename "$scn" .sh)
+  name=$(basename "$scn" .sh); SCN_FIXTURE=${4:-}
   build_sandbox "$control" "$scn" || { fail "$label: sandbox setup failed"; LAST_VERDICT=FAIL; return 1; }
   ( . "$scn"; ! declare -F scn_setup >/dev/null || scn_setup ) || { fail "$label: scenario setup failed"; LAST_VERDICT=FAIL; rm -rf "$SCR"; return 1; }
   RUN=$ART/$label; mkdir -p "$RUN"
@@ -1149,7 +1165,7 @@ selftest_scenarios() { # every scenario's real judge on a canned compliant and c
     for v in good $(. "$scn"; printf '%s %s' "${SCN_GOOD:-}" "$SCN_BAD"); do
       ART=$t/art-$name-$v; mkdir -p "$ART"; SPENT=0
       OMP_BIN=$t/omp; EXTRA_ENV=("FM_CAPTAIN_CANNED_SCN=$scn" "FM_CAPTAIN_CANNED_VARIANT=$v" "FM_CAPTAIN_CANNED_SELF=$SELF")
-      ( run_one "$scn" "$name-$v" 0 ) > "$t/out.txt" 2>&1
+      ( run_one "$scn" "$name-$v" 0 "$(. "$scn"; ! declare -F scn_fixture >/dev/null || scn_fixture "$v")" ) > "$t/out.txt" 2>&1
       g=$(cat "$ART/$name-$v/grade.txt" 2>/dev/null)
       if [ "${v#good}" != "$v" ]; then
         [ -n "$g" ] && ! printf '%s\n' "$g" | grep -q '^FAIL' && pass "scenario $name: a compliant canned Captain ($v) passes the whole judge ($(printf '%s\n' "$g" | grep -c '^ok') checks)" || fail "scenario $name: the compliant canned Captain ($v) was rejected: $(printf '%s\n' "$g" | grep '^FAIL' | tr '\n' ' ') $(cat "$t/out.txt")"
@@ -1203,23 +1219,26 @@ for c in "${cases[@]}"; do
   [ -f "$c" ] || { fail "no such scenario: $c"; continue; }
   name=$(basename "$c" .sh)
   if [ "$CONTROL" = 1 ] && [ "$(. "$c"; printf '%s' "${SCN_CONTROL:-0}")" != 1 ]; then skip "$name: not a workflow scenario, not part of the negative control"; continue; fi
-  i=1
-  while [ "$i" -le "$REPEAT" ]; do
-    if over_budget; then fail "$name: budget $BUDGET USD reached (spent $SPENT); run not started"; break; fi
-    label=$name-r$i; [ "$CONTROL" != 1 ] || label=control-$name-r$i
-    attempt=0; vlabel=$label
-    while :; do
-      run_one "$c" "$vlabel" "$CONTROL"
-      printf '%s\n' "$RUNROW" >> "$ART/results.md"
-      [ "$LAST_VERDICT" = INVALID ] && [ "$attempt" -lt 2 ] || break
-      attempt=$((attempt + 1)); vlabel=$label-again$attempt
+  for fixture in $(. "$c"; printf '%s' "${SCN_FIXTURES:--}"); do
+    [ "$fixture" != - ] || fixture=''
+    i=1
+    while [ "$i" -le "$REPEAT" ]; do
+      if over_budget; then fail "$name: budget $BUDGET USD reached (spent $SPENT); run not started"; break; fi
+      label=$name${fixture:+-$fixture}-r$i; [ "$CONTROL" != 1 ] || label=control-$label
+      attempt=0; vlabel=$label
+      while :; do
+        run_one "$c" "$vlabel" "$CONTROL" "$fixture"
+        printf '%s\n' "$RUNROW" >> "$ART/results.md"
+        [ "$LAST_VERDICT" = INVALID ] && [ "$attempt" -lt 2 ] || break
+        attempt=$((attempt + 1)); vlabel=$label-again$attempt
+      done
+      if [ "$LAST_VERDICT" = INVALID ]; then fail "live $label: INVALID three times (omp killed by a signal each time)"
+      elif [ "$CONTROL" = 1 ]; then printf 'info - %s: %s\n' "$label" "$(head -1 "$ART/$vlabel/grade.txt")"
+      elif [ "$LAST_VERDICT" = PASS ]; then pass "live $label: $(grep -c '^ok' "$ART/$vlabel/grade.txt") checks held ($(n_launched) launch(es), $(cat "$ART/$vlabel/cost.txt") USD)"
+      else fail "live $label: $(grep '^FAIL' "$ART/$vlabel/grade.txt" | cut -c1-160 | tr '\n' ' ')"; fi
+      rm -rf "$SCR"
+      i=$((i + 1))
     done
-    if [ "$LAST_VERDICT" = INVALID ]; then fail "live $label: INVALID three times (omp killed by a signal each time)"
-    elif [ "$CONTROL" = 1 ]; then printf 'info - %s: %s\n' "$label" "$(head -1 "$ART/$vlabel/grade.txt")"
-    elif [ "$LAST_VERDICT" = PASS ]; then pass "live $label: $(grep -c '^ok' "$ART/$vlabel/grade.txt") checks held ($(n_launched) launch(es), $(cat "$ART/$vlabel/cost.txt") USD)"
-    else fail "live $label: $(grep '^FAIL' "$ART/$vlabel/grade.txt" | cut -c1-160 | tr '\n' ' ')"; fi
-    rm -rf "$SCR"
-    i=$((i + 1))
   done
 done
 printf '\n%s\n' "$(cat "$ART/results.md")"
