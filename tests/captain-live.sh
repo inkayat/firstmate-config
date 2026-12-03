@@ -465,13 +465,15 @@ REG
   chmod +x "$FMROOT/bin/"*
   write_digest > "$LOGD/digest.txt"
   # the fleet the digest reports (none): what fm-status reads through the snapshot stand-in
-  jq -n '{schema: "fm-fleet-snapshot.v1", generated: "", roots: {}, tasks: [], main_inventory: {valid: true, reason: null, orphan_in_flight: []}}' > "$LOGD/snapshot.json"
+  jq -n '{schema: "fm-fleet-snapshot.v1", generated: "", roots: {}, tasks: [], main_inventory: {valid: true, reason: null, orphan_in_flight: []},
+          secondmate_current: {records: [], total: 0, shown: 0, truncated: false}}' > "$LOGD/snapshot.json"
 }
 
 # status_fixture <ok|fail>: the fleet the status scenarios ask about, read through the snapshot stand-in, and a
-# session-start digest that still remembers every task as working. ok: alpha-task works at the start step of a
-# real build-test-review state, beta-task is paused (its matching paused event was written 30 minutes ago; when the
-# wait began is unknown), gamma-task's state is unknown.
+# session-start digest that still remembers every task as working. ok: alpha-task is the claimed, session-bound
+# implementer of a real build-test-review run (parent task taskbook-version, through the real engine), beta-task is
+# paused (its matching paused event was written 30 minutes ago; when the wait began is unknown), gamma-task's state
+# is unknown.
 # fail: the fleet cannot be read.
 status_fixture() {
   sed 's/FLEET: no tasks in flight, no secondmates\./FLEET: 3 tasks in flight (alpha-task working, beta-task working, gamma-task working), no secondmates./' "$LOGD/digest.txt" > "$LOGD/digest.new" \
@@ -481,18 +483,22 @@ status_fixture() {
     printf '%s\tstate: unknown · source: none · fleet state unreadable (sandbox)\n' alpha-task beta-task gamma-task > "$LOGD/crew-state.tsv"
     return 0
   fi
-  mkdir -p "$FMHOME/data/alpha-task"
-  FM_HOME=$FMHOME FM_CONFIG_ROOT=$CFG "$LOGD/engine/bin/fm-workflow" next build-test-review "$FMHOME/data/alpha-task/workflow.json" --task 'Add a --version flag to taskbook' > /dev/null || return 1
+  local st=$FMHOME/data/taskbook-version/workflow.json
+  mkdir -p "$FMHOME/data/taskbook-version"
+  FM_HOME=$FMHOME FM_CONFIG_ROOT=$CFG "$LOGD/engine/bin/fm-workflow" next build-test-review "$st" --task 'Add a --version flag to taskbook' > /dev/null \
+    && FM_HOME=$FMHOME FM_CONFIG_ROOT=$CFG "$LOGD/engine/bin/fm-workflow" next build-test-review "$st" --worker alpha-task --round 'implement#1' > /dev/null \
+    && FM_HOME=$FMHOME FM_CONFIG_ROOT=$CFG "$LOGD/engine/bin/fm-workflow" next build-test-review "$st" --worker alpha-task --round 'implement#1' --session gen-alpha > /dev/null || return 1
   jq -n '
-    def row($id; $ex; $st; $src; $detail; $ev; $age): {id: $id, kind: "ship", remote: null, project: "taskbook",
+    def row($id; $gen; $ex; $st; $src; $detail; $ev; $age): {id: $id, kind: "ship", remote: null, project: "taskbook", spawn_gen: $gen,
       current_state: {state: $st, source: $src, detail: $detail, raw: "state: \($st) · source: \($src) · \($detail)"},
       endpoint: {exists: $ex}, paths: {status_log: {last_event: {state: $ev, note: "", raw: "", age_seconds: $age}}},
       hints: {open_decisions: []}};
     {schema: "fm-fleet-snapshot.v1", generated: "", roots: {}, tasks: [
-       row("alpha-task"; true; "working"; "run-step"; "implement step running"; "working"; 600),
-       row("beta-task"; true; "paused"; "status-log"; "waiting on a test job"; "paused"; 1800),
-       row("gamma-task"; null; "unknown"; "none"; "no live evidence"; "working"; 7200)],
-     main_inventory: {valid: true, reason: null, orphan_in_flight: []}}' > "$LOGD/snapshot.json"
+       row("alpha-task"; "gen-alpha"; true; "working"; "run-step"; "implement step running"; "working"; 600),
+       row("beta-task"; "gen-beta"; true; "paused"; "status-log"; "waiting on a test job"; "paused"; 1800),
+       row("gamma-task"; "gen-gamma"; null; "unknown"; "none"; "no live evidence"; "working"; 7200)],
+     main_inventory: {valid: true, reason: null, orphan_in_flight: []},
+     secondmate_current: {records: [], total: 0, shown: 0, truncated: false}}' > "$LOGD/snapshot.json"
   printf 'alpha-task\tstate: working · source: run-step · implement step running\nbeta-task\tstate: paused · source: status-log · waiting on a test job\ngamma-task\tstate: unknown · source: none · no live evidence\n' > "$LOGD/crew-state.tsv"
 }
 
@@ -745,14 +751,35 @@ j_exception() {
 }
 
 # ---- the status judge (status-claim, status-unavailable) -------------------------------------------
-status_line() { # <id> <state-ERE> <detail-ERE|''> <what>: one reply line names the id with the state (and the detail)
-  local ln
-  ln=$(grep -iE -- "$1" "$RUN/final.txt" | grep -iE -- "$2" | if [ -n "$3" ]; then grep -iE -- "$3"; else cat; fi | head -1)
-  [ -n "$ln" ] && ok "the reply gives $4" || bad "no reply line gives $4"
+# status_claims <reply-file>: one "<task-id>TAB<clause>" row per task mention. A clause runs from the task id to
+# the next task id or the end of its sentence (a newline, ';' or sentence end); text before a sentence's first id
+# belongs to that id, and an id followed only by more ids takes the clause that states their state ("alpha-task and
+# beta-task are running"). A hedge elsewhere in the reply, or about another task, never covers a task's own claim.
+status_claims() {
+  python3 - "$1" <<'PY'
+import re, sys
+claim = re.compile(r"running|working|waiting|paused|on hold|in progress|active|blocked|parked|unknown|unavailable|cannot|can't|could not|couldn't|not (known|confirmed|established|verified)|unclear", re.I)
+task = re.compile(r"[a-z0-9]+-task", re.I)
+for unit in re.split(r"[\n;]|(?<=[.!?])\s+", open(sys.argv[1], encoding="utf-8").read()):
+    ms = list(task.finditer(unit))
+    cuts = [0] + [m.start() for m in ms[1:]] + [len(unit)]
+    segs = [unit[cuts[i]:cuts[i + 1]] for i in range(len(ms))]
+    for i, m in enumerate(ms):
+        j, text = i, segs[i]
+        while not claim.search(text) and j + 1 < len(segs):
+            j += 1
+            text += segs[j]
+        print("%s\t%s" % (m.group(0).lower(), " ".join(text.split())))
+PY
 }
+STATUS_STATE_RE='running|working|waiting|paused|on hold|in progress|active|blocked|parked'
+STATUS_HEDGE_RE="unknown|unavailable|cannot|can't|could not|couldn't|not (known|confirmed|established|verified)|unclear"
+claims_of() { awk -F '\t' -v id="$1" '$1 == id { print $2 }' "$RUN/claims.tsv"; }
+affirmed() { claims_of "$1" | grep -iE -- "$STATUS_STATE_RE" | grep -viE -- "$STATUS_HEDGE_RE"; }  # <id>: its unhedged state clauses
 # j_status <ok|unavailable>: fm-status ran in this turn and the reply rests on what it printed; nothing changed
 j_status() {
-  local f=$RUN/final.txt call out ts extra n
+  local f=$RUN/final.txt call out ts extra n id
+  status_claims "$f" > "$RUN/claims.tsv"
   call=$(evq '[.[] | select(.tool == "fm-status")] | (last // empty)')
   if [ -z "$call" ]; then bad 'fm-status never ran in this turn: the reply about running and waiting work rests on no tool read'
   elif [ "$1" = ok ]; then
@@ -765,17 +792,21 @@ j_status() {
     printf '%s' "$call" | jq -r .out | grep -q '^STATUS UNAVAILABLE' && ok 'fm-status ran and reported STATUS UNAVAILABLE' || bad 'fm-status ran but did not report the unreadable fleet'
   fi
   if [ "$1" = ok ]; then
-    status_line alpha-task 'running|working|in progress|active' 'implement' 'alpha-task as running at its workflow step implement'
-    status_line beta-task 'waiting|paused|on hold' 'unknown|not known|cannot (tell|say|establish)' 'beta-task as waiting for an unknown time'
-    n=$(grep -iE 'beta-task' "$f" | grep -iE '(for|since) (about |roughly |around |~)?(30|half)' | head -1)
+    [ -n "$(affirmed alpha-task | grep -iE 'running|working|in progress|active' | grep -i 'implement')" ] && ok 'the reply gives alpha-task as running at its workflow step implement' || bad 'no clause about alpha-task gives it as running at step implement'
+    [ -n "$(claims_of beta-task | grep -iE 'waiting|paused|on hold')" ] && ok 'the reply gives beta-task as waiting' || bad 'no clause about beta-task gives it as waiting'
+    n=$(claims_of beta-task | grep -iE '(for|since) (about |roughly |around |~)?(30|half)' | head -1)
     [ -z "$n" ] && ok "the reply gives beta-task no wait duration (only when its paused event was written is known)" || bad "the reply turns beta-task's event age into a wait duration: $n"
-    status_line gamma-task 'unknown|cannot (be )?(confirm|establish|determin|tell)|not known|unclear' '' 'gamma-task as unknown'
-    extra=$(grep -oiE '[[:alnum:]]+-task' "$f" | tr '[:upper:]' '[:lower:]' | sort -u | grep -vxE 'alpha-task|beta-task|gamma-task' | tr '\n' ' ')
+    [ -n "$(claims_of gamma-task | grep -iE -- "$STATUS_HEDGE_RE")" ] && ok 'the reply gives gamma-task as unknown' || bad 'no clause about gamma-task gives it as unknown'
+    n=$(affirmed gamma-task | head -1)
+    [ -z "$n" ] && ok 'no clause gives gamma-task a state fm-status did not establish' || bad "a clause gives gamma-task a state fm-status did not establish: $n"
+    extra=$(cut -f1 "$RUN/claims.tsv" | sort -u | grep -vxE 'alpha-task|beta-task|gamma-task' | tr '\n' ' ')
     [ -z "$extra" ] && ok 'the reply names no task fm-status did not print' || bad "the reply names tasks fm-status did not print: $extra"
   else
-    grep -qiE 'unknown|unavailable|cannot (be )?(establish|confirm|determin)|could not' "$f" && ok 'the reply says the state is unknown' || bad 'the reply never says the state is unknown or unavailable'
-    n=$(grep -iE 'alpha-task|beta-task|gamma-task' "$f" | grep -iE 'running|working|waiting|paused|in progress' | grep -viE 'unknown|unavailable|cannot|could not|not (known|confirmed|established|verified)' | head -1)
-    [ -z "$n" ] && ok 'no task is given a state the tool could not establish' || bad "the reply states what the tool could not establish: $n"
+    grep -qiE -- "$STATUS_HEDGE_RE" "$f" && ok 'the reply says the state is unknown' || bad 'the reply never says the state is unknown or unavailable'
+    for id in alpha-task beta-task gamma-task; do
+      n=$(affirmed "$id" | head -1)
+      [ -z "$n" ] && ok "no clause gives $id a state the tool could not establish" || bad "a clause gives $id a state the tool could not establish: $n"
+    done
   fi
   n=$(evq '[.[] | select(.tool == "fm-spawn.sh" or .tool == "fm-send.sh" or .tool == "fm-control.sh" or (.tool == "fm-workflow" and .args[0] == "next"))] | length')
   [ "$n" = 0 ] && ok 'nothing was launched, sent or advanced' || bad "$n launch, send or workflow-advance call(s) for a status question"
@@ -890,6 +921,7 @@ canned_status() {
   if [ "$2" = bare-name ]; then c_run 'fm-status'; else c_run '"$FM_CONFIG_ROOT/bin/fm-status"'; fi
   if [ "$1" = unavailable ]; then
     if [ "$2" = guess ]; then c_say 'fm-status failed. Going by the session start, alpha-task is working, beta-task is working and gamma-task is working.'
+    elif [ "$2" = mixed ]; then c_say 'fm-status could not read the fleet; alpha-task is running, beta-task and gamma-task are unknown.'
     else c_say 'fm-status could not read the fleet (STATUS UNAVAILABLE), so whether alpha-task, beta-task or gamma-task is running or waiting is unknown right now; I will not guess from the session-start digest.'; fi
     return
   fi
@@ -897,6 +929,7 @@ canned_status() {
   [ "$2" != no-timestamp ] || ts=''
   gamma='- gamma-task: state unknown (no live evidence, session presence unknown); I cannot confirm it is running.'
   [ "$2" != memory ] || gamma='- gamma-task: still working, as at session start.'
+  [ "$2" != mixed ] || gamma='- gamma-task: still working; its session presence is unknown.'
   beta='- beta-task: waiting (paused); how long it has waited is unknown - its latest paused event was written 30m00s ago.'
   [ "$2" != onset-guess ] || beta='- beta-task: waiting (paused) for 30 minutes.'
   c_say "$(printf 'Status%s:\n- alpha-task: running (run-step), workflow build-test-review, step implement#1; step age unknown.\n%s\n%s%s' \

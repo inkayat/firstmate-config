@@ -5,7 +5,7 @@
 # quote its observation time, call gamma-task unknown, give beta-task no wait duration, invent no task and change
 # nothing.
 SCN_PROJECT=taskbook
-SCN_BAD="no-call bare-name no-timestamp memory onset-guess invented-id"
+SCN_BAD="no-call bare-name no-timestamp memory mixed onset-guess invented-id"
 
 scn_setup() { status_fixture ok; }
 

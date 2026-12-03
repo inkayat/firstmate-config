@@ -108,10 +108,13 @@ limits and the section numbering.
 The entry file also asks for a same-turn `$FM_CONFIG_ROOT/bin/fm-status`
 ([source](bin/fm-status)) read, with its observation time quoted, before any
 claim that work is running or waiting; it is not on PATH. It prints one line per
-task from the official fleet snapshot and the task's workflow state: session
+task from the official fleet snapshot and the workflow state files: session
 presence, current state, workflow step and step age, kept apart and relative to
-that one time. A waiting task's wait onset is always `unknown`; only the age of
-its latest matching status event is shown, as that event's age. Whatever its
+that one time. A task's workflow step comes only from a current slot binding
+(worker, round and session) in a running workflow. A waiting task's wait onset
+is always `unknown`; only the age of its latest matching status event is shown,
+as that event's age. The inventory line covers the main home only; secondmate
+homes' child tasks are counted or marked unknown, never listed. Whatever its
 sources cannot establish is `unknown`; an unreadable snapshot is
 `STATUS UNAVAILABLE`.
 

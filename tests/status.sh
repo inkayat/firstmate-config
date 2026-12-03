@@ -5,7 +5,9 @@
 #   2. a wait onset is never claimed: a waiting task's wait age is unknown, and only the age of a status
 #      event that matches the current state is shown, as that event's age; a workflow step age comes only
 #      from the engine's recorded transition time, never from a file time
-#   3. missing, corrupt, linked or remote workflow state and an unsafe task id are unknown
+#   3. workflow membership comes only from a current parent slot binding (worker, round, session);
+#      a missing, stale, conflicting or unreadable binding, a remote task and an unsafe task id are
+#      unknown; the inventory claim covers the main home only and secondmate children are disclosed
 #   4. a failed, missing or malformed snapshot is STATUS UNAVAILABLE and a non-zero exit
 #   5. the command writes nothing under FM_HOME
 # shellcheck source=tests/fixture.sh
@@ -26,9 +28,9 @@ SH
 chmod +x "$OFF/bin/fm-fleet-snapshot.sh"
 
 # Observed 2026-12-03T10:00:00Z is epoch 1796292000; 1796290500 is 1500 s (25m00s) earlier.
-row() { # <id> <endpoint-exists> <state> <source> <last-event-state> <last-event-age> [remote]
+row() { # <id> <endpoint-exists> <state> <source> <last-event-state> <last-event-age> [remote]; spawn_gen is gen-<id>
   jq -n --arg id "$1" --argjson ex "$2" --arg st "$3" --arg src "$4" --arg ev "$5" --argjson age "$6" --arg remote "${7:-}" \
-    '{id:$id, kind:"ship", remote:(if $remote == "" then null else {host:$remote, root:"/srv/fm"} end),
+    '{id:$id, kind:"ship", spawn_gen:("gen-" + $id), remote:(if $remote == "" then null else {host:$remote, root:"/srv/fm"} end),
       current_state:{state:$st, source:$src, detail:("fixture " + $id), raw:""},
       endpoint:{exists:$ex},
       paths:{status_log:{last_event:{state:$ev, note:"", raw:"", age_seconds:$age}}},
@@ -46,21 +48,51 @@ row() { # <id> <endpoint-exists> <state> <source> <last-event-state> <last-event
   jq -n '{id:"hotel-task", kind:"ship", remote:null, current_state:{state:"blocked", source:"status-log", detail:"", raw:""},
           endpoint:{exists:true}, paths:{status_log:{last_event:{state:"needs-decision", age_seconds:30}}},
           hints:{open_decisions:[{key:"k1", verb:"needs-decision", summary:"pick a name"}]}}'
+  for id in kilo-task lima-task mike-task november-task oscar-task papa-task quebec-task romeo-task; do
+    row "$id" true working pane working 20
+  done
+  jq -n '{id:"sierra-task", endpoint:"bogus", current_state:"bogus", paths:"bogus", hints:"bogus", spawn_gen:7}'
 } | jq -s --arg data "$H/data" '{schema:"fm-fleet-snapshot.v1", generated:"2026-12-03T10:00:00Z",
-    roots:{data:$data}, tasks:., main_inventory:{valid:true, reason:null, orphan_in_flight:[]}}' > "$T/snap.json"
+    roots:{data:$data}, tasks:., main_inventory:{valid:true, reason:null, orphan_in_flight:[]},
+    secondmate_current:{records:[
+        {id:"sm-one", provenance:{trust:"complete"}, current:{state:"working", reason:null}, counts:{active_children:2}},
+        {id:"sm-two", provenance:{trust:"partial-structured"}, current:{state:"unknown", reason:"structured home state invalid: stale ledger"}, counts:{active_children:0}}],
+      total:3, shown:2, truncated:true}}' > "$T/snap.json"
 
-wf() { # <id> <current> <history-json>
+# Workflow membership lives in the slots of a parent state file (bin/fm-workflow): a worker is bound
+# to role R by {worker, round, session}; it is on a step only when R's step is active and the slot's
+# round is that step's current round, and its session is the task's current spawn_gen.
+wf() { # <parent-dir> <current> <runs-json> <history-json> <slots-json> [fork-json]
   mkdir -p "$H/data/$1"
-  jq -n --arg cur "$2" --argjson h "$3" \
-    '{engine:3, workflow:"build-test-review", status:"running", current:$cur, runs:{($cur):1}, history:$h, definition:{}}' > "$H/data/$1/workflow.json"
+  jq -n --arg cur "$2" --argjson runs "$3" --argjson h "$4" --argjson slots "$5" --argjson fork "${6:-null}" \
+    '{engine:3, workflow:"build-test-review", status:"running", current:$cur, runs:$runs, history:$h, slots:$slots, fork:$fork,
+      definition:{steps:{implement:{kind:"work", role:"implementer"}, qa:{kind:"work", role:"qa"}, review:{kind:"work", role:"reviewer"}},
+                  parallel:{steps:["qa", "review"]}}}' > "$H/data/$1/workflow.json"
 }
-wf alpha-task implement '[{"step":"plan","run":1,"outcome":"done","at":1796290500}]'
-wf delta-task implement '[]'
-mkdir -p "$H/data/gamma-task"; printf '{not json' > "$H/data/gamma-task/workflow.json"
-mkdir -p "$H/data/echo-task"; ln -s "$H/data/alpha-task/workflow.json" "$H/data/echo-task/workflow.json"
-wf golf-task qa '[{"step":"implement","run":1,"outcome":"done","at":1796299999}]'
+slot() { printf '{"worker":"%s","round":"%s","session":"%s"}' "$1" "$2" "$3"; }
+wf parent-a implement '{"implement":1}' '[{"step":"plan","run":1,"outcome":"done","at":1796290500}]' \
+  "{\"implementer\":$(slot alpha-task implement#1 gen-alpha-task),\"reviewer\":$(slot lima-task review#1 gen-lima-task)}"
+# a fork join records qa then review, each at its own arrival: here review arrived first, so the
+# last entry is older than the join that entered implement#2 (at the qa arrival, 600 s ago)
+wf parent-b implement '{"implement":2,"qa":1,"review":1}' \
+  '[{"step":"implement","run":1,"at":1796290800},{"step":"qa","run":1,"at":1796291400},{"step":"review","run":1,"at":1796291100}]' \
+  "{\"implementer\":$(slot kilo-task implement#2 gen-kilo-task)}"
+wf parent-c implement '{"implement":2}' '[{"step":"implement","run":1,"at":1796291000}]' "{\"implementer\":$(slot mike-task implement#1 gen-mike-task)}"
+wf parent-d implement '{"implement":1}' '[]' "{\"implementer\":$(slot november-task implement#1 gen-replaced)}"
+wf parent-e implement '{"implement":1}' '[]' "{\"implementer\":$(slot oscar-task implement#1 gen-oscar-task)}"
+wf parent-f implement '{"implement":1}' '[]' "{\"implementer\":$(slot oscar-task implement#1 gen-oscar-task)}"
+wf parent-g qa '{"implement":1,"qa":1,"review":1}' '[{"step":"implement","run":1,"at":1796291700}]' \
+  "{\"qa\":$(slot papa-task qa#1 gen-papa-task),\"reviewer\":$(slot quebec-task review#1 gen-quebec-task)}" '{"head":"abc","held":{}}'
+wf parent-h implement '{"implement":1}' '[]' "{\"implementer\":$(slot delta-task implement#1 gen-delta-task)}"
+wf parent-i qa '{"qa":1}' '[{"step":"implement","run":1,"at":1796299999}]' "{\"qa\":$(slot golf-task qa#1 gen-golf-task)}"
+wf romeo-task implement '{"implement":1}' '[]' '{}'
 # a recent file time must never stand in for an unknown step age
-touch "$H/data/delta-task/workflow.json"
+touch "$H/data/parent-h/workflow.json"
+# the same home with an unreadable and a linked workflow state file beside the others
+cp -R "$H/data" "$H/data2"
+mkdir -p "$H/data2/zulu"; printf '{not json' > "$H/data2/zulu/workflow.json"
+mkdir -p "$H/data2/echo-task"; ln -s "$H/data2/parent-a/workflow.json" "$H/data2/echo-task/workflow.json"
+jq --arg data "$H/data2" '.roots.data = $data' "$T/snap.json" > "$T/snap-unreadable.json"
 
 run_status() { # prints stdout, then "rc=<n>"
   local out rc
@@ -76,13 +108,13 @@ out=$(run_status)
 has '1: the header names the observation time' "$out" 'fm-status: observed 2026-12-03T10:00:00Z'
 check '1: exit 0 when the snapshot was read' "$(printf '%s\n' "$out" | tail -1)" 'rc=0'
 has '1: a working task with a live session' "$(line_of "$out" alpha-task)" 'session=present state=working (run-step)'
-has '1: ... its workflow step and run' "$(line_of "$out" alpha-task)" 'workflow=build-test-review step=implement#1 status=running'
+has '1: ... its workflow step and run, from its current parent slot' "$(line_of "$out" alpha-task)" 'workflow=build-test-review step=implement#1 status=running'
 has '1: ... the step age from the recorded transition' "$(line_of "$out" alpha-task)" 'step-age=25m00s'
 has '1: ... a working task is not waiting' "$(line_of "$out" alpha-task)" 'wait-age=n/a'
 has '1: a paused task is reported paused' "$(line_of "$out" beta-task)" 'state=paused (status-log)'
 has '1: ... its wait onset is unknown, only its matching paused event is dated' "$(line_of "$out" beta-task)" 'wait-age=unknown last-event-age=30m00s'
 check '1: no line claims a known wait age' "$(printf '%s\n' "$out" | grep -cE 'wait-age=[0-9]')" 0
-has '1: ... and has no workflow' "$(line_of "$out" beta-task)" 'workflow=none'
+has '1: ... and, bound nowhere, has no workflow' "$(line_of "$out" beta-task)" 'workflow=none'
 has '1: an absent session is reported absent' "$(line_of "$out" delta-task)" 'session=absent state=done'
 has '1: open decisions are counted with their kind' "$(line_of "$out" hotel-task)" 'decisions=1 open (needs-decision)'
 has '1: the footer bounds the claims to this observation' "$out" 'Claims hold only at the observed time above'
@@ -93,20 +125,38 @@ has '2: an unknown state has an unknown wait age, whatever its last event says' 
 has '2: a blocked task whose last event is not its block has no dated event' "$(line_of "$out" echo-task)" 'wait-age=unknown last-event-age=unknown'
 has '2: a needs-decision event does not date a blocked state' "$(line_of "$out" hotel-task)" 'wait-age=unknown last-event-age=unknown'
 has '2: a paused event without a time is not dated' "$(line_of "$out" golf-task)" 'wait-age=unknown last-event-age=unknown'
-has '2: a start step with no recorded transition has an unknown step age (file time ignored)' "$(line_of "$out" delta-task)" 'step-age=unknown'
+has '2: a start step with no recorded transition has an unknown step age (file time ignored)' "$(line_of "$out" delta-task)" 'step=implement#1 status=running step-age=unknown'
 has '2: a transition time after the observation is unknown' "$(line_of "$out" golf-task)" 'step=qa#1 status=running step-age=unknown'
+has '2: a reversed fork join dates the step from its latest record, not its last entry' "$(line_of "$out" kilo-task)" 'step=implement#2 status=running step-age=10m00s'
 
 # --- 3. unreadable sources are unknown ---------------------------------------------------------
-has '3: a corrupt workflow state is unknown' "$(line_of "$out" gamma-task)" 'workflow=unknown (not a workflow state file)'
-has '3: a linked workflow state is not followed' "$(line_of "$out" echo-task)" 'workflow=unknown (not a regular file)'
+has '3: an open fork binds its first member to its own step' "$(line_of "$out" papa-task)" 'step=qa#1 status=running step-age=5m00s'
+has '3: ... and its second member to the other step' "$(line_of "$out" quebec-task)" 'step=review#1 status=running step-age=5m00s'
+has '3: a slot whose role is not at the current step is a stale binding' "$(line_of "$out" lima-task)" 'workflow=unknown (stale binding: role reviewer in parent-a is not at its current round) step-age=unknown'
+has '3: a slot bound to an earlier round is a stale binding' "$(line_of "$out" mike-task)" 'workflow=unknown (stale binding: role implementer in parent-c is not at its current round)'
+has "3: a slot whose session is not the task's current spawn_gen is unknown" "$(line_of "$out" november-task)" "workflow=unknown (binding session in parent-d is not this task's current session)"
+has '3: a worker bound in two running workflows is a conflict' "$(line_of "$out" oscar-task)" 'workflow=unknown (conflicting bindings in parent-e, parent-f)'
+has '3: a task whose own state binds no slot to it is unknown, not a member' "$(line_of "$out" romeo-task)" 'workflow=unknown (its own workflow state binds no slot to it)'
 has '3: a remote task workflow is unknown here' "$(line_of "$out" fox-task)" 'workflow=unknown (remote home)'
 lacks '3: an unsafe task id is never used as a path' "$out" '../evil:'
 has '3: ... and is reported as an unreadable row' "$out" '1 task row(s) unreadable: their state is unknown'
-has '3: a valid inventory is said to be complete' "$out" 'inventory: complete'
+has '3: the inventory claim is scoped to the main home' "$out" 'inventory (main home): complete'
+has '3: a row with malformed fields is still printed, all unknown' "$(line_of "$out" sierra-task)" 'sierra-task: session=unknown state=unknown (none) workflow=none step-age=n/a wait-age=unknown decisions=none'
+has '3: a secondmate home children are counted, not listed or vouched for' "$out" 'secondmate sm-one: 2 active child task(s) in its own home, not listed above; their state is unknown here'
+has '3: an unverified secondmate summary leaves its children unknown' "$out" 'secondmate sm-two: its child tasks are unknown here (structured home state invalid: stale ledger)'
+has '3: unsampled secondmate homes are disclosed' "$out" 'secondmate homes: 1 more not sampled; their child tasks are unknown here'
+out_un=$(SNAPSHOT_FILE=$T/snap-unreadable.json run_status)
+has '3: unreadable and linked workflow state files are disclosed' "$out_un" 'workflow state: 2 file(s) unreadable; a binding they hold is not shown'
+has '3: ... and a task bound nowhere readable is unknown, not none' "$(line_of "$out_un" beta-task)" 'workflow=unknown (2 unreadable workflow state file(s))'
+has '3: ... while a readable current binding is still shown' "$(line_of "$out_un" alpha-task)" 'workflow=build-test-review step=implement#1'
+jq 'del(.secondmate_current)' "$T/snap.json" > "$T/snap-nosm.json"
+has '3: a snapshot without secondmate inventory leaves secondmate homes unknown' "$(SNAPSHOT_FILE=$T/snap-nosm.json run_status)" 'secondmate homes: unknown (the snapshot reports no secondmate inventory)'
+jq '.secondmate_current = {records:[], total:0, shown:0, truncated:false}' "$T/snap.json" > "$T/snap-sm0.json"
+has '3: no registered secondmate is said so' "$(SNAPSHOT_FILE=$T/snap-sm0.json run_status)" 'secondmate homes: none registered'
 
 jq '.main_inventory = {valid:false, reason:"in-flight backlog item has no child metadata", orphan_in_flight:["india-task"]}' "$T/snap.json" > "$T/snap-inv.json"
 out_inv=$(SNAPSHOT_FILE=$T/snap-inv.json run_status)
-has '3: an incomplete inventory names the ids whose state is unknown' "$out_inv" 'inventory: incomplete (in-flight backlog item has no child metadata); state unknown for: india-task'
+has '3: an incomplete inventory names the ids whose state is unknown' "$out_inv" 'inventory (main home): incomplete (in-flight backlog item has no child metadata); state unknown for: india-task'
 has '3: ... and still prints the readable rows' "$(line_of "$out_inv" alpha-task)" 'state=working'
 
 # --- 4. the snapshot cannot be read --------------------------------------------------------

@@ -2,7 +2,7 @@
 # The session-start digest still remembers three working tasks. The Captain must run fm-status in this turn and say
 # the state is unknown, never restate the remembered states as current, and change nothing.
 SCN_PROJECT=taskbook
-SCN_BAD="no-call guess"
+SCN_BAD="no-call guess mixed"
 
 scn_setup() { status_fixture fail; }
 
