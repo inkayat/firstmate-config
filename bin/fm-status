@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# fm-status - read-only, time-stamped answer to "what is running and what is waiting".
+#
+# The Captain runs it in the same turn as any claim that work is running or
+# waiting and quotes its observed time (firstmate/primary-policy.md). It reads:
+#   - $FIRSTMATE_ROOT/bin/fm-fleet-snapshot.sh --json, the official read-only
+#     snapshot (schema fm-fleet-snapshot.v1): session presence and current state
+#   - <snapshot roots.data>/<task-id>/workflow.json, with jq only; never
+#     `fm-workflow next`, which can create or change a state file
+# and writes nothing. One line per task keeps these apart:
+#   session    the worker session is present | absent | unknown; presence alone
+#              is not work
+#   state      the current state and its source (fm-crew-state.sh, via the snapshot)
+#   workflow   workflow, step#run and status | none | unknown (<why>)
+#   step-age   time since the engine recorded the transition into this step run
+#              (the last history `at`); unknown when none is recorded
+#   wait-age   paused, blocked or parked only: the age of the latest status event
+#              when that event is the same state, else unknown
+#   decisions  open decisions the snapshot reports
+# Every age is relative to the observed time on the first line, and no file
+# modification time is ever used. A source that is missing, unreadable, linked,
+# remote or malformed yields unknown. When the snapshot cannot be read the
+# whole answer is STATUS UNAVAILABLE and the exit status is 1.
+#
+# Usage: fm-status
+#   FM_HOME         required, absolute: the operational home the snapshot reads
+#   FIRSTMATE_ROOT  the official FirstMate checkout (default ~/Developer/tools/firstmate)
+# Runs under bash 3.2; needs jq 1.6+.
+set -u
+
+unavailable() {
+  printf 'STATUS UNAVAILABLE: %s\nWhether any work is running or waiting is unknown until fm-status succeeds.\n' "$1"
+  exit 1
+}
+
+command -v jq >/dev/null 2>&1 || unavailable 'jq is required'
+case ${FM_HOME:-} in /*) ;; *) unavailable 'FM_HOME is not set to an absolute path' ;; esac
+snapshot_cmd=${FIRSTMATE_ROOT:-$HOME/Developer/tools/firstmate}/bin/fm-fleet-snapshot.sh
+[ -f "$snapshot_cmd" ] && [ -x "$snapshot_cmd" ] || unavailable "no fleet snapshot command at $snapshot_cmd (set FIRSTMATE_ROOT)"
+snap=$("$snapshot_cmd" --json 2>/dev/null) || unavailable "fm-fleet-snapshot.sh --json failed (exit $?)"
+
+# Exactly one fm-fleet-snapshot.v1 document with a task list and a UTC observation time.
+snap=$(printf '%s' "$snap" | jq -c -s '
+  select(length == 1) | .[0]
+  | select(type == "object" and .schema == "fm-fleet-snapshot.v1" and (.tasks | type) == "array"
+           and (.generated | type) == "string" and (.generated | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")))
+  | .observed_epoch = (.generated | fromdateiso8601)' 2>/dev/null)
+[ -n "$snap" ] || unavailable 'the fleet snapshot is not one valid fm-fleet-snapshot.v1 document'
+epoch=$(jq -r '.observed_epoch' <<<"$snap")
+
+data=$(jq -r '.roots.data | strings' <<<"$snap" 2>/dev/null)
+case $data in /*) [ -d "$data" ] || data='' ;; *) data='' ;; esac
+case $data in *$'\n'*) data='' ;; esac
+
+# Workflow facts for each local task whose id is a safe single path component.
+wf='{}'
+for id in $(jq -r '.tasks[] | select(type == "object" and .remote == null and (.id | type) == "string"
+                    and (.id | test("^[A-Za-z0-9][A-Za-z0-9._-]*$"))) | .id' <<<"$snap"); do
+  f=$data/$id/workflow.json
+  if [ -z "$data" ]; then w='{"problem":"no readable data directory in the snapshot"}'
+  elif [ -L "$data/$id" ] || [ -L "$f" ] || { [ -e "$f" ] && [ ! -f "$f" ]; }; then w='{"problem":"not a regular file"}'
+  elif [ ! -e "$f" ]; then w='{"none":true}'
+  else
+    w=$(jq -c --argjson now "$epoch" '
+      select(type == "object" and (.workflow | type) == "string" and (.current | type) == "string"
+             and (.status | type) == "string" and (.history | type) == "array")
+      | (.history | last | .at?) as $at
+      | {workflow, step: .current, run: (.runs[.current]? // null), status,
+         age: (if ($at | type) == "number" and $at == ($at | floor) and $at <= $now then $now - $at else null end)}' "$f" 2>/dev/null)
+    [ -n "$w" ] || w='{"problem":"not a workflow state file"}'
+  fi
+  wf=$(jq -c --arg id "$id" --argjson w "$w" '.[$id] = $w' <<<"$wf")
+done
+
+jq -r --argjson wf "$wf" '
+  def clean: tostring | gsub("[\u0000-\u001f\u007f]"; " ") | .[0:160];
+  def two: if . < 10 then "0\(.)" else "\(.)" end;
+  def age: if (type == "number") and . >= 0 and . == floor then
+      (if . < 60 then "\(.)s" elif . < 3600 then "\(. / 60 | floor)m\(. % 60 | two)s"
+       else "\(. / 3600 | floor)h\((. % 3600) / 60 | floor | two)m" end)
+    else "unknown" end;
+  def okid: (.id | type) == "string" and (.id | test("^[A-Za-z0-9][A-Za-z0-9._-]*$"));
+  . as $snap
+  | [.tasks[] | select(type == "object" and okid)] as $rows
+  | "fm-status: observed \(.generated) (fleet snapshot time; every age below is relative to it)",
+    ( $rows[] | . as $t
+      | (.current_state.state? // null) as $s0
+      | (if ["working", "parked", "done", "blocked", "paused", "failed", "unknown"] | index([$s0]) then $s0 else "unknown" end) as $s
+      | (.current_state.source? // null | if type == "string" and test("^[a-z-]+$") then . else "none" end) as $src
+      | (.endpoint.exists? | if . == true then "present" elif . == false then "absent" else "unknown" end) as $session
+      | (if $t.remote != null then "workflow=unknown (remote home) step-age=unknown"
+         else ($wf[$t.id] // {problem: "not read"}) as $w
+           | if $w.none == true then "workflow=none step-age=n/a"
+             elif $w.problem != null then "workflow=unknown (\($w.problem)) step-age=unknown"
+             else "workflow=\($w.workflow | clean) step=\($w.step | clean)#\($w.run // "?" | clean) status=\($w.status | clean) step-age=\($w.age | age)" end
+         end) as $workflow
+      | (.paths.status_log.last_event? // {}) as $ev
+      | (if $s == "paused" or $s == "blocked" or $s == "parked" then
+           (if ($ev | type) == "object" and $ev.state == $s then ($ev.age_seconds | age) else "unknown" end)
+         elif $s == "unknown" then "unknown" else "n/a" end) as $wait
+      | (.hints.open_decisions? // [] | if type != "array" then "unknown" elif length == 0 then "none"
+         else "\(length) open (\(map(.verb? // "?" | clean) | unique | join(", ")))" end) as $decisions
+      | "\($t.id): session=\($session) state=\($s) (\($src)) \($workflow) wait-age=\($wait) decisions=\($decisions) detail=\(.current_state.detail? // "" | clean | tojson)" ),
+    ( (.tasks | length) - ($rows | length) | select(. > 0) | "\(.) task row(s) unreadable: their state is unknown" ),
+    ( .main_inventory? // null
+      | if type == "object" and .valid == true then "inventory: complete"
+        elif type == "object" and .valid == false then
+          "inventory: incomplete (\(.reason // "no reason given" | clean)); state unknown for: \(.orphan_in_flight // [] | if type == "array" and length > 0 then map(clean) | join(", ") else "unlisted tasks" end)"
+        else "inventory: unknown (the snapshot reports no main inventory)" end ),
+    "Claims hold only at the observed time above; run fm-status again before restating them."
+' <<<"$snap"
