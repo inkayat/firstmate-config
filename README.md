@@ -447,6 +447,32 @@ paths self-improvement cannot change and the attended approval required for
 an amendment. The automated gate stays observation-only until its owner
 verifies the enforcement prerequisites.
 
+For private evaluation-candidate review, run the manual extractor with an
+explicit source scope:
+
+```sh
+python3 -I -B bin/fm-retro-candidates.py \
+  --data-root "$authorized_data" --scope "$private_scope" --out "$private_queue"
+```
+
+Use absolute paths and an absent output file outside Git. Keep the scope and
+queue private. The scope object has a `sources` array; each entry names the
+authorized task directory (`task`), its established provenance group or
+canonical corpus source (`source`), and a `benign` object mapping 1-based
+`retro.jsonl` line numbers to the SHA-256 of each screened line, including its
+line ending. Do not select exploit, bypass, vulnerability-reproduction or
+executable material. An empty `benign` object includes that source for overlap
+comparison only. Leave sources with unknown lineage out of the selection.
+
+The queue holds references, not finding or report text. A candidate needs a
+unique blocking finding and a recorded confirmation on the same full commit.
+Both must agree with their stored workflow verdicts. A fixed answer alone is
+inferred; missing, stale, disputed or ambiguous evidence is not verified.
+Overlap checks cover known source identities, shared commits, repeated recordings
+and exact finding text after case and whitespace normalization. They do not prove
+independence from unlisted sources or detect paraphrases. The queue is for human
+review only; no fixture is built, run, scored or admitted.
+
 `tests/evals.sh` scores each role or workflow change offline against fixtures of
 past failure patterns. Test and tuning may share a family, but not a source
 run or a recorded output. The integrity check uses `source` as the run ID;
@@ -589,6 +615,7 @@ bash tests/roles.sh          # role lint, structure, skills inventory, handoff e
 bash tests/workflows.sh      # schema, block parsers, engine sequences, forcing rule, army check, retro records
 bash tests/workflow-precheck.sh # direct workflow, local Git and canned runner
 bash tests/retro.sh          # bin/fm-retro: record, report, propose, eval
+python3 -I -B tests/retro-candidates_test.py  # manual review queue, synthetic inputs only
 bash tests/evals.sh          # failure-pattern evals, replay baseline, the self-improvement loop on a fixture
 FM_FROZEN_GIT=/absolute/path/to/git FM_FROZEN_JQ=/absolute/path/to/jq \
   /bin/bash -p tests/frozen-core.sh  # tracked tree and synthetic Git objects
