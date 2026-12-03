@@ -54,6 +54,26 @@ check 'a task id with a leading dot is refused' "$RC" 1
 check 'refused records wrote nothing' "$(wc -l < "$D/t-rec/retro.jsonl" | tr -d ' ')" 2
 [ ! -e "$D/a" ] && [ ! -e "$D/.hidden" ] && ok 'refused task ids created no folder' || bad 'refused task ids created a folder'
 
+# the improver event: one pattern identity (--class) per record, and a queue outcome
+run "$R" record --event improver --outcome queued --class stale-verdict --detail '{"source":"t-rec"}'
+check 'an improver record is accepted' "$RC" 0
+check 'an improver record without a task goes to the misc log' "$OUT" "$D/retro/misc.jsonl"
+check 'an improver record keeps its outcome and pattern' \
+  "$(tail -1 "$D/retro/misc.jsonl" | jq -r '[.event, .outcome, .class, .detail.source] | join("|")')" 'improver|queued|stale-verdict|t-rec'
+run "$R" record --event improver --outcome started --class stale-verdict
+check 'an improver start is accepted' "$RC" 0
+run "$R" record --event improver --outcome handled --class stale-verdict
+check 'an improver handled record is accepted' "$RC" 0
+run "$R" record --event improver --outcome queued
+check 'an improver record needs a pattern' "$RC" 1
+has 'an improver record needs a pattern (message)' "$OUT" '--class is required for an improver record'
+run "$R" record --event improver --class stale-verdict
+check 'an improver record needs an outcome' "$RC" 1
+run "$R" record --event improver --outcome done --class stale-verdict
+check 'an improver outcome other than queued, started or handled is refused' "$RC" 1
+has 'the improver outcome refusal names the values' "$OUT" '--outcome must be queued, started or handled for an improver record'
+check 'refused improver records wrote nothing' "$(wc -l < "$D/retro/misc.jsonl" | tr -d ' ')" 5
+
 # git: refuse a tracked location, accept an ignored one
 REPO="$T/repo"
 mkdir -p "$REPO" && git -C "$REPO" init -q

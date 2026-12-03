@@ -230,8 +230,9 @@ noise rate (findings the verifier dropped or the implementer showed wrong);
 `bin/fm-retro propose` prints PROPOSALS only, for a class seen in two or more
 tasks. The `improver` role turns proposals into a change; it is applied only
 through a normal PR by a worker, approved by a human, never auto-applied and
-never by editing a role from inside a running task. `tests/evals.sh` scores each
-role or workflow change against fixtures of past failure patterns.
+never by editing a role from inside a running task. At Workflow complete, run
+`bin/fm-self-improve-trigger <task-id>` and open one proposals-only improver task per `queued:` line.
+`tests/evals.sh` scores each role or workflow change against fixtures of past failure patterns.
 
 The [frozen-core policy](../self-improvement/README.md) governs protected and
 unknown changes and the automated gate's enforcement prerequisites. Neither

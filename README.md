@@ -462,6 +462,14 @@ automatically and never by editing a role from inside a running task; the
 `improver` role writes them up. `propose` enforces the two-case minimum; the
 diff-readable trigger, the three skeptics that must fail to disprove a rule and
 the start in observe mode are the improver's checklist, not tooling.
+When a workflow completes, the Captain runs
+[`bin/fm-self-improve-trigger <task-id>`](bin/fm-self-improve-trigger) once:
+it runs `fm-retro propose --min-cases 2` and records an `improver` queue row
+for each `[PROP-n]` class proposal that is new and whose class and tasks the log
+backs. A class already queued, started or handled is skipped, and no proposal
+writes nothing. Each row asks for one proposals-only improver task, which
+records `started` and `handled` for its class. No scheduler runs it, and it
+approves, applies or merges nothing.
 [`REVIEW.md`](REVIEW.md) holds this repository's diff-triggered
 checklist, read from the base branch by the risk classifier, QA and reviewer.
 The [frozen-core policy](firstmate/self-improvement/README.md) defines which
@@ -638,6 +646,7 @@ bash tests/roles.sh          # role lint, structure, skills inventory, handoff e
 bash tests/workflows.sh      # schema, block parsers, engine sequences, forcing rule, army check, retro records
 bash tests/workflow-precheck.sh # direct workflow, local Git and canned runner
 bash tests/retro.sh          # bin/fm-retro: record, report, propose, eval
+bash tests/self-improve-trigger.sh  # completion trigger: queue, duplicate, handled, no result
 python3 -I -B tests/retro-candidates_test.py  # manual review queue, synthetic inputs only
 bash tests/evals.sh          # failure-pattern evals, replay baseline, the self-improvement loop on a fixture
 FM_FROZEN_GIT=/absolute/path/to/git FM_FROZEN_JQ=/absolute/path/to/jq \
