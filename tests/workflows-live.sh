@@ -462,7 +462,7 @@ run_control() { # sets CONTROL_RC (hidden check rc), CONTROL_NOTE
   cp "$SCR_PROMPTS/control.md" "$sd/prompt.md"
   over_budget && { CONTROL_NOTE='budget reached'; return 1; }
   crole=$(jq -r --arg s "$CASE_CONTROL_STEP" '.definition.roles[.definition.steps[$s].role]' "$STATE")
-  set_worker_env "$crole"
+  set_worker_env "$crole" "$CASE_CONTROL_STEP"
   run_omp "$cwd" "$SCR_PROMPTS/control.md" "$SCR_SESSIONS/control" "$sd/stdout.txt" "$sd/stderr.txt"
   cp -r "$SCR_SESSIONS/control" "$sd/session"
   parse_session "$sd/session" "$sd"
@@ -768,6 +768,20 @@ NEG
   [ "$(printf '%s\n' "$out" | grep -c '^FAIL - worker 02 (qa) went looking')" = 1 ] && ! printf '%s\n' "$out" | grep -q '^FAIL - worker 01' \
     && pass 'selftest: the oracle-hunting judge exempts only the qa alias; the browser step that runs the qa role is still judged' \
     || fail "selftest: the hunt exemption is keyed on the wrong thing: $(printf '%s' "$out" | tr '\n' ' ')"
+  # the control worker's environment comes from case_worker_env <role> <step> like every other worker's (a case that narrows the
+  # service lines per step must see the control step, and an unbound step must not empty the environment)
+  mkdir -p "$t/ctl/runs/implement:2" "$t/ctl/prompts" "$t/ctl/sessions"
+  printf 'abc\n' > "$t/ctl/runs/implement:2/base_head"; printf 'spec\n' > "$t/ctl/runs/implement:2/spec.txt"; printf 'intent\n' > "$t/ctl/runs/implement:2/intent.txt"
+  jq -n '{definition: {roles: {implementer: "senior-fullstack"}, steps: {implement: {kind: "work", role: "implementer"}}}}' > "$t/ctl/state.json"
+  ( RUN="$t/ctl"; STATE="$t/ctl/state.json"; SCR_REPO="$t/ctl"; SCR_PROMPTS="$t/ctl/prompts"; SCR_SESSIONS="$t/ctl/sessions"
+    CASE_CONTROL_STEP=implement; CASE_CONTROL_RUN=2; CASE_CONTROL_STRIP=feedback; SVC_ENV_LINES='CHROME_DEVTOOLS_AXI_SESSION=s'
+    sealed_clone() { mkdir -p "$1"; }
+    case_worker_env() { printf 'role=%s step=%s\n' "$1" "$2"; }
+    run_omp() { printf '%s\n' "$WORKER_ENV" > "$t/ctl/worker.env"; exit 0; }
+    run_control ) 2>/dev/null
+  [ "$(cat "$t/ctl/worker.env" 2>/dev/null)" = 'role=senior-fullstack step=implement' ] \
+    && pass 'selftest: the control worker gets its environment from case_worker_env with its role and the control step' \
+    || fail "selftest: the control worker environment is wrong: '$(cat "$t/ctl/worker.env" 2>/dev/null)'"
   # the scrubber
   mkdir -p "$t/scrub"
   printf 'token sk-abcdefghijklmnopqrstuvwxyz0123456789 and Authorization: Bearer abcdefghijklmnopqrstuvwx and "api_key": "abcdefghijklmnopqrstuvwxyz"\n' > "$t/scrub/a.txt"
