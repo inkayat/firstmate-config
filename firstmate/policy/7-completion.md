@@ -20,8 +20,9 @@ task as part of its intended validation plan. Require the worker to exercise
 the affected user-visible behavior or flow end-to-end; confirming only that a
 page loads is insufficient. The implementation worker may perform it, or,
 when independence or risk justifies the extra task, FirstMate may assign a
-separate read-only verification worker: the `ui-qa` role, the verification
-worker of the `ui-build-verify-review` workflow (section 8). Request the
+separate read-only verification worker: the `qa` role with browser
+verification in its brief, as in the `ui-verify` step of the
+`ui-build-verify-review` workflow (section 8). Request the
 capability generically; do not hardcode one machine's browser tool or add
 another orchestration or completion mechanism.
 

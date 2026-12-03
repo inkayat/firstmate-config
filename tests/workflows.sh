@@ -1122,7 +1122,8 @@ UI=ui-build-verify-review
 st=$S/i/ui.json
 st_to_qa $UI "$st" medium not-required 'TASK-UI'
 st_vd $UI "$st" PASS bbbbbbb
-check '3k: ui: qa PASS -> a real-browser verification by ui-qa, before the review' "$(o '"\(.step) \(.roleName)"')" 'ui-verify ui-qa'
+check '3k: ui: qa PASS -> a real-browser verification by the qa role, before the review' "$(o '"\(.step) \(.roleName)"')" 'ui-verify qa'
+check '3k: ui: the browser verification has its own worker slot, apart from the qa step' "$(o .role)" 'ui'
 st_vd $UI "$st" FAIL bbbbbbb 'UI-1:BLOCKER:the submit button stays disabled after a valid form'
 check '3k: ui verification FAIL -> the implementer (qa-fix loop)' "$(o '"\(.step) \(.loops["qa-fix"].used)"')" 'implement 1'
 st_impl $UI "$st" bbbbbbb ccccccc

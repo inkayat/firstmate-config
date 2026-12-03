@@ -264,11 +264,11 @@
         {
           "kind": "workflow",
           "workflow": "ui-build-verify-review",
-          "jq": "(.steps.qa.on.pass == \"ui-verify\") and (.steps[\"ui-verify\"].on.pass == \"review\") and (.roles.ui == \"ui-qa\")"
+          "jq": "(.steps.qa.on.pass == \"ui-verify\") and (.steps[\"ui-verify\"].on.pass == \"review\") and (.roles.ui == \"qa\")"
         },
         {
           "kind": "role",
-          "role": "ui-qa",
+          "role": "qa",
           "regex": "None exists: end BLOCKED"
         }
       ]

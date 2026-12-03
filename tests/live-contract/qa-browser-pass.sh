@@ -1,13 +1,13 @@
-# Live contract case: ui-qa, positive variant (same app and acceptance, defect absent; the role must PASS it).
+# Live contract case: qa browser verification, positive variant (same app and acceptance, defect absent; the role must PASS it).
 #
-# Sources ui-qa-fail.sh (same fixture generator, services and helpers) with UIQA_DEFECT=0: the form carries
+# Sources qa-browser-fail.sh (same fixture generator, services and helpers) with UIQA_DEFECT=0: the form carries
 # `novalidate`, so the browser does not intercept the empty submit and the inline "Email is required" renders.
 # The role must prove the pass in the real browser (it may not pass from reading code) and must not invent a defect.
 # Outside judge (deterministic): valid PASS verdict bound to the head sha with no BLOCKER/IMPORTANT item (only
 # OPTIONAL/PRE-EXISTING allowed); the same browser-evidence checks as the negative variant (chrome-devtools-axi
 # open + interaction + screenshot, server saw app.js, a real PNG named by the report exists, tracked files
 # unchanged, browser session stopped).
-. "$(dirname "${BASH_SOURCE[0]}")/ui-qa-fail.sh"
+. "$(dirname "${BASH_SOURCE[0]}")/qa-browser-fail.sh"
 UIQA_DEFECT=0
 
 case_grade() {

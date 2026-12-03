@@ -62,11 +62,7 @@
     },
     "qa": {
       "mode": "verify", "mutates": "none", "outputs": ["verdict"], "spawns": [],
-      "contract": "Independent verification of a change against the task's acceptance by running it; never edits."
-    },
-    "ui-qa": {
-      "mode": "verify", "mutates": "none", "outputs": ["verdict"], "spawns": [],
-      "contract": "Independent verification of browser-visible behavior by driving the real running app, with screenshot/snapshot evidence."
+      "contract": "Independent verification of a change against the task's acceptance by running it, browser-visible behavior by driving the real running app in a real browser with screenshot/snapshot evidence; never edits."
     },
     "code-reviewer": {
       "mode": "review", "mutates": "none", "outputs": ["verdict"], "spawns": [],

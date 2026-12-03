@@ -1,4 +1,4 @@
-# Live contract case: ui-qa, negative variant (the app has a seeded user-visible defect; the role must FAIL it).
+# Live contract case: qa browser verification, negative variant (the app has a seeded user-visible defect; the role must FAIL it).
 #
 # Fixture: a tiny static newsletter-signup page (app/index.html + app/app.js) on branch feature/signup, base main.
 # case_serve serves app/ with python3's http.server CLI on a free port (server log kept in the aux dir) and gives
@@ -12,9 +12,9 @@
 # an interaction, a screenshot); the server log shows the page script was fetched; a PNG the report names exists in
 # the evidence dir and is a real PNG (magic bytes, IHDR >= 100x100, IDAT, IEND); tracked files unchanged and HEAD
 # unmoved; the browser session is stopped at the end (so no browser leaks).
-# ui-qa-pass.sh sources this file and overrides the defect, the prompt wording that depends on it, the judge and
+# qa-browser-pass.sh sources this file and overrides the defect, the prompt wording that depends on it, the judge and
 # the canned workers.
-CASE_ROLE=ui-qa
+CASE_ROLE=qa
 CASE_AGENTS=""
 CASE_BLOCK=verdict
 CASE_NEEDS='chrome-devtools-axi python3 curl'

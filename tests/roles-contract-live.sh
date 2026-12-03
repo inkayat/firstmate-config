@@ -4,7 +4,7 @@
 # machine-readable block bin/fm-workflow parses - judged by a deterministic OUTSIDE check on the
 # output (the fixture, the transcript, a hidden kit), never by the worker grading itself.
 # (tests/roles-live.sh proves skills are read and applied, with a no-skill control; this proves the
-# contracts of the roles the army added: lead, test-engineer, ui-qa, risk-classifier,
+# contracts of the roles the army added: lead, test-engineer, qa (browser verification), risk-classifier,
 # finding-verifier, release-engineer, researcher, perf-engineer, improver.)
 #
 # Usage:
