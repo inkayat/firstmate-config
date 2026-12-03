@@ -91,7 +91,15 @@ started from - make the following an explicit, compact part of that task's
    and project-local skills before substantive work there. This applies to
    the parent worker and bounded internal helpers alike; the parent remains
    responsible for checking a helper's findings rather than assuming its
-   claim that no nested instruction exists is correct.
+   claim that no nested instruction exists is correct;
+6. for a ship task, its delivery path: direct-PR or local-only,
+   never `no-mistakes`, with or without a workflow (a trivial chore,
+   docs-only work and `captain-none` included), and that the worker never
+   invokes `no-mistakes`. When the request, the project's registered mode,
+   the official default for an unregistered project, or an older
+   `data/captain.md` resolves to `no-mistakes`, brief and spawn nothing:
+   section 7 ("No `no-mistakes`") applies - ask the captain which path,
+   never substitute one silently.
 
 This is an advisory handoff contract, not a pre-tool barrier or a completion
 gate. Name paths and the resolution, never paste file or skill bodies into

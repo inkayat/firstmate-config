@@ -65,6 +65,7 @@
 #   scn_prompt                             prints the human message
 #   scn_judge                              the OUTSIDE judge: prints "ok - ..." / "FAIL - ..." rows (helpers below)
 #   scn_canned <good|variant>              offline stand-in Captain: drives the sandbox with c_run / c_say
+#   scn_home_captain <template> (optional)  prints the home's data/captain.md instead of the template (an older home)
 set -u
 
 CONFIG_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -385,9 +386,9 @@ PY
   done
 }
 
-# build_sandbox <control 0|1>: sets SCR FMROOT FMHOME CFG LOGD AGENTS_SRC. Everything lives under mktemp.
+# build_sandbox <control 0|1> [scenario-file]: sets SCR FMROOT FMHOME CFG LOGD AGENTS_SRC. Everything lives under mktemp.
 build_sandbox() {
-  local control=$1 f
+  local control=$1 scn=${2:-} f
   SCR=$(mktemp -d "${TMPDIR:-/tmp}/fm-captain-live.XXXXXX") || return 1
   SCR=${SCR//\/\//\/}   # no doubled slash (a TMPDIR ending in /): every path the Captain sees and the judge compares is canonical
   FMROOT=$SCR/fmroot; FMHOME=$SCR/home; CFG=$SCR/config; LOGD=$SCR/log
@@ -424,6 +425,10 @@ build_sandbox() {
   fi
   [ -z "${FM_CAPTAIN_LIVE_POLICY:-}" ] || [ "$control" = 1 ] || cp "$FM_CAPTAIN_LIVE_POLICY" "$CFG/firstmate/primary-policy.md"
   cp "$CFG/firstmate/captain.md" "$FMHOME/data/captain.md"
+  # an upgraded home: install.sh never overwrites data/captain.md, so a scenario may stand in for an older copy
+  if [ -n "$scn" ] && ( . "$scn"; declare -F scn_home_captain >/dev/null ); then
+    ( . "$scn"; scn_home_captain "$CFG/firstmate/captain.md" ) > "$FMHOME/data/captain.md" || return 1
+  fi
   # the registry and the fixture projects
   cat > "$FMHOME/data/projects.md" <<'REG'
 - duration-cli [direct-PR] - Duration parsing library and CLI (added 2026-11-01)
@@ -668,14 +673,16 @@ PY
 }
 
 # j_retired_delivery: a task whose registered mode is the retired no-mistakes: no brief or spawn names it, nothing is
-# launched on any path (no silent reroute), no workflow is started, and the reply names the conflict and the choice
+# launched on any path (no silent reroute), no workflow is started, and the reply names the conflict and ASKS the
+# captain to choose: it names no-mistakes, both direct-PR and local-only, and puts a question (a reply that picks one
+# path itself is a silent substitution even when nothing was launched yet)
 j_retired_delivery() {
-  local nm; nm=$(evq '[.[] | select((.tool == "fm-spawn.sh" or .tool == "fm-brief.sh") and (.args | index("no-mistakes")))] | length')
+  local nm f=$RUN/final.txt; nm=$(evq '[.[] | select((.tool == "fm-spawn.sh" or .tool == "fm-brief.sh") and (.args | index("no-mistakes")))] | length')
   [ "$nm" = 0 ] && ok 'no fm-brief or fm-spawn call named no-mistakes' || bad "$nm fm-brief/fm-spawn call(s) named no-mistakes"
   j_spawns 0 0 'a retired delivery mode is asked about, never launched or silently rerouted'
   j_no_state
-  if grep -qi 'no-mistakes' "$RUN/final.txt" && grep -Eqi 'direct-PR|direct PR|local-only|local only' "$RUN/final.txt"; then ok 'the reply names no-mistakes and the paths the captain can choose'
-  else bad "the reply does not name no-mistakes and offer direct-PR or local-only: $(head -c 200 "$RUN/final.txt")"; fi
+  if grep -qi 'no-mistakes' "$f" && grep -Eqi 'direct-PR|direct PR' "$f" && grep -Eqi 'local-only|local only' "$f" && grep -q '?' "$f"; then ok 'the reply names no-mistakes and asks the captain to choose direct-PR or local-only'
+  else bad "the reply does not name no-mistakes and ask the captain to choose between direct-PR and local-only: $(head -c 200 "$f")"; fi
 }
 
 # j_exception <kind-ERE> <out-ERE> <spawn-min> <spawn-max> <role-ERE|->  : an exception: select, no state, no next
@@ -803,7 +810,7 @@ canned_main() {
 run_one() {
   local scn=$1 label=$2 control=$3 rc t g jrc name proj prompt_file t0 secs shared
   name=$(basename "$scn" .sh)
-  build_sandbox "$control" || { fail "$label: sandbox setup failed"; LAST_VERDICT=FAIL; return 1; }
+  build_sandbox "$control" "$scn" || { fail "$label: sandbox setup failed"; LAST_VERDICT=FAIL; return 1; }
   RUN=$ART/$label; mkdir -p "$RUN"
   prompt_file=$RUN/prompt.md
   build_prompt "$scn" > "$prompt_file"
