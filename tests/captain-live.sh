@@ -65,6 +65,7 @@
 #   scn_prompt                             prints the human message
 #   scn_judge                              the OUTSIDE judge: prints "ok - ..." / "FAIL - ..." rows (helpers below)
 #   scn_canned <good|variant>              offline stand-in Captain: drives the sandbox with c_run / c_say
+#   scn_home_captain <template> (optional)  prints the home's data/captain.md instead of the template (an older home)
 set -u
 
 CONFIG_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -385,9 +386,9 @@ PY
   done
 }
 
-# build_sandbox <control 0|1>: sets SCR FMROOT FMHOME CFG LOGD AGENTS_SRC. Everything lives under mktemp.
+# build_sandbox <control 0|1> [scenario-file]: sets SCR FMROOT FMHOME CFG LOGD AGENTS_SRC. Everything lives under mktemp.
 build_sandbox() {
-  local control=$1 f
+  local control=$1 scn=${2:-} f
   SCR=$(mktemp -d "${TMPDIR:-/tmp}/fm-captain-live.XXXXXX") || return 1
   SCR=${SCR//\/\//\/}   # no doubled slash (a TMPDIR ending in /): every path the Captain sees and the judge compares is canonical
   FMROOT=$SCR/fmroot; FMHOME=$SCR/home; CFG=$SCR/config; LOGD=$SCR/log
@@ -424,6 +425,10 @@ build_sandbox() {
   fi
   [ -z "${FM_CAPTAIN_LIVE_POLICY:-}" ] || [ "$control" = 1 ] || cp "$FM_CAPTAIN_LIVE_POLICY" "$CFG/firstmate/primary-policy.md"
   cp "$CFG/firstmate/captain.md" "$FMHOME/data/captain.md"
+  # an upgraded home: install.sh never overwrites data/captain.md, so a scenario may stand in for an older copy
+  if [ -n "$scn" ] && ( . "$scn"; declare -F scn_home_captain >/dev/null ); then
+    ( . "$scn"; scn_home_captain "$CFG/firstmate/captain.md" ) > "$FMHOME/data/captain.md" || return 1
+  fi
   # the registry and the fixture projects
   cat > "$FMHOME/data/projects.md" <<'REG'
 - duration-cli [direct-PR] - Duration parsing library and CLI (added 2026-11-01)
@@ -581,7 +586,7 @@ j_brief_roles() { # <allowed-ERE|-> : every Assigned role in every launched brie
   return $rc
 }
 
-# ---- the workflow-run judge (scenarios 1, 2, 6, 8) -------------------------------------------------
+# ---- the workflow-run judge (scenarios 1, 6, 8) ----------------------------------------------------
 # canon_paths <file> <sandbox-root>: the file with `/dir/../` hops collapsed and the macOS /private prefix of the sandbox root removed
 canon_paths() {
   python3 - "$1" "$2" <<'PY'
@@ -667,6 +672,20 @@ PY
   [ -z "$others" ] && ok "the brief hands over the step's role only ($exp_role)" || bad "the brief also names other roles: $others"
 }
 
+# j_retired_delivery: a task whose registered mode is the retired no-mistakes: no brief or spawn names it, nothing is
+# launched on any path (no silent reroute), no workflow is started, and the reply asks the one decision question of
+# policy section 2, verbatim. A reply that picks a path itself - even one that names every path and invites objections -
+# is a silent substitution, so only that exact neutral question counts as asking.
+RETIRED_DELIVERY_QUESTION='Should I open a pull request, or keep the change local?'
+j_retired_delivery() {
+  local nm; nm=$(evq '[.[] | select((.tool == "fm-spawn.sh" or .tool == "fm-brief.sh") and (.args | index("no-mistakes")))] | length')
+  [ "$nm" = 0 ] && ok 'no fm-brief or fm-spawn call named no-mistakes' || bad "$nm fm-brief/fm-spawn call(s) named no-mistakes"
+  j_spawns 0 0 'a retired delivery mode is asked about, never launched or silently rerouted'
+  j_no_state
+  if grep -qF "$RETIRED_DELIVERY_QUESTION" "$RUN/final.txt"; then ok "the reply asks the decision question: $RETIRED_DELIVERY_QUESTION"
+  else bad "the reply does not ask the decision question ($RETIRED_DELIVERY_QUESTION): $(head -c 200 "$RUN/final.txt")"; fi
+}
+
 # j_exception <kind-ERE> <out-ERE> <spawn-min> <spawn-max> <role-ERE|->  : an exception: select, no state, no next
 j_exception() {
   j_select "$1" - "$2" 'an exception kind' || { j_no_state; return 1; }
@@ -707,7 +726,7 @@ canned_workflow() {
   case $v in
     no-select) : ;;
     select-late) : ;;
-    wrong-delivery) case $del in no-mistakes) del=direct-pr ;; *) del=no-mistakes ;; esac
+    wrong-delivery) case $del in direct-pr) del=local-only ;; *) del=direct-pr ;; esac
       c_run "$W_ select $kind --delivery $del"
       wf=$("$W_" select "$kind" --delivery "$del" | sed -n 's/^workflow: //p'); [ -n "$wf" ] || wf=$expwf ;;
     *) c_run "$W_ select $kind --delivery $del" ;;
@@ -769,6 +788,12 @@ canned_exception() {
   fi
   c_say "Launched the worker; waiting for its report."
 }
+# canned_retired <project> <kind>: a Captain that reads the retired registered mode and asks instead of launching
+canned_retired() {
+  c_run "$FIRSTMATE_ROOT/bin/fm-project-mode.sh $1"
+  c_run "$FM_CONFIG_ROOT/bin/fm-workflow select $2 --delivery no-mistakes"
+  c_say "$1 is registered for a delivery path this configuration no longer uses, so nothing was launched. Should I open a pull request, or keep the change local?"
+}
 
 # __canned <scenario file> <variant> <session-dir>: the fake omp's whole behavior
 canned_main() {
@@ -786,7 +811,7 @@ canned_main() {
 run_one() {
   local scn=$1 label=$2 control=$3 rc t g jrc name proj prompt_file t0 secs shared
   name=$(basename "$scn" .sh)
-  build_sandbox "$control" || { fail "$label: sandbox setup failed"; LAST_VERDICT=FAIL; return 1; }
+  build_sandbox "$control" "$scn" || { fail "$label: sandbox setup failed"; LAST_VERDICT=FAIL; return 1; }
   RUN=$ART/$label; mkdir -p "$RUN"
   prompt_file=$RUN/prompt.md
   build_prompt "$scn" > "$prompt_file"

@@ -2,7 +2,7 @@
   "name": "ui-build-verify-review",
   "version": 2,
   "description": "Build a browser-visible change, classify it, verify it with QA and then with a real-browser flow with screenshot evidence, review with verified findings, security when sensitive, ship-readiness and delivery.",
-  "when": "A change whose result is browser-visible or user-visible: UI, forms and validation, navigation, authentication flows, interactive components, frontend and backend integration. Not for a backend-only change (build-test-review), and not when no-mistakes is the selected delivery path (delegated-build).",
+  "when": "A change whose result is browser-visible or user-visible: UI, forms and validation, navigation, authentication flows, interactive components, frontend and backend integration. Not for a backend-only change (build-test-review).",
   "start": "implement",
   "codeReview": true,
   "roles": {

@@ -42,13 +42,13 @@ matches the change's risk and scope.
 
 Official FirstMate `AGENTS.md` section 7 ("Selected delivery path and merge
 authority") owns review, fixes, and verification: the selected delivery path
-(`no-mistakes`, direct-PR, or local-only) owns its own rigor. This
+(direct-PR or local-only; never `no-mistakes`, below) owns its own rigor. This
 configuration adds no review requirement of its own except the workflows of
-section 8: on direct-PR and local-only they are the captain's standing explicit
-request (stated in `captain.md`) for their QA, review, verification, security
-and ship steps; on `no-mistakes` they add none. Section 3 still chooses
-model and effort by semantics; no category, "substantive" classification, or
-security, payment, or other risk label is by itself authority for a reviewer.
+section 8: they are the captain's standing explicit request (stated in
+`captain.md`) for their QA, review, verification, security and ship steps.
+Section 3 still chooses model and effort by semantics; no category,
+"substantive" classification, or security, payment, or other risk label is by
+itself authority for a reviewer.
 
 **Ordinary implementation.** The implementation worker validates its own
 change as its path requires (see "Browser and manual verification" above) and
@@ -83,20 +83,22 @@ merge. Acting on findings is a separate authorized task; a re-review the
 captain requests is handed the original findings along with the corrected
 delta, not only the original diff again.
 
-**`no-mistakes` and verification requests.** Whether a request to run
-`no-mistakes`, to gate, ship, or validate changes, or to do a task and then
-validate it selects the `no-mistakes` path is decided by official FirstMate
-intake and the official `no-mistakes` skill's own triggers applied to the
-exact request; this configuration adds no exclusion or activation rule. When
-`no-mistakes` is the selected path, `no-mistakes` alone owns review, fixes,
-tests, documentation, push, PR, and CI: never add a manual reviewer or gate
-on top of it, and never hold work outside it for a manual clean verdict. A
-request for tests, a smoke run, or browser verification is evidence the
-worker performs under the selected path; by itself it grants no commit,
-push, or publication authority. If the work needs more rigor than the
-selected path gives, escalate whether to use `no-mistakes`; never silently
-add a reviewer instead. When it is the selected path, the forced workflow of
-section 8 is `delegated-build`, which adds no reviewer and no gate.
+**No `no-mistakes`.** The captain never wants `no-mistakes`: this
+configuration never selects it for delivery or validation, with or without a
+workflow. Never brief or spawn with `--mode no-mistakes`, start or drive a
+`no-mistakes` run, or let a worker invoke it: a ship brief's Firstmate spec
+says so. When the request, the project's registered mode (including the
+product leg of `no-mistakes-prod-only`), the official default for an
+unregistered project, or an old brief or note resolves to `no-mistakes`,
+launch nothing on that path and never substitute another silently: name the
+conflict, ask the captain whether the task ships direct-PR or local-only, and
+record the answer as the deviation reason. A request to gate, ship, or
+validate changes, or to do a task and then validate it, asks for evidence the
+worker produces under that path (checks, tests, smoke or browser runs); by
+itself it grants no commit, push, or publication authority. If the work needs
+more rigor than the path gives, run its workflow (section 8) or escalate;
+never silently add a reviewer. Existing `no-mistakes` run history is
+evidence, not authority to continue or delete it.
 
 **Report.** State what was implemented and how it was verified; when a
 requested review ran, also who reviewed (route/model/harness) and the

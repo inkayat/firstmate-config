@@ -2,7 +2,7 @@
   "name": "plan-build-test-review",
   "version": 3,
   "description": "Plan first, then build-test-review: implement, classify, independent QA, fresh-context review with verified findings, a blocking security review when sensitive, ship-readiness and delivery. The plan reaches every later step.",
-  "when": "A task that needs the build-test-review treatment and whose requirement is unclear, ambiguous, or too large to start: an assumption would have to be guessed, or the work needs an ordered task list with acceptance criteria before anyone implements it. A clear, bounded task goes to build-test-review; tiny or mechanical work uses no workflow; no-mistakes as the selected delivery path runs delegated-build.",
+  "when": "A task that needs the build-test-review treatment and whose requirement is unclear, ambiguous, or too large to start: an assumption would have to be guessed, or the work needs an ordered task list with acceptance criteria before anyone implements it. A clear, bounded task goes to build-test-review; tiny or mechanical work uses no workflow.",
   "start": "plan",
   "codeReview": true,
   "roles": {

@@ -22,9 +22,12 @@ code-changing task runs a workflow: resolve it with
 `$FM_CONFIG_ROOT/bin/fm-workflow select <kind> --delivery <mode>` before the
 first worker is launched (policy section 8 lists the only exceptions). That is
 my standing explicit request for the independent QA, review, verification,
-security and ship steps of those workflows on direct-PR and local-only tasks; on
-`no-mistakes` tasks the workflow adds no reviewer, and I withdraw it for one
-task by saying so.
+security and ship steps of those workflows, and I withdraw it for one task by
+saying so.
+
+I never want `no-mistakes`, with or without a workflow: when a project's
+registered mode or a request names it, launch nothing on that path and ask me
+whether the task ships direct-PR or local-only.
 
 ## Working style
 

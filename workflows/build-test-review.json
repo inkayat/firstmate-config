@@ -2,7 +2,7 @@
   "name": "build-test-review",
   "version": 4,
   "description": "Implement, classify the risk of the change, verify it with an independent QA worker, then an independent fresh-context review whose findings are verified by a second worker before they go back, a blocking security review when the change touches a sensitive surface, a ship-readiness check, and delivery. Round cap 3, then the author steps back; a wrong approach is raised early as change-direction.",
-  "when": "A task that changes behavior or code in a project, whose requirements are clear enough to implement without a written plan first, and that warrants independent verification and review before delivery. Not for tiny or mechanical work (the chore role, no workflow), not for an unclear or oversized request (plan-build-test-review), and not when no-mistakes is the selected delivery path (delegated-build: it owns review and testing itself).",
+  "when": "A task that changes behavior or code in a project, whose requirements are clear enough to implement without a written plan first, and that warrants independent verification and review before delivery. Not for tiny or mechanical work (the chore role, no workflow), and not for an unclear or oversized request (plan-build-test-review).",
   "start": "implement",
   "codeReview": true,
   "parallel": {

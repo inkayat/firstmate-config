@@ -11,8 +11,7 @@ re-review, fix rounds, and PR preparation where the delivery path permits it.
 Once the job is approved, continue those steps without asking again.
 
 Extra review outside the selected workflow requires an explicit request
-under section 7. When `no-mistakes` is selected, it retains sole ownership
-of its path: do not add a reviewer or gate, or bypass its required decisions.
+under section 7.
 Escalate unresolved scope or authority, and obtain any required explicit
 authorization for the specific protected action (for example, deleting
 shared data or making a real payment). Workflow approval does not override
@@ -31,8 +30,8 @@ head under section 1.
    For new direct-PR code-review runs, bind `--repo <project-root>` and
    `--base-ref <authorized-tracking-ref>` (normally `refs/remotes/origin/main`).
    Engine 5 owns both review modes; do not migrate in-flight runs. Without
-   binding, new code-review runs are local-only. This does not apply to
-   `delegated-build`. Match any custom `--branch-prefix` to the brief and spawn.
+   binding, new code-review runs are local-only. Match any custom
+   `--branch-prefix` to the brief and spawn.
 2. Every `work` step belongs to one **role alias within this workflow run**,
    even across fix loops, format redos and a reshape. Different aliases use
    different tasks and sessions, even if both map to the same role.
