@@ -9,11 +9,11 @@
 # handled is never queued again. Proposals other than [PROP-n] class blocks are not queued.
 #
 # Usage:
-#   fm-self-improve-trigger <task-id>
+#   $FM_CONFIG_ROOT/bin/fm-self-improve-trigger <task-id>
 #       Prints `queued: class <c> (tasks <a>, <b>)` per new row, `skipped: ...` per
 #       proposal not queued, and `nothing queued` when no row was written. Exit 0 also
-#       when nothing is queued, 1 on a refusal (task not complete, lock held, propose
-#       or record failed), 2 on usage.
+#       when nothing is queued, 1 on a refusal (before any write: task not complete, lock
+#       held, a log unreadable, a malformed queue-log line; or propose or record failed), 2 on usage.
 #
 # Needs bash and jq. No network and no scheduler: it runs only when invoked.
 set -u
@@ -42,6 +42,17 @@ lock="$FM_DATA/.improver-trigger.lock"
 mkdir "$lock" 2>/dev/null || die "cannot claim $lock; another trigger is running or was interrupted, resolve it before retrying"
 trap 'rmdir -- "$lock"' EXIT
 
+# The dedup state is read from these logs, so a log that cannot be read, or a malformed
+# line in the queue log (where improver records live), stops the run before any write.
+# Junk lines in a task log are skipped, as fm-retro skips them.
+for f in "$FM_DATA"/*/retro.jsonl "$FM_DATA/retro/misc.jsonl"; do
+  [ -e "$f" ] || continue
+  [ -f "$f" ] && [ -r "$f" ] || die "cannot read $f; nothing was queued"
+done
+[ ! -e "$FM_DATA/retro/misc.jsonl" ] \
+  || jq -R -n -e '[inputs | select(test("\\S")) | (try fromjson catch null) | type == "object"] | all' "$FM_DATA/retro/misc.jsonl" >/dev/null \
+  || die "malformed line in $FM_DATA/retro/misc.jsonl, the queue log; nothing was queued"
+
 out=$("$RETRO" propose --root "$FM_DATA" --min-cases "$MIN" 2>&1) || die "fm-retro propose failed: $out"
 printf 'fm-self-improve-trigger: task %s complete; ran fm-retro propose --min-cases %s\n' "$task" "$MIN"
 
@@ -52,6 +63,7 @@ printf 'fm-self-improve-trigger: task %s complete; ran fm-retro propose --min-ca
 # arguments: the logs only grow. Records are read in fm-retro's order with its case key
 # (a misc revert is revert-<commit>, or revert-rec<read position> without a commit).
 rows=$(
+  set -o pipefail
   {
     printf '%s' "$out" | jq -R -s -c '{proposals: .}'
     for f in "$FM_DATA"/*/retro.jsonl "$FM_DATA/retro/misc.jsonl"; do
@@ -59,7 +71,7 @@ rows=$(
       misc=false
       [ "$f" != "$FM_DATA/retro/misc.jsonl" ] || misc=true
       jq -R -c --arg t "$(basename "$(dirname "$f")")" --argjson misc "$misc" \
-        'fromjson? | select(type == "object") | ._misc = $misc | if $misc then . else .task = (.task // $t) end' "$f"
+        'fromjson? | select(type == "object") | ._misc = $misc | if $misc then . else .task = (.task // $t) end' "$f" || exit 1
     done
   } | jq -r -n --argjson min "$MIN" '
   input.proposals as $out

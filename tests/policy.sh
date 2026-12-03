@@ -24,6 +24,10 @@ has '1: section 8 states the same select command' "$(cat "$SECTIONS/8-workflows.
 has '1: section 2 (pre-delegation, read before every delegation) gives every ship brief its delivery path, never no-mistakes, workflow or not' "$(cat "$SECTIONS/2-before-delegating.md")" 'never `no-mistakes`, with or without a workflow'
 has '1: ... and the one decision question the Captain asks instead of launching' "$(tr '\n' ' ' < "$SECTIONS/2-before-delegating.md" | tr -s ' ')" '"Should I open a pull request, or keep the change local?"'
 has '1: captain.md points the Captain at the entry file' "$(cat "$FIX_SRC/firstmate/captain.md")" '$FM_CONFIG_ROOT/firstmate/primary-policy.md'
+# the Captain runs from the FirstMate checkout, whose bin/ has no configuration scripts
+has '1: section 8 runs the completion trigger from the configuration checkout' "$(cat "$SECTIONS/8-workflows-running.md")" '$FM_CONFIG_ROOT/bin/fm-self-improve-trigger <task-id>'
+check '1: every policy mention of the trigger names the configuration root' \
+  "$(cat "$ENTRY" "$SECTIONS"/*.md | grep -o '[^ `(]*bin/fm-self-improve-trigger' | grep -cv '^\$FM_CONFIG_ROOT/bin/')" 0
 
 # --- 2. index and files agree ------------------------------------------------------------------
 indexed=$(grep -o '`policy/[0-9][a-z0-9-]*\.md`' "$ENTRY" | tr -d '`' | sed 's|^policy/||' | sort -u)

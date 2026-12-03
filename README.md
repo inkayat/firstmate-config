@@ -463,11 +463,13 @@ automatically and never by editing a role from inside a running task; the
 diff-readable trigger, the three skeptics that must fail to disprove a rule and
 the start in observe mode are the improver's checklist, not tooling.
 When a workflow completes, the Captain runs
-[`bin/fm-self-improve-trigger <task-id>`](bin/fm-self-improve-trigger) once:
-it runs `fm-retro propose --min-cases 2` and records an `improver` queue row
+[`$FM_CONFIG_ROOT/bin/fm-self-improve-trigger <task-id>`](bin/fm-self-improve-trigger) once
+(the FirstMate checkout's `bin/` does not have it). It runs
+`fm-retro propose --min-cases 2` and records an `improver` queue row
 for each `[PROP-n]` class proposal that is new and whose class and tasks the log
 backs. A class already queued, started or handled is skipped, and no proposal
-writes nothing. Each row asks for one proposals-only improver task, which
+writes nothing. An unreadable log or a malformed queue-log line stops it before
+any write. Each row asks for one proposals-only improver task, which
 records `started` and `handled` for its class. No scheduler runs it, and it
 approves, applies or merges nothing.
 [`REVIEW.md`](REVIEW.md) holds this repository's diff-triggered

@@ -135,6 +135,37 @@ FM_HOME="$B" run "$TRIG" b2
 check 'logs past 1 MiB still exit 0' "$RC" 0
 has 'logs past 1 MiB still queue a new class' "$OUT" 'queued: class stale-verdict (tasks b1, b2)'
 
+# --- 6d. unreadable or malformed logs: the trigger stops before any queue write --------------------
+U="$T/unreadable"
+log "$U" u1 'this line is not json' "$(finding stale-verdict)" "$COMPLETE"
+log "$U" u2 "$(finding stale-verdict)" "$COMPLETE"
+FM_HOME="$U" run "$TRIG" u2
+check 'a junk line in a task log is skipped, as the scorer skips it' "$(queued "$U")" 1
+snap=$(cat "$U/data/retro/misc.jsonl")
+chmod 200 "$U/data/retro/misc.jsonl"
+FM_HOME="$U" run "$TRIG" u2
+chmod 600 "$U/data/retro/misc.jsonl"
+check 'an unreadable queue log is refused' "$RC" 1
+has 'the refusal names the unreadable log' "$OUT" "cannot read $U/data/retro/misc.jsonl"
+check 'an unreadable queue log gets no duplicate row' "$(cat "$U/data/retro/misc.jsonl")" "$snap"
+chmod 000 "$U/data/u1/retro.jsonl"
+FM_HOME="$U" run "$TRIG" u2
+chmod 600 "$U/data/u1/retro.jsonl"
+check 'an unreadable task log is refused' "$RC" 1
+has 'the refusal names the unreadable task log' "$OUT" "cannot read $U/data/u1/retro.jsonl"
+check 'an unreadable task log writes nothing' "$(cat "$U/data/retro/misc.jsonl")" "$snap"
+[ ! -e "$U/data/.improver-trigger.lock" ] && ok 'a refused read releases the lock' || bad 'a refused read left the lock behind'
+M2="$T/malformed"
+log "$M2" m1 "$(finding stale-verdict)" "$COMPLETE"
+log "$M2" m2 "$(finding stale-verdict)" "$COMPLETE"
+mkdir -p "$M2/data/retro"
+printf '%s\n' '{"ts":1,"event":"improver","outcome":"queued","class":"stale-ver' > "$M2/data/retro/misc.jsonl"
+snap=$(cat "$M2/data/retro/misc.jsonl")
+FM_HOME="$M2" run "$TRIG" m2
+check 'a malformed line in the queue log is refused' "$RC" 1
+has 'the refusal names the malformed queue log' "$OUT" "malformed line in $M2/data/retro/misc.jsonl"
+check 'a malformed queue log gets no row' "$(cat "$M2/data/retro/misc.jsonl")" "$snap"
+
 # --- 7. lock: a concurrent or interrupted trigger blocks, it does not double-queue ------------
 L="$T/locked"
 log "$L" k1 "$(finding stale-verdict)" "$COMPLETE"
