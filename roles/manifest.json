@@ -14,11 +14,6 @@
       "mode": "ship", "mutates": "source", "outputs": ["result"], "spawns": [],
       "contract": "One small behavior-preserving improvement, proven by the same checks before and after."
     },
-    "perf-engineer": {
-      "mode": "ship", "mutates": "source", "outputs": ["result"], "spawns": [],
-      "adhoc": "performance tasks are DEEP-category work chosen per task by the Captain; no workflow in this repository is performance-shaped, and the engineering workflows already cover verification of the change itself",
-      "contract": "Measure-first optimisation: baseline, one change at a time, keep-or-revert, repeatable evidence with the limiter named."
-    },
     "technical-writer": {
       "mode": "ship", "mutates": "docs", "outputs": ["result"], "spawns": [],
       "adhoc": "documentation-only tasks change no behavior, so they are not code-changing tasks: the selection kind docs is outside the forcing rule",
@@ -31,7 +26,7 @@
     },
     "lead": {
       "mode": "orchestrate", "mutates": "source", "outputs": ["result"],
-      "spawns": ["senior-fullstack", "test-engineer", "refactorist", "technical-writer", "perf-engineer", "debugger", "scout", "researcher", "architecture", "security-engineer", "qa", "tenth-man"],
+      "spawns": ["senior-fullstack", "test-engineer", "refactorist", "technical-writer", "debugger", "scout", "researcher", "architecture", "security-engineer", "qa", "tenth-man"],
       "adhoc": "bound to a workflow's implementer alias by the Captain for one large, already-scoped task with next --role implementer=lead at the start of that task; it never replaces the workflow's independent QA/review steps",
       "contract": "Owns one large, already-scoped deliverable inside one task worktree: decomposes, fans bounded slices to sub-agents, integrates, verifies, reports."
     },
