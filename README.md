@@ -442,6 +442,11 @@ diff-readable trigger, the three skeptics that must fail to disprove a rule and
 the start in observe mode are the improver's checklist, not tooling.
 [`REVIEW.md`](REVIEW.md) holds this repository's diff-triggered
 checklist, read from the base branch by the risk classifier, QA and reviewer.
+The [frozen-core policy](firstmate/self-improvement/README.md) defines which
+paths self-improvement cannot change and the attended approval required for
+an amendment. The automated gate stays observation-only until its owner
+verifies the enforcement prerequisites.
+
 `tests/evals.sh` scores each role or workflow change offline against fixtures of
 past failure patterns. Test and tuning may share a family, but not a source
 run or a recorded output. The integrity check uses `source` as the run ID;
@@ -571,6 +576,10 @@ Project instructions outrank global defaults.
 Synthetic only: a throwaway `HOME`, private local Git remotes, and inert
 harness and runtime stubs. No network, real harness or real backend is used.
 
+The frozen-core contract requires Git 2.45 or newer for `--no-lazy-fetch`
+and jq 1.7.1 or newer. Use trusted absolute paths; `FM_FROZEN_GIT` defaults to
+`/usr/bin/git`.
+
 ```sh
 bash tests/install-launch.sh
 bash tests/update.sh
@@ -581,6 +590,8 @@ bash tests/workflows.sh      # schema, block parsers, engine sequences, forcing 
 bash tests/workflow-precheck.sh # direct workflow, local Git and canned runner
 bash tests/retro.sh          # bin/fm-retro: record, report, propose, eval
 bash tests/evals.sh          # failure-pattern evals, replay baseline, the self-improvement loop on a fixture
+FM_FROZEN_GIT=/absolute/path/to/git FM_FROZEN_JQ=/absolute/path/to/jq \
+  /bin/bash -p tests/frozen-core.sh  # tracked tree and synthetic Git objects
 python3 -B tests/evals/live/live_replay_test.py  # paired synthetic replay through the frozen scorer
 python3 -B tests/evals/live/variant_replay_test.py  # role/skill pairs, pinned local Git fixtures and verifier stubs
 ```

@@ -86,3 +86,23 @@ If the approved SHA is missing, abbreviated, ambiguous, or differs from the live
 Never fill in or replace the approved SHA from live state or mutable task metadata; a board answer that cannot be tied to the exact approved tuple is not enough.
 Neither this standing posture nor a passing agent verdict authorizes a merge.
 Required human merge approvals, explicit task limits (including commit-only stages), and FirstMate's hard safety boundaries still apply.
+
+### Frozen-core amendments
+
+At ship-task intake for firstmate-config, identify known frozen-core or
+automation changes as human-directed amendments. Independent reviewers
+apply [R-13](../../REVIEW.md#checklist) to the diff and brief without requiring
+live forge state or private approval records.
+
+Before requesting merge approval for **any** firstmate-config PR targeting
+`main`, and again immediately before calling `bin/fm-pr-merge.sh`, the
+attended operator follows the [trusted classification and approval procedure](../self-improvement/README.md#approval-intake-and-pre-merge).
+Protected and unknown results require the frozen-core amendment record:
+include the checker output, bind the full target SHA, and obtain fresh
+approval on drift. Routine approval does not approve an amendment or
+authorize activation.
+
+Place new self-improvement gate, canary, rollback, decision criteria,
+ledger rules and self-improve workflow files under a reserved prefix of the
+[single authority](../frozen-core.json). A reservation protects only; it
+never authorizes, activates or schedules what may later live there.

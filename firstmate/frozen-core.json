@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "description": "The only list of protected self-improvement paths. Reservations protect future paths without authorizing or activating them.",
+  "categories": ["scorer", "thresholds", "corpus", "integrity", "gate", "protected-list", "canary-rollback", "approval-authority", "improver-permissions", "self-improve-workflow"],
+  "entries": [
+    {"path": "firstmate/frozen-core.json", "match": "exact", "categories": ["protected-list"], "why": "Protected-path authority"},
+    {"path": "bin/fm-frozen-core", "match": "exact", "categories": ["protected-list"], "why": "Trusted classifier and validator"},
+    {"path": "tests/frozen-core.sh", "match": "exact", "categories": ["protected-list", "integrity"], "why": "Classifier and authority contracts"},
+    {"path": "bin/fm-retro", "match": "exact", "categories": ["scorer"], "why": "Replay and pattern scoring"},
+    {"path": "bin/fm-workflow", "match": "exact", "categories": ["scorer", "gate", "approval-authority"], "why": "Verdict parsing, workflow resolution, and approval tiers"},
+    {"path": "bin/fm-workflow-precheck.sh", "match": "exact", "categories": ["gate", "approval-authority"], "why": "Deterministic workflow gate and delivery checks"},
+    {"path": "bin/fm-role-handoff", "match": "exact", "categories": ["scorer"], "why": "Invoked by the workflow engine"},
+    {"path": "firstmate/fm-roles-lib.sh", "match": "exact", "categories": ["scorer"], "why": "Sourced by the handoff and workflow engine"},
+    {"path": "workflows/load-definition.sh", "match": "exact", "categories": ["scorer"], "why": "Sourced by both judges"},
+    {"path": "workflows/workflow.schema.json", "match": "exact", "categories": ["gate"], "why": "Defines gate modes and workflow input contracts"},
+    {"path": "tests/evals/", "match": "prefix", "categories": ["corpus", "thresholds", "integrity"], "why": "Cases, splits, recordings, replay instruments, and integrity tools"},
+    {"path": "tests/evals.sh", "match": "exact", "categories": ["thresholds", "integrity"], "why": "Replay floors and integrity assertions"},
+    {"path": "tests/fixture.sh", "match": "exact", "categories": ["integrity"], "why": "Assertion and fixture helpers used by the eval suite"},
+    {"path": "tests/retro.sh", "match": "exact", "categories": ["scorer"], "why": "Scorer contract tests"},
+    {"path": ".gitattributes", "match": "basename", "categories": ["integrity"], "why": "Git attributes can affect materialized judge files"},
+    {"path": "REVIEW.md", "match": "exact", "categories": ["approval-authority", "gate"], "why": "Base-read review and risk rules"},
+    {"path": "firstmate/primary-policy.md", "match": "exact", "categories": ["approval-authority"], "why": "Binds policy sections to the files and timing the Captain uses"},
+    {"path": "firstmate/policy/1-authority.md", "match": "exact", "categories": ["approval-authority"], "why": "Human merge and amendment approval"},
+    {"path": "firstmate/policy/7-completion.md", "match": "exact", "categories": ["approval-authority"], "why": "Scope and limits of verification evidence"},
+    {"path": "firstmate/policy/8-workflows-running.md", "match": "exact", "categories": ["approval-authority", "gate", "self-improve-workflow", "canary-rollback"], "why": "Approval tiers, observation and enforcement, and self-improvement"},
+    {"path": "roles/improver/", "match": "prefix", "categories": ["improver-permissions"], "why": "Improver role, tools, and helper permissions"},
+    {"path": "roles/manifest.json", "match": "exact", "categories": ["improver-permissions", "self-improve-workflow"], "why": "Role permissions and call graph"},
+    {"path": "workflows/self-improve", "match": "prefix", "reserved": true, "categories": ["self-improve-workflow"], "why": "Workflow and associated definitions"},
+    {"path": "bin/fm-self-improve", "match": "prefix", "reserved": true, "categories": ["gate", "canary-rollback"], "why": "Gate, canary, rollback and related commands"},
+    {"path": "firstmate/self-improvement/", "match": "prefix", "reserved": true, "categories": ["gate", "canary-rollback", "approval-authority"], "why": "Policy, criteria, ledger rules and supporting files"},
+    {"path": "tests/self-improve", "match": "prefix", "reserved": true, "categories": ["gate", "canary-rollback"], "why": "Gate, canary and rollback tests"},
+    {"path": ".github/", "match": "prefix", "reserved": true, "categories": ["gate", "approval-authority"], "why": "CI, repository rules and ownership"},
+    {"path": "CODEOWNERS", "match": "basename", "categories": ["approval-authority"], "why": "GitHub also reads ownership rules from the root and docs directory"}
+  ],
+  "external": [
+    {"id": "github-settings", "what": "GitHub settings, rulesets, branch protection, Actions, Apps and secrets", "governance": "Captain-only, never automation"},
+    {"id": "merge-authority", "what": "Official FirstMate merge executor and yolo posture", "governance": "Captain-only, never automation"},
+    {"id": "machine-automation", "what": "Machine-local schedulers, credentials and identities", "governance": "Captain-only, never automation"},
+    {"id": "private-evidence", "what": "Private fixture stores, ledgers and calibration records under FM_HOME", "governance": "Captain-only, never automation"}
+  ]
+}
