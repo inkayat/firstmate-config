@@ -308,6 +308,61 @@ selftest_one() { # <case-file> <tmpdir> <name> <role> <block> <mode> <good|bad> 
   rm -rf "$SCR"
 }
 
+# lookup_trap <dir>: writes <dir>/sitecustomize.py. A python3 started with <dir> on PYTHONPATH and FM_LOOKUP_TRAP_LOG set appends
+# "loaded <pid>" to that log, then "lookup <pid> <call>" for each reverse host-name lookup (socket.getfqdn, socket.gethostbyaddr),
+# answered at once with the address itself: nothing is resolved and nothing waits. It shadows any sitecustomize the interpreter
+# ships, in the trapped processes only.
+lookup_trap() {
+  mkdir -p "$1"
+  cat > "$1/sitecustomize.py" <<'PY'
+import os, socket
+_log = os.environ.get('FM_LOOKUP_TRAP_LOG')
+def _note(line):
+    with open(_log, 'a') as f:
+        f.write(line + '\n')
+if _log:
+    _note('loaded %d' % os.getpid())
+    def _getfqdn(name=''):
+        _note('lookup %d getfqdn(%r)' % (os.getpid(), name))
+        return name
+    def _gethostbyaddr(ip):
+        _note('lookup %d gethostbyaddr(%r)' % (os.getpid(), ip))
+        return (ip, [], [ip])
+    socket.getfqdn = _getfqdn
+    socket.gethostbyaddr = _gethostbyaddr
+PY
+}
+
+# selftest_serve_lookup <case-file> <tmpdir> <name>: starting the fixture (prepare, which runs case_serve) makes no reverse
+# host-name lookup. On hosted macOS runners one stalls ~35 s; python3 -m http.server makes one (getfqdn) after bind() and
+# before listen(), so every canned worker's readiness poll waited it out. The trap covers this one prepare only.
+selftest_serve_lookup() {
+  local c=$1 t=$2 name=$3 d log p ok=1 lookups missing=''
+  d="$t/$name-lookup"; rm -rf "$d"; mkdir -p "$d/art" "$t/no-skills"
+  lookup_trap "$d/trap"
+  # the trap must catch a lookup that does happen, or its silence below proves nothing
+  PYTHONPATH="$d/trap${PYTHONPATH:+:$PYTHONPATH}" FM_LOOKUP_TRAP_LOG="$d/control.log" \
+    python3 -c 'import socket; socket.getfqdn("127.0.0.1"); socket.gethostbyaddr("127.0.0.1")'
+  if ! grep -qF "getfqdn('127.0.0.1')" "$d/control.log" 2>/dev/null || ! grep -qF "gethostbyaddr('127.0.0.1')" "$d/control.log"; then
+    fail "case $name: the lookup trap missed a direct getfqdn/gethostbyaddr call, so it cannot vouch for the fixture startup"; return
+  fi
+  log="$d/serve.log"; ART="$d/art"; AUX=''; SCR=''
+  SKILL_SRC_SAVE=$SKILL_SRC; SKILL_SRC="$t/no-skills"
+  PYTHONPATH="$d/trap${PYTHONPATH:+:$PYTHONPATH}" FM_LOOKUP_TRAP_LOG="$log" prepare "$c" "$name-lookup" || ok=0
+  SKILL_SRC=$SKILL_SRC_SAVE
+  [ -z "$AUX" ] || stop_services "$AUX"
+  lookups=$(sed -n 's/^lookup [0-9]* //p' "$log" 2>/dev/null | sort -u | paste -sd, -)
+  if [ -n "$AUX" ] && [ -f "$AUX/pids" ]; then
+    while read -r p; do [ -z "$p" ] || grep -qx "loaded $p" "$log" 2>/dev/null || missing="$missing $p"; done < "$AUX/pids"
+  fi
+  if [ "$ok" -eq 0 ]; then fail "case $name: fixture setup failed (lookup trap)"
+  elif [ -n "$lookups" ]; then fail "case $name: starting the fixture made a reverse host-name lookup ($lookups); on hosted macOS runners it stalls ~35 s before the service listens"
+  elif [ -n "$missing" ]; then fail "case $name: the lookup trap never reached the service case_serve started (pid$missing), so its lookups are unseen"
+  else pass "case $name: starting the fixture makes no reverse host-name lookup (one stalls ~35 s on hosted macOS runners)"
+  fi
+  [ -z "$SCR" ] || rm -rf "$SCR"
+}
+
 selftest_cases() { # every case's real judge, on a canned good and a canned bad worker, then on its named variants
   local c name role block t kind v why
   t=$(mktemp -d "${TMPDIR:-/tmp}/fm-contract-live-cases.XXXXXX") || return 1
@@ -321,6 +376,7 @@ selftest_cases() { # every case's real judge, on a canned good and a canned bad 
     case $block in result|verdict|risk|report|none) pass "case $name: block kind $block" ;; *) fail "case $name: CASE_BLOCK must be result|verdict|risk|report|none"; continue ;; esac
     [ -n "$(case_var CASE_PROMPT)" ] && pass "case $name: has a prompt" || fail "case $name: no CASE_PROMPT"
     for fn in case_setup case_grade case_canned; do have_fn "$fn" && pass "case $name: defines $fn" || fail "case $name: missing $fn"; done
+    ! have_fn case_serve || selftest_serve_lookup "$c" "$t" "$name"
     selftest_one "$c" "$t" "$name" "$role" "$block" good good
     selftest_one "$c" "$t" "$name" "$role" "$block" bad bad
     # case_variants prints one line per extra canned worker: <good|bad> TAB <mode passed to case_canned> TAB <ERE the rejection must match>.
