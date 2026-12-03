@@ -113,6 +113,28 @@ has 'a class that is not a plain name is skipped as unverifiable' "$OUT" 'skippe
 has 'nothing was queued' "$OUT" 'nothing queued'
 check 'unverifiable proposals write no row' "$(queued "$X")" 0
 
+# --- 6b. revert scope: a revert recorded without --commit backs a scope under the scorer's case key --
+V="$T/revert"
+log "$V" v1 "$(finding r2)" "$COMPLETE"
+log "$V" v2 "$(finding r2)" "$COMPLETE"
+FM_HOME="$V" run "$R" record --event revert --class r2 --layer review
+FM_HOME="$V" run "$R" propose --min-cases 2
+has 'propose keys a commit-less revert by its read position' "$OUT" 'evidence: 3 tasks (revert-rec4, v1, v2)'
+FM_HOME="$V" run "$TRIG" v2
+has 'a commit-less revert backs the scope like the scorer counts it' "$OUT" 'queued: class r2 (tasks revert-rec4, v1, v2)'
+check 'the revert-backed class has one row' "$(queued "$V")" 1
+
+# --- 6c. size: ordinary logs past the command-line argument limits still trigger -------------------
+B="$T/bulk"
+log "$B" b1 "$(finding stale-verdict)" "$COMPLETE"
+log "$B" b2 "$(finding stale-verdict)" "$COMPLETE"
+mkdir -p "$B/data/b3"
+awk -v p="$(printf '%0200d' 0)" 'BEGIN { for (i = 0; i < 6000; i++) printf "{\"ts\":%d,\"event\":\"confirmed\",\"id\":\"REV-%d\",\"what\":\"%s\"}\n", i, i, p }' > "$B/data/b3/retro.jsonl"
+check 'the synthetic logs exceed 1 MiB' "$(cat "$B"/data/*/retro.jsonl | wc -c | awk '{ print ($1 > 1048576) ? "yes" : "no" }')" yes
+FM_HOME="$B" run "$TRIG" b2
+check 'logs past 1 MiB still exit 0' "$RC" 0
+has 'logs past 1 MiB still queue a new class' "$OUT" 'queued: class stale-verdict (tasks b1, b2)'
+
 # --- 7. lock: a concurrent or interrupted trigger blocks, it does not double-queue ------------
 L="$T/locked"
 log "$L" k1 "$(finding stale-verdict)" "$COMPLETE"

@@ -45,30 +45,32 @@ trap 'rmdir -- "$lock"' EXIT
 out=$("$RETRO" propose --root "$FM_DATA" --min-cases "$MIN" 2>&1) || die "fm-retro propose failed: $out"
 printf 'fm-self-improve-trigger: task %s complete; ran fm-retro propose --min-cases %s\n' "$task" "$MIN"
 
-# Every record of every log, read like fm-retro does: a task log's records default to their
-# folder's task, misc records are marked and keyed as reverts by commit.
-records=$(
-  for f in "$FM_DATA"/*/retro.jsonl "$FM_DATA/retro/misc.jsonl"; do
-    [ -f "$f" ] || continue
-    misc=false
-    [ "$f" != "$FM_DATA/retro/misc.jsonl" ] || misc=true
-    jq -R -c --arg t "$(basename "$(dirname "$f")")" --argjson misc "$misc" \
-      'fromjson? | select(type == "object") | ._misc = $misc | if $misc then . else .task = (.task // $t) end' "$f"
-  done | jq -s -c .
-) || die 'could not read the retro logs'
-
 # One row per [PROP-n] header: its number, state, class and tasks. The prose is only
 # trusted where the log backs it: a plain class name, its evidence line right after
 # the header, at least MIN distinct plain task ids, each holding a blocking finding or
-# a revert of that class.
-rows=$(jq -r -n --arg out "$out" --argjson recs "$records" --argjson min "$MIN" '
-  def plain: type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$");
-  def key: if ._misc then (if (.commit | type) == "string" then "revert-" + .commit else null end) else .task end;
-  def backs($c; $t): any($recs[]; .class == $c and key == $t
-    and ((.event == "finding" and (.severity == "BLOCKER" or .severity == "IMPORTANT")) or .event == "revert"));
-  def state($c): [$recs[] | select(.event == "improver" and .class == $c) | .outcome] as $o
-    | if any($o[]; . == "handled") then "handled"
-      elif any($o[]; . == "queued" or . == "started") then "in flight" else "new" end;
+# a revert of that class. The proposals and every record arrive on stdin, never as
+# arguments: the logs only grow. Records are read in fm-retro's order with its case key
+# (a misc revert is revert-<commit>, or revert-rec<read position> without a commit).
+rows=$(
+  {
+    printf '%s' "$out" | jq -R -s -c '{proposals: .}'
+    for f in "$FM_DATA"/*/retro.jsonl "$FM_DATA/retro/misc.jsonl"; do
+      [ -f "$f" ] || continue
+      misc=false
+      [ "$f" != "$FM_DATA/retro/misc.jsonl" ] || misc=true
+      jq -R -c --arg t "$(basename "$(dirname "$f")")" --argjson misc "$misc" \
+        'fromjson? | select(type == "object") | ._misc = $misc | if $misc then . else .task = (.task // $t) end' "$f"
+    done
+  } | jq -r -n --argjson min "$MIN" '
+  input.proposals as $out
+  | [inputs] | to_entries | map(.value + {_i: .key}) as $recs
+  | def plain: type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$");
+    def key: if ._misc then "revert-" + (.commit // "rec\(._i)") else .task end;
+    def backs($c; $t): any($recs[]; .class == $c and key == $t
+      and ((.event == "finding" and (.severity == "BLOCKER" or .severity == "IMPORTANT")) or .event == "revert"));
+    def state($c): [$recs[] | select(.event == "improver" and .class == $c) | .outcome] as $o
+      | if any($o[]; . == "handled") then "handled"
+        elif any($o[]; . == "queued" or . == "started") then "in flight" else "new" end;
   ($out | split("\n")) as $l
   | range(0; $l | length) as $i
   | ($l[$i] | capture("^\\[(?<n>PROP-[0-9]+)\\] class (?<c>.*)$")) as $h
@@ -77,7 +79,8 @@ rows=$(jq -r -n --arg out "$out" --argjson recs "$records" --argjson min "$MIN" 
   | if ($h.c | plain) and $e != null and ($ts | length) == ($e.k | tonumber) and ($ts | length) >= $min
        and ($ts | unique | length) == ($ts | length) and all($ts[]; plain and backs($h.c; .))
     then "\($h.n)\t\(state($h.c))\t\($h.c)\t\($ts | join(", "))"
-    else "\($h.n)\tunverifiable" end') || die 'could not read the proposals'
+    else "\($h.n)\tunverifiable" end'
+) || die 'could not read the proposals or the retro logs'
 
 queued=0 seen=$'\n'
 while IFS=$'\t' read -r label state cls tasks; do
@@ -87,7 +90,7 @@ while IFS=$'\t' read -r label state cls tasks; do
     unverifiable) printf 'skipped: [%s] scope not verifiable\n' "$label" ;;
     handled|'in flight') printf 'skipped: class %s %s\n' "$cls" "$state" ;;
     new)
-      detail=$(jq -nc --arg s "$task" --arg ts "$tasks" --argjson min "$MIN" '{source: $s, tasks: ($ts | split(", ")), minCases: $min}')
+      detail=$(printf '%s' "$tasks" | jq -R -s -c --arg s "$task" --argjson min "$MIN" '{source: $s, tasks: split(", "), minCases: $min}')
       "$RETRO" record --event improver --outcome queued --class "$cls" --detail "$detail" >/dev/null \
         || die "could not queue class $cls"
       printf 'queued: class %s (tasks %s)\n' "$cls" "$tasks"
