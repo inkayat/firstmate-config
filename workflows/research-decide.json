@@ -1,9 +1,9 @@
 {
   "$schema": "./workflow.schema.json",
   "name": "research-decide",
-  "version": 1,
+  "version": 2,
   "description": "Research a question from primary sources, turn the findings into options with one recommendation, have the recommendation challenged, and record a decision. Changes no code.",
-  "when": "A question whose answer must become a recorded decision: adopt this library or design, choose between approaches, decide whether to do something at all. Not for a pure question or diagnosis (the researcher, scout or debugger role alone, no workflow) and not for work that changes code.",
+  "when": "A question whose answer must become a recorded decision: adopt this library or design, choose between approaches, decide whether to do something at all. Every hard-to-reverse choice (a migration, a public contract, a dependency or vendor commitment) and every cross-project choice (one that binds more than one project) runs here even when nobody asked for a record, and the human makes its final decision. Not for a pure question or diagnosis (the researcher, scout, debugger or architecture role alone, no workflow) and not for work that changes code.",
   "start": "research",
   "roles": {
     "researcher": "researcher",
@@ -30,7 +30,7 @@
     "research": {
       "kind": "work",
       "role": "researcher",
-      "instruction": "Answer the question from high-trust primary sources: detect the stack and versions first, cite full deep-link URLs, mark anything unfound as UNVERIFIED, and give a confidence per finding. Name missing access instead of faking a source. First line of the report: status: done, status: blocked (a source or access is missing and nothing can substitute) or status: change-direction (the question as framed is wrong or unanswerable, with the evidence). Findings and what would change your mind, not a recommendation.",
+      "instruction": "Gather the question's external evidence from high-trust primary sources (documentation, specifications, upstream source, first-party output); weighing this repository's structure is the options step's work. Detect the stack and versions first, cite full deep-link URLs, mark anything unfound as UNVERIFIED, and give a confidence per finding. Name missing access instead of faking a source. First line of the report: status: done, status: blocked (a source or access is missing and nothing can substitute) or status: change-direction (the question as framed is wrong or unanswerable, with the evidence). Findings and what would change your mind, not a recommendation.",
       "input": [
         {
           "name": "task",
@@ -52,7 +52,7 @@
     "options": {
       "kind": "work",
       "role": "architect",
-      "instruction": "When an amendment input is present, rework the options to exactly what it says and no more. From the research report, give at most three options, each with cost, what it buys, what it forecloses and what must be true for it to be right; recommend one and say why the others lose; derive 3 to 6 gradeable criteria before comparing. State the decision as a bet where no outside judge can falsify it, with the cheapest test. If a feedback input is present it is the challenge that failed: answer each id. First line of the report: status: done, status: blocked or status: change-direction.",
+      "instruction": "You own this repository's structure as the decision touches it (boundaries, ownership, dependency direction); the research report is the external evidence. When an amendment input is present, rework the options to exactly what it says and no more. From the research report, give at most three options, each with cost, what it buys, what it forecloses and what must be true for it to be right; recommend one and say why the others lose; derive 3 to 6 gradeable criteria before comparing. State the decision as a bet where no outside judge can falsify it, with the cheapest test. If a feedback input is present it is the challenge that failed: answer each id. First line of the report: status: done, status: blocked or status: change-direction.",
       "input": [
         {
           "name": "task",
@@ -133,6 +133,7 @@
       "kind": "decision",
       "question": "Record the decision on the recommendation: adopt, amend, reject or escalate?",
       "criteria": [
+        "A hard-to-reverse or cross-project decision is the human's: put the recommendation and the challenge to the captain and record only the captain's stated choice, quoted in the reason. Never adopt, amend or reject it on your own judgment; without the captain's choice, escalate.",
         "adopt: the recommendation survived the challenge, answers the question the task asked, and stays within the authority and cost the captain granted. Record what was decided and why.",
         "amend: the direction is right but the options need rework: say exactly what changes (the options step runs again, at most three times).",
         "reject: the recommendation is wrong or not worth doing: the task closes with the reason.",

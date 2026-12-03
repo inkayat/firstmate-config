@@ -10,7 +10,7 @@
   },
   "exceptions": {
     "trivial-chore": "A trivial or mechanical change fully specified in the brief (a rename, a one-file edit, a format pass, a listed fact): the chore role, or the narrowest fitting role, one worker.",
-    "question-or-diagnosis": "A pure question, research or diagnosis that changes no code and records no decision: the researcher, scout, debugger or architecture role alone, reported to the captain.",
+    "question-or-diagnosis": "A pure question, research or diagnosis that changes no code, records no decision and settles no hard-to-reverse or cross-project choice (that is the decision kind): one read-only role alone, reported to the captain - the researcher for external evidence, the architecture role for this repository's structure (a judgment on boundaries, ownership or dependency direction), the debugger for a diagnosis, or the scout for facts only (where something is and what it does as written; never options, judgments or recommendations). A reasoning profile (a dispatch category, model or effort) is never a role.",
     "captain-none": "The captain explicitly chose no workflow for this task: record the stated choice."
   },
   "kinds": {
@@ -42,7 +42,7 @@
     "decision": {
       "workflow": "research-decide",
       "changesCode": false,
-      "meaning": "research that must end in a recorded decision (adopt, amend, reject); changes no code"
+      "meaning": "research that must end in a recorded decision (adopt, amend, reject), and every hard-to-reverse or cross-project choice even when nobody asked for a record: the human makes the final decision on those; changes no code"
     },
     "trivial": {
       "exception": "trivial-chore",
@@ -52,7 +52,7 @@
     "question": {
       "exception": "question-or-diagnosis",
       "changesCode": false,
-      "meaning": "a pure question, research or diagnosis that changes no code and records no decision"
+      "meaning": "a pure question, research or diagnosis that changes no code, records no decision and settles no hard-to-reverse or cross-project choice"
     },
     "docs": {
       "outOfScope": "the forcing rule covers code-changing tasks; a documentation-only change alters no behavior, so it runs no workflow (the technical-writer role, or the narrowest fitting role, one worker). A change to role, skill, workflow or policy Markdown that defines agent behavior is configuration, not documentation: use feature or refactor.",

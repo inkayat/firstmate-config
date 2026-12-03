@@ -376,7 +376,7 @@ workflow ([primary policy §7](firstmate/policy/7-completion.md)).
 | [`bug-fix`](workflows/bug-fix.json) | diagnose, failing regression test by another worker, fix without touching it |
 | [`refactor`](workflows/refactor.json) | one behavior-preserving change shown by the same checks before and after |
 | [`ui-build-verify-review`](workflows/ui-build-verify-review.json) | a browser-visible change: real-browser verification before review |
-| [`research-decide`](workflows/research-decide.json) | research, options with one recommendation, a challenge, a recorded decision |
+| [`research-decide`](workflows/research-decide.json) | research, options with one recommendation, a challenge, a recorded decision; every hard-to-reverse or cross-project choice, with the human making the final decision |
 
 The code-changing workflows apply Anthropic's
 [code review](https://claude.dev/blog/solving-code-review-at-anthropic/) and

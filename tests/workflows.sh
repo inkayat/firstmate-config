@@ -582,7 +582,7 @@ cp "$WF/build-test-review.json" "$WF/research-decide.json" "$T/wfroot-missing-sh
 out=$(FM_WORKFLOWS_ROOT="$T/wfroot-missing-shared" "$W" validate build-test-review research-decide 2>&1); rc=$?
 check 'validate rejects a code-review workflow without the shared definition' "$rc" 1
 has 'validate names the missing shared definition' "$out" 'shared/code-review.json'
-has 'validate still accepts a standalone workflow in the same directory' "$out" 'research-decide.json (v1, 5 steps'
+has 'validate still accepts a standalone workflow in the same directory' "$out" 'research-decide.json (v2, 5 steps'
 # The shared file must contain one object, not a stream or an array of objects.
 shared_root="$T/wfroot-missing-shared"
 mkdir -p "$shared_root/shared"
@@ -1144,9 +1144,11 @@ RD=research-decide
 st=$S/i/research.json
 adv $RD "$st" --task 'TASK-RD'
 check '3k: research-decide starts with the researcher' "$(o '"\(.step) \(.roleName)"')" 'research researcher'
+has '3k: the researcher is asked for the external evidence' "$(o .spec)" 'external evidence'
 printf 'status: done\nfindings...\n' > "$T/research.md"; printf 'status: done\noptions...\n' > "$T/options.md"
 adv $RD "$st" --outcome done --report "$T/research.md"
 check '3k: research -> options by the architecture role' "$(o '"\(.step) \(.roleName)"')" 'options architecture'
+has '3k: the architect owns the structure of this repository' "$(o .spec)" "this repository's structure"
 adv $RD "$st" --outcome done --report "$T/options.md"
 check '3k: options -> challenge by tenth-man, a verdict step' "$(o '"\(.step) \(.roleName) \(.output)"')" 'challenge tenth-man verdict'
 report "$T/ch-fail.md" FAIL 'C-1:IMPORTANT:the recommendation ignores the migration cost' ; sed -i.bak 's/"commit": "bbbbbbb",//' "$T/ch-fail.md"; rm -f "$T/ch-fail.md.bak"
@@ -1155,6 +1157,8 @@ check '3k: a failed challenge sends the options back (loop refine)' "$(o '"\(.st
 adv $RD "$st" --outcome done --report "$T/options.md"
 report "$T/ch-pass.md" PASS; adv $RD "$st" --report "$T/ch-pass.md"
 check '3k: a passed challenge -> a decision for the orchestrator' "$(o '"\(.step) \(.kind) \(.decision.choices | join(","))"')" 'decide decision adopt,amend,reject,escalate'
+has '3k: a hard-to-reverse or cross-project decision is left to the human' "$(o .spec)" 'hard-to-reverse or cross-project decision is the human'
+has "3k: ... the orchestrator records only the captain's stated choice" "$(o .spec)" "record only the captain's stated choice"
 adv $RD "$st" --decide adopt --reason 'survived the challenge; within the authority granted'
 check '3k: adopt -> complete (no code changed, no delivery)' "$(o .status)" complete
 st=$S/i/research3.json
@@ -1424,8 +1428,17 @@ check '7: a bugfix resolves to bug-fix' "$("$W" select bugfix --delivery local-o
 check '7: a refactor resolves to refactor' "$("$W" select refactor --delivery direct-pr | head -1)" 'workflow: refactor'
 check '7: a UI change resolves to ui-build-verify-review' "$("$W" select ui --delivery direct-pr | head -1)" 'workflow: ui-build-verify-review'
 check '7: a decision resolves to research-decide' "$("$W" select decision | head -1)" 'workflow: research-decide'
+out=$("$W" select decision)
+has '7: every hard-to-reverse or cross-project choice is a decision' "$out" 'every hard-to-reverse or cross-project choice'
+has '7: ... whose final decision is the human' "$out" 'the human makes the final decision'
 check '7: a trivial chore is the first exception' "$("$W" select trivial | head -1 | cut -d' ' -f1-2)" 'none: trivial-chore'
 check '7: a pure question is the second exception' "$("$W" select question | head -1 | cut -d' ' -f1-2)" 'none: question-or-diagnosis'
+out=$("$W" select question)
+has '7: a question never settles a hard-to-reverse or cross-project choice' "$out" 'settles no hard-to-reverse or cross-project choice'
+has '7: ... external evidence goes to the researcher' "$out" 'the researcher for external evidence'
+has "7: ... this repository's structure to architecture" "$out" "the architecture role for this repository's structure"
+has '7: ... the scout only gathers facts' "$out" 'the scout for facts only'
+has '7: ... and a reasoning profile is never the role' "$out" 'A reasoning profile (a dispatch category, model or effort) is never a role'
 check '7: an explicit captain choice of none is the third exception, and states the choice' "$("$W" select feature --none 'captain chose no workflow' | head -1)" 'none: captain-none - captain chose no workflow'
 out=$("$W" select feature 2>&1); rc=$?
 check '7: a code-changing kind that runs a workflow is refused without --delivery' "$rc" 2
@@ -1461,5 +1474,8 @@ has '7: the table prints every kind' "$("$W" select)" 'feature-unclear: workflow
 for exc in trivial-chore question-or-diagnosis captain-none; do has "policy section 8 names the exception $exc" "$POL" "\`$exc\`"; done
 has 'policy section 8 states the forcing rule' "$POL" 'MUST run a workflow'
 has 'policy section 8 resolves the workflow with bin/fm-workflow select' "$POL" 'bin/fm-workflow select'
+has 'policy section 8 sends every hard-to-reverse or cross-project choice to research-decide' "$(tr -s ' \n' ' ' < "$FIX_SRC/firstmate/policy/8-workflows.md")" 'every hard-to-reverse or cross-project choice'
+has 'policy section 3 never takes a reasoning profile for a role' "$(tr -s ' \n' ' ' < "$FIX_SRC/firstmate/policy/3-routing.md")" 'A reasoning profile (a dispatch category, model or effort) is never a role'
+has 'policy section 4 keeps the scout to facts' "$(tr -s ' \n' ' ' < "$FIX_SRC/firstmate/policy/4-roles.md")" 'Facts only'
 
 finish
