@@ -131,6 +131,71 @@
       "why": "openai-codex/gpt-6.2-sol on Pi is REVIEW's cross-family second reviewer, reached for only when the critical case above genuinely needs an independent, differently-sourced check in addition to the Opus 5.5 primary review, never as a routine substitute for it."
     },
     {
+      "category": "REVIEW",
+      "workflow_assignment": "qa",
+      "when": "a workflow round whose resolved assignment is qa (bin/fm-workflow next reports assignment.role qa and its spec says `Workflow assignment: qa`), verifying a bounded change as the first REVIEW rule above describes. The assignment binds, never the task wording or the role that fills it. If the change is substantive, that is the substantive workflow-qa rule below instead; if it is critical or high-consequence, the critical workflow-qa rule below.",
+      "use": [
+        {
+          "harness": "omp",
+          "model": "anthropic/claude-sonnet-5-5",
+          "effort": "high"
+        }
+      ],
+      "why": "Workflow QA stays on Claude, at the bounded REVIEW rule's own model and effort. One candidate, so no quota pick can cross families: if it cannot run, the round is reported blocked, never routed to an unbound rule, another family or the default."
+    },
+    {
+      "category": "REVIEW",
+      "workflow_assignment": "qa",
+      "when": "the same workflow qa round above (`Workflow assignment: qa`), specifically when the change under verification is substantive as the substantive REVIEW rule above defines it. A separate, more specific rule, not a quota-resolved peer; if uncertain between this and bounded workflow qa, prefer Opus 5.5.",
+      "use": [
+        {
+          "harness": "omp",
+          "model": "anthropic/claude-opus-5-5",
+          "effort": "high"
+        }
+      ],
+      "why": "Workflow QA stays on Claude, at the substantive REVIEW rule's own model and effort. One candidate: if it cannot run, the round is reported blocked, never routed across families."
+    },
+    {
+      "category": "REVIEW",
+      "workflow_assignment": "qa",
+      "when": "the same workflow qa round above (`Workflow assignment: qa`), specifically when the change under verification is critical or high-consequence as the critical REVIEW rule above defines it. A separate, more specific rule, not a quota-resolved peer: pick it only when the stakes genuinely warrant it.",
+      "use": [
+        {
+          "harness": "omp",
+          "model": "anthropic/claude-opus-5-5",
+          "effort": "xhigh"
+        }
+      ],
+      "why": "Workflow QA stays on Claude, at the critical REVIEW rule's own model and effort. One candidate: if it cannot run, the round is reported blocked, never routed across families or to lower effort."
+    },
+    {
+      "category": "REVIEW",
+      "workflow_assignment": "reviewer",
+      "when": "a workflow round whose resolved assignment is reviewer (bin/fm-workflow next reports assignment.role reviewer and its spec says `Workflow assignment: reviewer`), reviewing a bounded or substantive change as the first two REVIEW rules above describe. The assignment binds, never the task wording or the role that fills it. If the change is critical or high-consequence, that is the critical workflow-reviewer rule below instead.",
+      "use": [
+        {
+          "harness": "pi",
+          "model": "openai-codex/gpt-6.2-sol",
+          "effort": "high"
+        }
+      ],
+      "why": "Workflow code review runs on GPT-6.2 Sol, through REVIEW's existing Pi Sol route, so the reviewer's family and harness differ from the Claude implementer's. One candidate: if it cannot run, the round is reported blocked, never routed to a Claude REVIEW rule or the default."
+    },
+    {
+      "category": "REVIEW",
+      "workflow_assignment": "reviewer",
+      "when": "the same workflow reviewer round above (`Workflow assignment: reviewer`), specifically when the change under review is critical or high-consequence as the critical REVIEW rule above defines it. A separate, more specific rule, not a quota-resolved peer: pick it only when the stakes genuinely warrant it.",
+      "use": [
+        {
+          "harness": "pi",
+          "model": "openai-codex/gpt-6.2-sol",
+          "effort": "xhigh"
+        }
+      ],
+      "why": "Critical workflow code review keeps GPT-6.2 Sol at the critical tier's xhigh effort. One candidate: if it cannot run, the round is reported blocked, never routed across families or to lower effort."
+    },
+    {
       "category": "ARCHITECTURE",
       "when": "structural decisions with real blast radius: a system or module boundary, an API or domain boundary, a data model, a migration shape, or any ambiguous design with long-term consequences. Use role architecture. If the deliverable is approval or risk-flagging of someone else's proposal rather than an independent structural recommendation, that is REVIEW instead; if the trigger is a hard-to-diagnose bug or subtle reasoning problem rather than a forward design decision, that is DEEP instead. If the decision is very difficult - unusually high stakes or unusually deep ambiguity - that is the very-difficult-ARCHITECTURE rule below instead.",
       "use": [
@@ -165,6 +230,32 @@
         }
       ],
       "why": "openai-codex/gpt-6.2-astra on Pi at high is reached for only on this narrowest, most consequential tier of architecture decision, once Opus 5.5 at xhigh above is not enough. Astra stays limited to this and this configuration's other genuinely exceptional lanes; it is never a routine architecture default."
+    },
+    {
+      "category": "ARCHITECTURE",
+      "workflow_assignment": "architect",
+      "when": "a workflow round whose resolved assignment is architect (bin/fm-workflow next reports assignment.role architect and its spec says `Workflow assignment: architect`), giving the structural options and recommendation the first ARCHITECTURE rule above describes. The assignment binds, never the task wording or the role that fills it. If the decision is very difficult, that is the very-difficult workflow-architect rule below instead.",
+      "use": [
+        {
+          "harness": "pi",
+          "model": "openai-codex/gpt-6.2-astra",
+          "effort": "high"
+        }
+      ],
+      "why": "Workflow architecture decisions run on GPT-6.2 Astra through ARCHITECTURE's existing Pi route; TENTH-MAN's rule for OpenAI-authored work keeps the challenger on the other family. One candidate: if it cannot run, the round is reported blocked, never routed to an Opus ARCHITECTURE rule or the default."
+    },
+    {
+      "category": "ARCHITECTURE",
+      "workflow_assignment": "architect",
+      "when": "the same workflow architect round above (`Workflow assignment: architect`), specifically when the decision is very difficult as the very-difficult ARCHITECTURE rule above defines it. A separate, more specific rule, not a quota-resolved peer: pick it only when that condition genuinely applies.",
+      "use": [
+        {
+          "harness": "pi",
+          "model": "openai-codex/gpt-6.2-astra",
+          "effort": "xhigh"
+        }
+      ],
+      "why": "A very difficult workflow architecture decision keeps GPT-6.2 Astra on Pi at the very-difficult tier's xhigh effort. One candidate: if it cannot run, the round is reported blocked, never routed across families or to lower effort."
     },
     {
       "category": "TENTH-MAN",
@@ -237,6 +328,32 @@
       "why": "Opus 5.5 at high effort is the Opus-biased route for substantive implementation - \"substantive\" as primary-policy.md section 3 defines it for model choice. GPT-6.2 Sol at the same high effort on OMP is this rule's GPT alternative, listed after Opus 5.5 in the same use array for FirstMate's quota-array procedure. Bounded work stays on Sonnet 5.5 above; broad multi-file execution is IMPLEMENT-LARGE."
     },
     {
+      "category": "IMPLEMENT",
+      "workflow_assignment": "implementer",
+      "when": "a workflow round whose resolved assignment is implementer (bin/fm-workflow next reports assignment.role implementer and its spec says `Workflow assignment: implementer`), for the bounded work the first IMPLEMENT rule above describes. The assignment binds, never the task wording or the role that fills it. If the change is substantive, that is the substantive workflow-implementer rule below instead; broad multi-file work is IMPLEMENT-LARGE's workflow-implementer rules.",
+      "use": [
+        {
+          "harness": "omp",
+          "model": "anthropic/claude-sonnet-5-5",
+          "effort": "high"
+        }
+      ],
+      "why": "Workflow implementation stays on Claude: the bounded rule's Claude candidate without its GPT alternative. One candidate, so no quota pick can cross families: if it cannot run, the round is reported blocked, never routed to an unbound rule, another family or the default."
+    },
+    {
+      "category": "IMPLEMENT",
+      "workflow_assignment": "implementer",
+      "when": "the same workflow implementer round above (`Workflow assignment: implementer`), specifically when the change is substantive as the substantive IMPLEMENT rule above defines it. A separate, more specific rule, not a quota-resolved peer; if uncertain between this and bounded workflow implementation, prefer Opus 5.5.",
+      "use": [
+        {
+          "harness": "omp",
+          "model": "anthropic/claude-opus-5-5",
+          "effort": "high"
+        }
+      ],
+      "why": "Workflow implementation stays on Claude: the substantive rule's Opus 5.5 candidate without its GPT alternative. One candidate: if it cannot run, the round is reported blocked, never routed across families."
+    },
+    {
       "category": "IMPLEMENT-LARGE",
       "when": "broad multi-file or long-horizon implementation where the direction is mostly already known - more files than IMPLEMENT, but not an unsettled reasoning problem. If the change is small enough to hold in your head, that is IMPLEMENT instead; if the difficulty is in figuring out what is wrong or what is true rather than in the amount of settled work to do, that is DEEP instead.",
       "use": [
@@ -269,6 +386,32 @@
         }
       ],
       "why": "Opus 5.5 at xhigh is reserved for large execution where per-step reasoning, not throughput, is the limiting factor; ordinary broad execution stays at high effort above. GPT-6.2 Sol at the same xhigh effort on OMP is this rule's GPT alternative, listed after Opus 5.5 in the same use array for FirstMate's quota-array procedure; Astra stays out of this rule."
+    },
+    {
+      "category": "IMPLEMENT-LARGE",
+      "workflow_assignment": "implementer",
+      "when": "a workflow round whose resolved assignment is implementer (bin/fm-workflow next reports assignment.role implementer and its spec says `Workflow assignment: implementer`), for the broad, mostly-settled work the first IMPLEMENT-LARGE rule above describes. The assignment binds, never the task wording or the role that fills it. If the execution is reasoning-heavy, that is the reasoning-heavy workflow-implementer rule below instead.",
+      "use": [
+        {
+          "harness": "omp",
+          "model": "anthropic/claude-opus-5-5",
+          "effort": "high"
+        }
+      ],
+      "why": "Workflow implementation stays on Claude: this rule's Opus 5.5 candidate without its GPT alternative. One candidate: if it cannot run, the round is reported blocked, never routed across families."
+    },
+    {
+      "category": "IMPLEMENT-LARGE",
+      "workflow_assignment": "implementer",
+      "when": "the same broad workflow implementer round above (`Workflow assignment: implementer`), specifically when the execution is reasoning-heavy as the reasoning-heavy IMPLEMENT-LARGE rule above defines it. A separate, more specific rule, not a quota-resolved peer: do not pick it just because many files are touched.",
+      "use": [
+        {
+          "harness": "omp",
+          "model": "anthropic/claude-opus-5-5",
+          "effort": "xhigh"
+        }
+      ],
+      "why": "Workflow implementation stays on Claude: the reasoning-heavy rule's Opus 5.5 xhigh candidate without its GPT alternative. One candidate: if it cannot run, the round is reported blocked, never routed across families or to lower effort."
     },
     {
       "category": "DEEP",

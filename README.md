@@ -233,7 +233,9 @@ End the old Captain session and all its workers before activation; start a new
 and a DEFAULT catch-all. Substantive work prefers Opus 5.5, bounded work may use
 Sonnet 5.5, and trivial work uses Haiku/Luna. GPT-6.2 Sol supplies cross-family
 routes and implementation alternatives; Astra is reserved for narrow worker
-escalations. Explicit Captain choices can override the profile.
+escalations. Inside a workflow, rules bound to the round's assignment keep the
+implementer and QA on Claude, the code reviewer on GPT-6.2 Sol and the
+architect on Astra. Explicit Captain choices can override the profile.
 
 Do not maintain a second routing table here: use the full `when`/`why` conditions
 in the profile and [primary policy §3](firstmate/policy/3-routing.md).
