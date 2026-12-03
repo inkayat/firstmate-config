@@ -64,6 +64,10 @@ fresh_cfg; sed -i.bak 's/^  - bash$/  - bash\n  - task/' "$CFG/roles/scout/ROLE.
 out=$("$R" eval patterns --config-root "$CFG" 2>&1); rc=$?
 check '2: a leaf role that gains the task tool fails the eval' "$rc" 1
 has '2: ... and names pattern P-014' "$out" 'FAIL - P-014'
+fresh_cfg; sed -i.bak '/^  - task$/d' "$CFG/roles/planner/ROLE.md"; rm -f "$CFG/roles/planner/ROLE.md.bak"
+out=$("$R" eval patterns --config-root "$CFG" 2>&1); rc=$?
+check '2: a spawning role that loses the task tool fails the eval' "$rc" 1
+has '2: ... and names pattern P-014' "$out" 'FAIL - P-014'
 fresh_cfg; sed -i.bak 's/^  - bash$/  - bash\n  - edit/' "$CFG/roles/improver/ROLE.md"; rm -f "$CFG/roles/improver/ROLE.md.bak"
 out=$("$R" eval patterns --config-root "$CFG" 2>&1); rc=$?
 check '2: an improver that gains the edit tool fails the eval' "$rc" 1

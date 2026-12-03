@@ -291,8 +291,8 @@
         },
         {
           "kind": "role-frontmatter",
-          "role": "lead",
-          "jq": "((.tools | index(\"task\")) != null) and ((.spawns | length) > 0) and ((.spawns | index(\"fm-lead\")) == null)"
+          "role": "planner",
+          "jq": "((.tools | index(\"task\")) != null) and ((.spawns | length) > 0) and ((.spawns | index(\"fm-planner\")) == null)"
         }
       ]
     },
