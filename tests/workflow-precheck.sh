@@ -436,6 +436,12 @@ pass_runner() {
   chmod +x "$runner"
 }
 no_runner() { rm -f -- "$HOME/.local/libexec/firstmate-precheck-vz"; }
+# Receipts that pass only lint: any other declared check gets no result (NOT_RUN).
+lint_only_runner() {
+  local runner="$HOME/.local/libexec/firstmate-precheck-vz"
+  printf '%s\n' '#!/bin/sh' 'cat >/dev/null' "printf '%s\\n' '{\"lint\":\"PASS\"}'" > "$runner"
+  chmod +x "$runner"
+}
 # A trusted frozen-core authority on main, under the topic.
 frozen_authority() {
   on_main 'frozen-core authority' firstmate/frozen-core.json \
@@ -639,6 +645,48 @@ topic notes'
   OUT=$(next --prepare-delivery)
   has 'untested row 1: the disclosure reports the fresh test judgment' "$(view .spec)" 'Judged on this head: qa, ship.'
 
+  setup tier-fast-untested
+  on_main 'fast test, ship lint only' .firstmate/precheck.json \
+    '{"checks":{"test":["fixture-test"]},"shipChecks":{"lint":["fixture-ship-lint"]}}'
+  g rebase -q "$MAIN"
+  BASE=$MAIN
+  pass_to_ship_lag on_main 'unrelated upstream' unrelated.txt 'unrelated upstream'
+  rebase_onto_main
+  lint_only_runner
+  implement "$MAIN"
+  pass_runner
+  expect 'fast NOT_RUN: a passing ship receipt alone is not test evidence' \
+    '[.deterministic.tier.row,.deterministic.tier.tested,.step] | join(" ")' '1 false qa'
+  check 'fast NOT_RUN: QA is sent only the declared checks without passing evidence' \
+    "$(jq -r '.deterministic.tier.testsRequired | map("\(.kind):\(.check):\(.status)") | join(",")' "$S")" 'fast:test:NOT_RUN'
+  has 'fast NOT_RUN: the QA handoff names the required check' "$(view .spec)" 'fixture-test'
+  lacks 'fast NOT_RUN: a check that already passed is not dispatched again' "$(view .spec)" 'fixture-ship-lint'
+  check 'fast NOT_RUN: neither QA nor ship is carried' "$(carried)" 'classify review'
+
+  setup tier-parallel-untested fm/ parallel
+  implement "$BASE"
+  OLD=$HEAD
+  classify
+  judge_member review
+  on_main 'upstream appends to a PR path' app.txt "$APP_LINES
+ten-upstream"
+  judge_member qa
+  rebase_onto_main
+  no_runner
+  implement "$MAIN"
+  pass_runner
+  classify
+  expect 'parallel test-only reentry: QA runs alone, without the review fork' \
+    '[.deterministic.tier.row,.step,(.fork == null)] | join(" ")' '2 qa true'
+  has 'parallel test-only reentry: QA is told it is a test-only reentry' "$(view .spec)" 'test-only reentry'
+  claim_member qa
+  write_verdict "$HEAD" PASS
+  record_member
+  expect 'parallel test-only reentry: the overlap review follows the QA pass, still without a fork' \
+    '[.step,(.fork == null)] | join(" ")' 'review true'
+  has 'parallel test-only reentry: the reviewer is told QA passed only after it did' "$(view .spec)" \
+    'QA ran the tests again on this head and passed'
+
   setup tier-frozen
   frozen_authority
   pass_to_ship_lag on_main 'upstream gate change' bin/gate.sh 'gate'
@@ -783,7 +831,7 @@ ten-upstream"
   mkdir -p "$T/tier-retro"
   cp -R "$T/data"/tier-* "$T/tier-retro/"
   has 'retro reports rebase tiers, including checker fallbacks and rises' "$("$FIX_SRC/bin/fm-retro" report --root "$T/tier-retro")" \
-    'rebase tiers: row 1 3, row 2 8, row 3 3, full path 5 (checker fallback 2); classification rose 3'
+    'rebase tiers: row 1 4, row 2 9, row 3 3, full path 5 (checker fallback 2); classification rose 3'
 }
 
 # --- the merge ask: exact head, live target and hosted CI ---------------------

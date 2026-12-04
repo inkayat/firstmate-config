@@ -327,9 +327,13 @@ precheck_apply_tier() { # stdin: proposed state; <previous state> <tier> <target
         elif $fast_fail then demote("an isolated fast check failed on the rebased head, so independent QA judges it")
         elif $tip != $nb then demote("the target moved to \($tip) during the rebase")
         else . end) as $t
-    # NOT_RUN is not evidence: only receipts passing every declared check on this head are tests.
-    | ($receipt != null and $receipt.head == $nh and $receipt.eligible == true
-        and all($receipt.results[] | select(.argv != null); .status == "PASS")) as $tested
+    # NOT_RUN is not evidence: the new head is tested only when both its fast and its
+    # ship receipts exist and every check either declares passed there.
+    | ([$receipt, .deterministic.checks] | map(select(. != null and .head == $nh))) as $receipts
+    | ([$receipts[] | (if .mode == "ship" then "ship" else "fast" end) as $kind | .results | to_entries[]
+        | select(.value.argv != null) | {kind:$kind, check:.key, status:.value.status, argv:.value.argv}
+          + (if .value.reason then {reason:.value.reason} else {} end)]) as $declared
+    | (($receipts | length) == 2 and ($declared | length) > 0 and all($declared[]; .status == "PASS")) as $tested
     | (if $tested then ["qa"] else [] end) as $tests
     | (["review", "verify-review", "security", "verify-security"] + (if $tested then ["ship"] else [] end)) as $judged_later
     | (if $t.row == 1 then ["classify"] + $tests + ["ui-verify"] + $judged_later
@@ -343,7 +347,9 @@ precheck_apply_tier() { # stdin: proposed state; <previous state> <tier> <target
        | map(.value + {commit:$nh, base:$nb, carried:{from:(.value.carried.from // $oh), fromBase:(.value.carried.fromBase // $ob),
                                                      row:$t.row, record:$record}})) as $carried
     | .deterministic.tier = ($t
-        + (if $t.row < 4 then {tested:$tested} + (if $tested then {} else {rerunTests:"qa"} end) else {} end)
+        + (if $t.row < 4 then {tested:$tested}
+             + (if $tested then {} else {rerunTests:"qa", testsRequired:[$declared[] | select(.status != "PASS")]} end)
+           else {} end)
         + (if $t.row == 2 or $t.row == 3 then {previous:($old.attrs | {tier, security, commit})} else {} end))
     | .emit += [{event:"rebase-tier", step:$old.current, run:$old.runs[$old.current], commit:$nh,
                  detail:(.deterministic.tier + {carried:[$carried[].step]})}]

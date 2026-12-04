@@ -112,10 +112,14 @@ history entry is bound to the exact new head and keeps the original judge,
 run and report under `carried` (`from` and `fromBase`: the head and base the
 judge actually judged, unchanged across repeated carries; `row`; `record`).
 The verification stamp marks it as carried and not rerun. QA and ship are
-carried only when the new head's isolated receipts show every declared check
-passing (`tested`); `NOT_RUN` is not evidence. Otherwise QA runs the project
-tests on the exact new head (`rerunTests`) and judges whose verdicts were
-carried are passed over after it, while ship judges the new head. Every test or
+carried only when the new head has both its fast and its ship receipt and every
+check either one declares passed (`tested`); `NOT_RUN` is not evidence, and a
+passing ship receipt does not cover a fast check that did not run. Otherwise QA
+reenters for tests only (`rerunTests`): it runs alone, never in the parallel
+review fork, and is sent the declared checks that lack a passing receipt
+(`testsRequired`). Judges whose verdicts were carried are passed over after its
+pass, a row-2 reviewer is told QA passed only once it has, and ship judges the
+new head. Every test or
 CI failure returns to the implementer. For rows 1 and 3 the delivery and the merge ask carry a
 disclosure built from the recorded history of the exact head: the verdicts
 actually carried and the head they were judged on, the judgments made on this
