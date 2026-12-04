@@ -2,18 +2,23 @@
 # fm-self-improve-trigger - the self-improvement entry point at a workflow's completion.
 # Run once for a task whose workflow completed (its retro log holds the engine's
 # `complete` record). It runs `fm-retro propose --min-cases 2` and queues one improver
-# row per class proposal that is new and whose class and tasks the retro log backs.
-# A queue row is an `improver` record with outcome `queued` in the misc retro log: a
-# request for one improver task, scoped to that class and those tasks. It approves,
-# applies, admits or merges nothing. A class already queued or started (in flight) or
-# handled is never queued again. Proposals other than [PROP-n] class blocks are not queued.
+# row per class proposal whose class and tasks the retro log backs and whose ledger state
+# (bin/fm-self-improve-ledger) lets it in: a new pattern, or one whose earlier improver
+# run recorded nothing; a rejected one after 2 new cases since the rejection; a merged
+# one that recurred after the merge, marking that proposal `ineffective` (the fix did not
+# work). A proposed pattern is in flight and skipped. A queue row is an `improver` record
+# with outcome `queued` in the misc retro log: a request for one improver task, scoped to
+# that class and those tasks. The same completion never queues a pattern twice. It
+# approves, applies, admits or merges nothing. Proposals other than [PROP-n] class blocks
+# are not queued.
 #
 # Usage:
 #   $FM_CONFIG_ROOT/bin/fm-self-improve-trigger <task-id>
 #       Prints `queued: class <c> (tasks <a>, <b>)` per new row, `skipped: ...` per
 #       proposal not queued, and `nothing queued` when no row was written. Exit 0 also
-#       when nothing is queued, 1 on a refusal (before any write: task not complete, lock
-#       held, a log unreadable, a malformed queue-log line; or propose or record failed), 2 on usage.
+#       when nothing is queued, 1 on a refusal (before any write: inside a task session,
+#       task not complete, lock held, a log unreadable, a malformed queue-log line; or
+#       propose or a write failed), 2 on usage.
 #
 # Needs bash and jq. No network and no scheduler: it runs only when invoked.
 set -u
@@ -25,64 +30,66 @@ while [ -L "$self" ]; do
 done
 SELF_ROOT="$(cd "$(dirname "$self")/.." && pwd -P)"
 RETRO="$SELF_ROOT/bin/fm-retro"
-FM_DATA="${FM_HOME:-$HOME/.firstmate}/data"
 MIN=2
 
 die() { printf 'fm-self-improve-trigger: %s\n' "$*" >&2; exit 1; }
 [ "$#" -eq 1 ] || { sed -n '/^# Usage:/,/^# Needs bash/p' "$self" | sed 's/^# \{0,1\}//' | sed '$d' >&2; exit 2; }
 command -v jq >/dev/null 2>&1 || die 'jq is required'
+# shellcheck source=bin/fm-self-improve-lib.sh
+. "$SELF_ROOT/bin/fm-self-improve-lib.sh"
 
 task=$1
 case $task in ''|*/*|.*) die "task id must be non-empty, without '/' and not start with '.': $task" ;; esac
 [ -f "$FM_DATA/$task/retro.jsonl" ] || die "no retro log for task $task under $FM_DATA"
-jq -R 'fromjson? | select(type == "object" and .event == "complete")' "$FM_DATA/$task/retro.jsonl" | grep -q . \
-  || die "task $task has no complete record; run this only after its workflow completed"
+# the completion is the line of the task's last `complete` record: a replay finds its rows
+line=$(jq -R -n '[inputs | try fromjson catch null] | to_entries | map(select(.value | type == "object" and .event == "complete")) | last | .key // empty' "$FM_DATA/$task/retro.jsonl")
+[ -n "$line" ] || die "task $task has no complete record; run this only after its workflow completed"
+completion="$task#$((line + 1))"
 
-lock="$FM_DATA/.improver-trigger.lock"
-mkdir "$lock" 2>/dev/null || die "cannot claim $lock; another trigger is running or was interrupted, resolve it before retrying"
-trap 'rmdir -- "$lock"' EXIT
-
-# The dedup state is read from these logs, so a log that cannot be read, or a malformed
-# line in the queue log (where improver records live), stops the run before any write.
-# Junk lines in a task log are skipped, as fm-retro skips them.
-for f in "$FM_DATA"/*/retro.jsonl "$FM_DATA/retro/misc.jsonl"; do
+si_claim
+# The cases are read from the task logs, so a log that cannot be read stops the run before
+# any write. Junk lines in a task log are skipped, as fm-retro skips them.
+for f in "$FM_DATA"/*/retro.jsonl; do
   [ -e "$f" ] || continue
   [ -f "$f" ] && [ -r "$f" ] || die "cannot read $f; nothing was queued"
 done
-[ ! -e "$FM_DATA/retro/misc.jsonl" ] \
-  || jq -R -n -e '[inputs | select(test("\\S")) | (try fromjson catch null) | type == "object"] | all' "$FM_DATA/retro/misc.jsonl" >/dev/null \
-  || die "malformed line in $FM_DATA/retro/misc.jsonl, the queue log; nothing was queued"
 
 out=$("$RETRO" propose --root "$FM_DATA" --min-cases "$MIN" 2>&1) || die "fm-retro propose failed: $out"
 printf 'fm-self-improve-trigger: task %s complete; ran fm-retro propose --min-cases %s\n' "$task" "$MIN"
 
-# One row per [PROP-n] header: its number, state, class and tasks. The prose is only
-# trusted where the log backs it: a plain class name, its evidence line right after
-# the header, at least MIN distinct plain task ids, each holding a blocking finding or
-# a revert of that class. The proposals and every record arrive on stdin, never as
-# arguments: the logs only grow. Records are read in fm-retro's order with its case key
-# (a misc revert is revert-<commit>, or revert-rec<read position> without a commit).
+# One row per [PROP-n] header. The prose is only trusted where the log backs it: a plain
+# class name, its evidence line right after the header, at least MIN distinct plain task
+# ids, each holding a blocking finding or a revert of that class. The proposals and every
+# record arrive on stdin, never as arguments: the logs only grow. Records are read in
+# fm-retro's order with its case key (a misc revert is revert-<commit>, or
+# revert-rec<read position> without a commit). A case is new after time t when its first
+# backing record is later than t. A row is `skip<TAB>message` or
+# `queue<TAB>class<TAB>tasks<TAB>new cases<TAB>merged proposal<TAB>merged commit` (- when none).
 rows=$(
   set -o pipefail
   {
     printf '%s' "$out" | jq -R -s -c '{proposals: .}'
-    for f in "$FM_DATA"/*/retro.jsonl "$FM_DATA/retro/misc.jsonl"; do
+    for f in "$FM_DATA"/*/retro.jsonl "$MISC"; do
       [ -f "$f" ] || continue
       misc=false
-      [ "$f" != "$FM_DATA/retro/misc.jsonl" ] || misc=true
+      [ "$f" != "$MISC" ] || misc=true
       jq -R -c --arg t "$(basename "$(dirname "$f")")" --argjson misc "$misc" \
         'fromjson? | select(type == "object") | ._misc = $misc | if $misc then . else .task = (.task // $t) end' "$f" || exit 1
     done
-  } | jq -r -n --argjson min "$MIN" '
+  } | jq -r -n --argjson min "$MIN" --arg comp "$completion" "$SI_JQ"'
   input.proposals as $out
   | [inputs] | to_entries | map(.value + {_i: .key}) as $recs
+  | [$recs[] | select(._misc)] as $led
   | def plain: type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$");
     def key: if ._misc then "revert-" + (.commit // "rec\(._i)") else .task end;
-    def backs($c; $t): any($recs[]; .class == $c and key == $t
-      and ((.event == "finding" and (.severity == "BLOCKER" or .severity == "IMPORTANT")) or .event == "revert"));
-    def state($c): [$recs[] | select(.event == "improver" and .class == $c) | .outcome] as $o
-      | if any($o[]; . == "handled") then "handled"
-        elif any($o[]; . == "queued" or . == "started") then "in flight" else "new" end;
+    def case($c): .class == $c
+      and ((.event == "finding" and (.severity == "BLOCKER" or .severity == "IMPORTANT")) or .event == "revert");
+    def backs($c; $t): any($recs[]; case($c) and key == $t);
+    def fresh($c; $t): [$recs[] | select(case($c)) | {k: key, late: ((.ts | type) == "number" and .ts > $t)}] as $cs
+      | ([$cs[] | select(.late) | .k] - [$cs[] | select(.late | not) | .k]) | unique;
+    def reopen: 2;
+    def skip($m): "skip\t\($m)";
+    def queue($c; $ts; $f; $p; $k): "queue\t\($c)\t\($ts | join(", "))\t\(if $f == [] then "-" else $f | join(",") end)\t\($p)\t\($k)";
   ($out | split("\n")) as $l
   | range(0; $l | length) as $i
   | ($l[$i] | capture("^\\[(?<n>PROP-[0-9]+)\\] class (?<c>.*)$")) as $h
@@ -90,22 +97,34 @@ rows=$(
   | (if $e == null then [] else $e.ts | split(", ") end) as $ts
   | if ($h.c | plain) and $e != null and ($ts | length) == ($e.k | tonumber) and ($ts | length) >= $min
        and ($ts | unique | length) == ($ts | length) and all($ts[]; plain and backs($h.c; .))
-    then "\($h.n)\t\(state($h.c))\t\($h.c)\t\($ts | join(", "))"
-    else "\($h.n)\tunverifiable" end'
+    then $h.c as $c | ledger($led; $c) as $s
+      | if any($led[]; .event == "improver" and .outcome == "queued" and .class == $c and evidenced and .detail.completion == $comp)
+        then skip("skipped: class \($c) already queued for completion \($comp)")
+        elif $s.state == "proposed" then skip("skipped: class \($c) in flight ([\($s.proposal)] proposed)")
+        elif $s.state == "rejected" then fresh($c; $s.ts) as $f
+          | if ($f | length) >= reopen then queue($c; $ts; $f; "-"; "-")
+            else skip("skipped: class \($c) rejected; \($f | length) of \(reopen) new cases since the rejection") end
+        elif $s.state == "merged" then fresh($c; $s.ts) as $f
+          | if $f != [] then queue($c; $ts; $f; $s.proposal; $s.commit)
+            else skip("skipped: class \($c) merged; no new case since the merge") end
+        else queue($c; $ts; []; "-"; "-") end
+    else skip("skipped: [\($h.n)] scope not verifiable") end'
 ) || die 'could not read the proposals or the retro logs'
 
 queued=0 seen=$'\n'
-while IFS=$'\t' read -r label state cls tasks; do
-  [ -n "$label" ] || continue
-  [ "$state" != new ] || case $seen in *$'\n'"$cls"$'\n'*) state='in flight' ;; esac
-  case $state in
-    unverifiable) printf 'skipped: [%s] scope not verifiable\n' "$label" ;;
-    handled|'in flight') printf 'skipped: class %s %s\n' "$cls" "$state" ;;
-    new)
-      detail=$(printf '%s' "$tasks" | jq -R -s -c --arg s "$task" --argjson min "$MIN" '{source: $s, tasks: split(", "), minCases: $min}')
-      "$RETRO" record --event improver --outcome queued --class "$cls" --detail "$detail" >/dev/null \
-        || die "could not queue class $cls"
-      printf 'queued: class %s (tasks %s)\n' "$cls" "$tasks"
+while IFS=$'\t' read -r kind cls tasks fresh prop commit; do
+  case $kind in
+    skip) printf '%s\n' "$cls" ;;
+    queue)
+      case $seen in *$'\n'"$cls"$'\n'*) printf 'skipped: class %s already queued for completion %s\n' "$cls" "$completion"; continue ;; esac
+      note=''
+      if [ "$prop" != - ]; then
+        si_append ineffective "$cls" "$(jq -nc --arg p "$prop" --arg c "$commit" --arg f "$fresh" '{proposal: $p, commit: $c, recurrence: ($f | split(","))}')"
+        note="; merged [$prop] marked: fix did not work"
+      fi
+      si_append queued "$cls" "$(printf '%s' "$tasks" | jq -R -s -c --arg s "$task" --arg comp "$completion" --arg f "$fresh" --argjson min "$MIN" \
+        '{source: $s, completion: $comp, tasks: split(", "), minCases: $min} + (if $f == "-" then {} else {newCases: ($f | split(","))} end)')"
+      printf 'queued: class %s (tasks %s)%s\n' "$cls" "$tasks" "$note"
       queued=$((queued + 1)) seen="$seen$cls"$'\n' ;;
   esac
 done <<< "$rows"

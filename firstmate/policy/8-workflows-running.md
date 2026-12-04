@@ -220,19 +220,19 @@ the third attempt is let through (recorded escaped), so no gate wedges a run.
 
 ### Self-improvement
 
-`bin/fm-retro` is the loop's whole machinery (bash and jq; no service, no
-network). The engine appends a record for every finding, confirmation, dropped
-finding, answer, gate result, round cap, escalation, change of direction and
-completion to `retro.jsonl` in the task's data folder, outside every
-repository; `bin/fm-retro record` adds what it cannot see (a reverted PR). `bin/fm-retro report` aggregates
-recurring finding classes per role, rounds-to-pass, the escalation rate and the
-noise rate (findings the verifier dropped or the implementer showed wrong);
-`bin/fm-retro propose` prints PROPOSALS only, for a class seen in two or more
-tasks. The `improver` role turns proposals into a change; it is applied only
-through a normal PR by a worker, approved by a human, never auto-applied and
-never by editing a role from inside a running task. At Workflow complete, run
-`$FM_CONFIG_ROOT/bin/fm-self-improve-trigger <task-id>` and open one proposals-only improver task
-per `queued:` line. `tests/evals.sh` scores each role or workflow change against fixtures of past failure patterns.
+`bin/fm-retro` is the loop's whole machinery (bash and jq; no service, no network). The engine
+appends a record for every finding, confirmation, dropped finding, answer, gate result, round cap,
+escalation, change of direction and completion to `retro.jsonl` in the task's data folder, outside
+every repository; `bin/fm-retro record` adds what it cannot see (a reverted PR). `bin/fm-retro report` aggregates
+recurring finding classes per role, rounds-to-pass, the escalation rate and the noise rate (findings
+the verifier dropped or the implementer showed wrong); `bin/fm-retro propose` prints PROPOSALS only,
+for a class seen in two or more tasks. The `improver` role turns proposals into a change; it is applied only
+through a normal PR by a worker, approved by a human, never auto-applied and never by editing a role
+from inside a running task. At Workflow complete, run `$FM_CONFIG_ROOT/bin/fm-self-improve-trigger <task-id>`
+and open one proposals-only improver task per `queued:` line. The improver writes no ledger record; record each
+outcome yourself with `$FM_CONFIG_ROOT/bin/fm-self-improve-ledger`, only on its evidence: `proposed` (a `status: done`
+report naming `[PROP-n] class <c>`), `rejected` (a tenth-man FAIL verdict naming it, or `--by captain --reason`), `merged` (its merge
+commit on the default ref). A failed run or one without a proposal id records nothing. `tests/evals.sh` scores each role or workflow change against fixtures of past failure patterns.
 
 The [frozen-core policy](../self-improvement/README.md) governs protected and
 unknown changes and the automated gate's enforcement prerequisites. Neither

@@ -26,8 +26,8 @@ has '1: ... and the one decision question the Captain asks instead of launching'
 has '1: captain.md points the Captain at the entry file' "$(cat "$FIX_SRC/firstmate/captain.md")" '$FM_CONFIG_ROOT/firstmate/primary-policy.md'
 # the Captain runs from the FirstMate checkout, whose bin/ has no configuration scripts
 has '1: section 8 runs the completion trigger from the configuration checkout' "$(cat "$SECTIONS/8-workflows-running.md")" '$FM_CONFIG_ROOT/bin/fm-self-improve-trigger <task-id>'
-check '1: every policy mention of the trigger names the configuration root' \
-  "$(cat "$ENTRY" "$SECTIONS"/*.md | grep -o '[^ `(]*bin/fm-self-improve-trigger' | grep -cv '^\$FM_CONFIG_ROOT/bin/')" 0
+check '1: every policy mention of the trigger or ledger names the configuration root' \
+  "$(cat "$ENTRY" "$SECTIONS"/*.md | grep -Eo '[^ `(]*bin/fm-self-improve-(trigger|ledger)' | grep -cv '^\$FM_CONFIG_ROOT/bin/')" 0
 
 # --- 2. index and files agree ------------------------------------------------------------------
 indexed=$(grep -o '`policy/[0-9][a-z0-9-]*\.md`' "$ENTRY" | tr -d '`' | sed 's|^policy/||' | sort -u)

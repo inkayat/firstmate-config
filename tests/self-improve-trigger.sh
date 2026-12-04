@@ -1,12 +1,18 @@
 #!/usr/bin/env bash
-# self-improve-trigger.sh - offline automation for bin/fm-self-improve-trigger: run at a
-# workflow's completion, it queues one improver row per new, verifiable class proposal of
-# `fm-retro propose --min-cases 2` and never replays one in flight or handled. Synthetic
-# retro logs only; no model, network, real home or repository is touched.
+# self-improve-trigger.sh - offline automation for bin/fm-self-improve-trigger and
+# bin/fm-self-improve-ledger. At a workflow's completion the trigger queues one improver row
+# per verifiable class proposal of `fm-retro propose --min-cases 2`; the ledger records
+# proposed, rejected and merged only from a done improver report, a tenth-man FAIL verdict,
+# the Captain's own rejection or a merge commit on the default ref. The improver writes
+# nothing. Synthetic retro logs and a local Git fixture only; no model, network, real home
+# or repository is touched.
 # shellcheck source=tests/fixture.sh
 . "$(dirname "${BASH_SOURCE[0]}")/fixture.sh"
+# this suite may itself run inside a task session; the ledger refuses every write there
+unset FM_TASK_ID
 
 TRIG="$FIX_SRC/bin/fm-self-improve-trigger"
+LED="$FIX_SRC/bin/fm-self-improve-ledger"
 R="$FIX_SRC/bin/fm-retro"
 
 run() { OUT=$("$@" 2>&1); RC=$?; }
@@ -17,11 +23,21 @@ log() {
   mkdir -p "$home/data/$task"
   printf '%s\n' "$@" >> "$home/data/$task/retro.jsonl"
 }
-finding() { # <class> [severity]: one finding record
-  jq -nc --arg c "$1" --arg s "${2:-BLOCKER}" '{ts: 1, workflow: "build-test-review", event: "finding", severity: $s, class: $c, id: "REV-1", layer: "review", caughtBy: "code-reviewer"}'
+finding() { # <class> [severity] [ts]: one finding record
+  jq -nc --arg c "$1" --arg s "${2:-BLOCKER}" --argjson ts "${3:-1}" '{ts: $ts, workflow: "build-test-review", event: "finding", severity: $s, class: $c, id: "REV-1", layer: "review", caughtBy: "code-reviewer"}'
 }
 COMPLETE='{"ts":2,"event":"complete","detail":{"rounds":{"qa":1}}}'
-queued() { if [ -f "$1/data/retro/misc.jsonl" ]; then jq -sr '[.[] | select(.event == "improver" and .outcome == "queued")] | length' "$1/data/retro/misc.jsonl"; else echo 0; fi; }
+rows() { # <home> <outcome>: improver rows with that outcome
+  if [ -f "$1/data/retro/misc.jsonl" ]; then jq -sr --arg o "$2" '[.[] | select(.event == "improver" and .outcome == $o)] | length' "$1/data/retro/misc.jsonl"; else echo 0; fi
+}
+queued() { rows "$1" queued; }
+misc() { cat "$1/data/retro/misc.jsonl" 2>/dev/null; }
+report() { # <file> <status line> [header]...: an improver report
+  { printf '%s\n\n1. Log findings: quoted.\n' "$2"; shift 2; for h in "$@"; do printf '%s\n  evidence: cited\n' "$h"; done; } > "$1"
+}
+verdict() { # <file> <PASS|FAIL> <header>: a tenth-man report naming the proposal it judges
+  printf 'Claim: %s fixes the pattern.\nverdict: stop\n\n```verdict\n{"verdict":"%s","feedback":[{"id":"TM-1","severity":"BLOCKER","class":"unchecked-assumption","what":"the check misses the traced case (proven)","where":"proposal","rootCause":"r","layer":"spec"}]}\n```\n' "$3" "$2" > "$1"
+}
 
 # --- 1. trigger: only a completed workflow task runs propose ------------------------------
 H="$T/one"
@@ -49,43 +65,192 @@ has 'the trigger names the command it ran' "$OUT" 'fm-retro propose --min-cases 
 has 'a new class proposal is queued with its tasks' "$OUT" 'queued: class stale-verdict (tasks t1, t2)'
 lacks 'a queued run does not say nothing queued' "$OUT" 'nothing queued'
 check 'one queue row was written' "$(queued "$H")" 1
-check 'the queue row carries the pattern, the source task and the scope' \
-  "$(jq -r 'select(.event == "improver") | [.outcome, .class, .detail.source, (.detail.tasks | join(",")), .detail.minCases] | join("|")' "$H/data/retro/misc.jsonl")" \
-  'queued|stale-verdict|t2|t1,t2|2'
+check 'the queue row carries the pattern, the source completion and the scope' \
+  "$(jq -r 'select(.event == "improver") | [.outcome, .class, .detail.source, .detail.completion, (.detail.tasks | join(",")), .detail.minCases] | join("|")' "$H/data/retro/misc.jsonl")" \
+  'queued|stale-verdict|t2|t2#2|t1,t2|2'
 [ ! -e "$H/data/.improver-trigger.lock" ] && ok 'the trigger releases its lock' || bad 'the trigger left its lock behind'
 
-# --- 3. duplicate: a pattern in flight is never queued twice ----------------------------------
+# --- 3. replay and re-evaluation: the same completion never queues twice; an improver run that
+#        recorded nothing leaves the pattern to the next completion ---------------------------
 FM_HOME="$H" run "$TRIG" t2
-check 'a repeated trigger exits 0' "$RC" 0
-has 'a queued pattern is in flight' "$OUT" 'skipped: class stale-verdict in flight'
+check 'a replayed completion exits 0' "$RC" 0
+has 'a replayed completion is skipped' "$OUT" 'skipped: class stale-verdict already queued for completion t2#2'
 has 'a run that queues nothing says so' "$OUT" 'nothing queued'
+check 'a replay adds no row' "$(queued "$H")" 1
 FM_HOME="$H" run "$TRIG" t1
-has 'another completion does not queue it again' "$OUT" 'skipped: class stale-verdict in flight'
-check 'still one queue row' "$(queued "$H")" 1
+has 'with no proposal recorded, the next completion queues the pattern again' "$OUT" 'queued: class stale-verdict (tasks t1, t2)'
+check 'the re-evaluation added one row' "$(queued "$H")" 2
 
-# --- 4. trace: the improver start keeps it in flight; handled is never replayed --------------
-FM_HOME="$H" run "$R" record --event improver --outcome started --class stale-verdict
-FM_HOME="$H" run "$TRIG" t1
-has 'a started pattern is still in flight' "$OUT" 'skipped: class stale-verdict in flight'
+# --- 4. the improver writes nothing: every write from a task session is refused --------------
+report "$T/imp-ok.md" 'status: done' '[PROP-1] class stale-verdict'
+snap=$(misc "$H")
+FM_TASK_ID=imp-1 FM_HOME="$H" run "$LED" proposed stale-verdict --report "$T/imp-ok.md"
+check 'a ledger write from a task session is refused' "$RC" 1
+has 'the refusal names the task session' "$OUT" 'refused inside task session imp-1'
+FM_TASK_ID=imp-1 FM_HOME="$H" run "$LED" rejected stale-verdict --by captain --reason 'from the improver'
+check 'a rejection from a task session is refused' "$RC" 1
+log "$H" t5 "$COMPLETE"
+FM_TASK_ID=imp-1 FM_HOME="$H" run "$TRIG" t5
+check 'a trigger from a task session is refused' "$RC" 1
 FM_HOME="$H" run "$R" record --event improver --outcome handled --class stale-verdict
-log "$H" t3 "$(finding stale-verdict)" "$(finding lost-update)" "$COMPLETE"
-log "$H" t4 "$(finding lost-update IMPORTANT)" "$COMPLETE"
-FM_HOME="$H" run "$TRIG" t4
-has 'a handled pattern is not replayed, even with a new case' "$OUT" 'skipped: class stale-verdict handled'
-has 'a new class in the same run is queued' "$OUT" 'queued: class lost-update (tasks t3, t4)'
-check 'only the new class added a row' "$(queued "$H")" 2
-check 'the log traces queued, started and handled per pattern' \
-  "$(jq -r 'select(.event == "improver") | "\(.outcome):\(.class)"' "$H/data/retro/misc.jsonl" | paste -sd ' ' -)" \
-  'queued:stale-verdict started:stale-verdict handled:stale-verdict queued:lost-update'
-H2="$T/manual"
-log "$H2" m1 "$(finding missing-test)" "$COMPLETE"
-log "$H2" m2 "$(finding missing-test)" "$COMPLETE"
-FM_HOME="$H2" run "$R" record --event improver --outcome started --class missing-test
-FM_HOME="$H2" run "$TRIG" m2
-has 'an improver started without a queue row is in flight too' "$OUT" 'skipped: class missing-test in flight'
-check 'no row for a started pattern' "$(queued "$H2")" 0
+check 'fm-retro no longer writes improver records' "$RC" 1
+check 'refused improver writes left the ledger unchanged' "$(misc "$H")" "$snap"
+# a row an improver appends by hand carries no evidence and changes no state
+printf '%s\n' '{"ts":3,"event":"improver","outcome":"handled","class":"stale-verdict"}' \
+  '{"ts":3,"event":"improver","outcome":"merged","class":"stale-verdict"}' >> "$H/data/retro/misc.jsonl"
+FM_HOME="$H" run "$TRIG" t5
+has 'hand-written handled and unevidenced merged rows do not stop the queue' "$OUT" 'queued: class stale-verdict (tasks t1, t2)'
 
-# --- 5. no result: no class proposal means no queue row and no write -------------------------
+# --- 5. proposed: only a done improver report naming the queued pattern ----------------------
+report "$T/imp-blocked.md" 'status: blocked' '[PROP-1] class stale-verdict'
+report "$T/imp-cd.md" 'status: change-direction' '[PROP-1] class stale-verdict'
+: > "$T/imp-empty.md"
+report "$T/imp-none.md" 'status: done'
+report "$T/imp-other.md" 'status: done' '[PROP-1] class lost-update'
+report "$T/imp-twice.md" 'status: done' '[PROP-1] class stale-verdict' '[PROP-2] class stale-verdict'
+snap=$(misc "$H")
+for f in imp-blocked imp-cd imp-empty; do
+  FM_HOME="$H" run "$LED" proposed stale-verdict --report "$T/$f.md"
+  check "an unfinished improver run ($f) records nothing" "$RC" 1
+  has "the refusal says the run did not complete ($f)" "$OUT" 'did not complete'
+done
+FM_HOME="$H" run "$LED" proposed stale-verdict --report "$T/imp-none.md"
+check 'a done report without a proposal id for the pattern records nothing' "$RC" 1
+has 'the refusal names the missing proposal id' "$OUT" 'no proposal id for class stale-verdict'
+FM_HOME="$H" run "$LED" proposed stale-verdict --report "$T/imp-other.md"
+check 'a proposal for another pattern records nothing' "$RC" 1
+FM_HOME="$H" run "$LED" proposed stale-verdict --report "$T/imp-twice.md"
+check 'two proposal ids for one pattern are ambiguous' "$RC" 1
+FM_HOME="$H" run "$LED" proposed stale-verdict --report "$T/nosuch.md"
+check 'a missing report is refused' "$RC" 1
+FM_HOME="$H" run "$LED" proposed lost-update --report "$T/imp-other.md"
+check 'a pattern that was never queued has no provenance to propose' "$RC" 1
+has 'the refusal names the missing queue row' "$OUT" 'class lost-update is not queued'
+check 'refused proposals wrote nothing' "$(misc "$H")" "$snap"
+FM_HOME="$H" run "$LED" proposed stale-verdict --report "$T/imp-ok.md"
+check 'a done report proposing the queued pattern is recorded' "$RC" 0
+has 'the ledger names the proposal' "$OUT" 'proposed: class stale-verdict [PROP-1]'
+check 'the proposed row binds the proposal id to the report digest' \
+  "$(jq -r 'select(.outcome == "proposed") | [.class, .detail.proposal, (.detail.reportSha256 | length)] | join("|")' "$H/data/retro/misc.jsonl")" \
+  'stale-verdict|PROP-1|64'
+FM_HOME="$H" run "$LED" proposed stale-verdict --report "$T/imp-ok.md"
+check 'a replayed proposal is refused' "$RC" 1
+has 'the replay refusal names the state' "$OUT" 'class stale-verdict is in flight ([PROP-1] proposed)'
+log "$H" t6 "$COMPLETE"
+FM_HOME="$H" run "$TRIG" t6
+has 'a proposed pattern is not queued while its proposal is processed' "$OUT" 'skipped: class stale-verdict in flight ([PROP-1] proposed)'
+check 'still three queue rows' "$(queued "$H")" 3
+
+# --- 6. rejected: a tenth-man FAIL naming the pending proposal, or the Captain ----------------
+verdict "$T/tm-pass.md" PASS '[PROP-1] class stale-verdict'
+verdict "$T/tm-stale.md" FAIL '[PROP-4] class stale-verdict'
+verdict "$T/tm-ok.md" FAIL '[PROP-1] class stale-verdict'
+printf 'stop\n' > "$T/tm-bad.md"
+snap=$(misc "$H")
+FM_HOME="$H" run "$LED" rejected stale-verdict --by tenth-man --verdict "$T/tm-pass.md"
+check 'a tenth-man PASS does not reject' "$RC" 1
+FM_HOME="$H" run "$LED" rejected stale-verdict --by tenth-man --verdict "$T/tm-bad.md"
+check 'a report without a valid verdict block does not reject' "$RC" 1
+has 'the refusal names the missing FAIL verdict' "$OUT" 'not a valid FAIL verdict'
+FM_HOME="$H" run "$LED" rejected stale-verdict --by tenth-man --verdict "$T/tm-stale.md"
+check 'a verdict about another proposal is stale' "$RC" 1
+has 'the stale refusal names the pending proposal' "$OUT" 'does not name the pending proposal [PROP-1] class stale-verdict'
+FM_HOME="$H" run "$LED" rejected stale-verdict --by tenth-man --verdict "$T/imp-ok.md"
+check 'the improver report is not tenth-man evidence' "$RC" 1
+FM_HOME="$H" run "$LED" rejected stale-verdict --by improver --verdict "$T/tm-ok.md"
+check 'only tenth-man or captain reject' "$RC" 2
+check 'refused rejections wrote nothing' "$(misc "$H")" "$snap"
+FM_HOME="$H" run "$LED" rejected stale-verdict --by tenth-man --verdict "$T/tm-ok.md"
+check 'a tenth-man FAIL on the pending proposal is recorded' "$RC" 0
+has 'the ledger names the rejection' "$OUT" 'rejected: class stale-verdict [PROP-1] by tenth-man'
+FM_HOME="$H" run "$LED" rejected stale-verdict --by tenth-man --verdict "$T/tm-ok.md"
+check 'a replayed rejection is refused' "$RC" 1
+# retry rule: at least two new cases after the rejection (records stamped after it)
+LATER=$(( $(date +%s) + 100 ))
+log "$H" t7 "$(finding stale-verdict BLOCKER "$LATER")" "$COMPLETE"
+FM_HOME="$H" run "$TRIG" t7
+has 'one new case after a rejection does not requeue' "$OUT" 'skipped: class stale-verdict rejected; 1 of 2 new cases since the rejection'
+log "$H" t1 "$(finding stale-verdict BLOCKER "$LATER")"
+FM_HOME="$H" run "$TRIG" t7
+has 'a case already seen before the rejection is not new' "$OUT" '1 of 2 new cases since the rejection'
+log "$H" t8 "$(finding stale-verdict IMPORTANT "$LATER")" "$COMPLETE"
+FM_HOME="$H" run "$TRIG" t8
+has 'two new cases after a rejection requeue it' "$OUT" 'queued: class stale-verdict (tasks t1, t2, t7, t8)'
+check 'the requeue names its new cases' "$(jq -sr '[.[] | select(.outcome == "queued")] | last | .detail.newCases | join(",")' "$H/data/retro/misc.jsonl")" 't7,t8'
+FM_HOME="$H" run "$LED" proposed stale-verdict --report "$T/imp-ok.md"
+check 'an earlier cycle report cannot propose again' "$RC" 1
+has 'the replay refusal names the report' "$OUT" 'already recorded'
+report "$T/imp-2.md" 'status: done' '[PROP-3] class stale-verdict'
+FM_HOME="$H" run "$LED" proposed stale-verdict --report "$T/imp-2.md"
+check 'a fresh report proposes the requeued pattern' "$RC" 0
+FM_HOME="$H" run "$LED" rejected stale-verdict --by captain
+check 'a Captain rejection needs a reason' "$RC" 2
+FM_HOME="$H" run "$LED" rejected stale-verdict --by captain --reason 'not worth a rule'
+check 'the Captain rejects with a reason' "$RC" 0
+has 'the Captain rejection is recorded' "$OUT" 'rejected: class stale-verdict [PROP-3] by captain'
+check 'the log traces the ledger per pattern' \
+  "$(jq -r 'select(.event == "improver" and .detail != null) | "\(.outcome):\(.detail.proposal // "-")"' "$H/data/retro/misc.jsonl" | paste -sd ' ' -)" \
+  'queued:- queued:- queued:- proposed:PROP-1 rejected:PROP-1 queued:- proposed:PROP-3 rejected:PROP-3'
+
+# --- 7. merged: a commit on the default ref, after the proposal; a recurrence reopens it -------
+M="$T/merged"
+log "$M" g1 "$(finding lost-update)" "$COMPLETE"
+log "$M" g2 "$(finding lost-update)" "$COMPLETE"
+FM_HOME="$M" run "$TRIG" g2
+report "$T/imp-m.md" 'status: done' '[PROP-2] class lost-update'
+FM_HOME="$M" run "$LED" proposed lost-update --report "$T/imp-m.md"
+check 'the merge fixture has a pending proposal' "$RC" 0
+G="$T/config"
+git init -q -b main "$G"
+GIT_COMMITTER_DATE='@1000 +0000' git -C "$G" commit -q --allow-empty -m 'before the proposal'
+old=$(git -C "$G" rev-parse HEAD)
+git -C "$G" checkout -q -b side
+CT=$(( $(date +%s) + 5 ))
+GIT_COMMITTER_DATE="@$CT +0000" git -C "$G" commit -q --allow-empty -m 'unmerged side'
+side=$(git -C "$G" rev-parse HEAD)
+git -C "$G" checkout -q main
+GIT_COMMITTER_DATE="@$CT +0000" git -C "$G" commit -q --allow-empty -m 'Apply PROP-2'
+fix=$(git -C "$G" rev-parse HEAD)
+PR=https://example.invalid/o/r/pull/9
+snap=$(misc "$M")
+FM_HOME="$M" run "$LED" merged lost-update --pr "$PR" --repo "$G" --ref main --commit "$side"
+check 'a commit not on the default ref is not a merge' "$RC" 1
+has 'the refusal names the ref' "$OUT" 'is not on main'
+FM_HOME="$M" run "$LED" merged lost-update --pr "$PR" --repo "$G" --ref main --commit "$old"
+check 'a commit older than the proposal is stale' "$RC" 1
+has 'the stale refusal names the proposal' "$OUT" 'predates the proposal'
+FM_HOME="$M" run "$LED" merged lost-update --pr "$PR" --repo "$G" --ref main --commit 0123456789abcdef0123456789abcdef01234567
+check 'an unknown commit is refused' "$RC" 1
+FM_HOME="$M" run "$LED" merged lost-update --pr 'PR 9' --repo "$G" --ref main --commit "$fix"
+check 'a PR that is not a URL is refused' "$RC" 1
+FM_HOME="$M" run "$LED" merged stale-verdict --pr "$PR" --repo "$G" --ref main --commit "$fix"
+check 'a merge for a pattern with no pending proposal is refused' "$RC" 1
+check 'refused merges wrote nothing' "$(misc "$M")" "$snap"
+FM_HOME="$M" run "$LED" merged lost-update --pr "$PR" --repo "$G" --ref main --commit "$fix"
+check 'a merge commit on the default ref after the proposal is recorded' "$RC" 0
+has 'the ledger names the merge' "$OUT" "merged: class lost-update [PROP-2] in $fix"
+check 'the merged row carries the commit time as the merge date' \
+  "$(jq -r 'select(.outcome == "merged") | [.detail.proposal, .detail.pr, .detail.commit, .detail.mergedAt] | join("|")' "$M/data/retro/misc.jsonl")" \
+  "PROP-2|$PR|$fix|$CT"
+FM_HOME="$M" run "$LED" merged lost-update --pr "$PR" --repo "$G" --ref main --commit "$fix"
+check 'a replayed merge is refused' "$RC" 1
+log "$M" g3 "$(finding other-class)" "$COMPLETE"
+FM_HOME="$M" run "$TRIG" g3
+has 'no recurrence after the merge keeps the pattern closed' "$OUT" 'skipped: class lost-update merged; no new case since the merge'
+log "$M" g4 "$(finding lost-update BLOCKER "$((CT + 100))")" "$COMPLETE"
+FM_HOME="$M" run "$TRIG" g4
+check 'a recurrence after the merge exits 0' "$RC" 0
+has 'a recurrence after the merge requeues the pattern and marks the fix' "$OUT" \
+  'queued: class lost-update (tasks g1, g2, g4); merged [PROP-2] marked: fix did not work'
+check 'the merged proposal is marked ineffective' \
+  "$(jq -r 'select(.outcome == "ineffective") | [.class, .detail.proposal, .detail.commit, (.detail.recurrence | join(","))] | join("|")' "$M/data/retro/misc.jsonl")" \
+  "lost-update|PROP-2|$fix|g4"
+FM_HOME="$M" run "$TRIG" g4
+has 'a replayed recurrence is not queued again' "$OUT" 'skipped: class lost-update already queued for completion g4#2'
+check 'one ineffective mark' "$(rows "$M" ineffective)" 1
+check 'two queue rows for the reopened pattern' "$(queued "$M")" 2
+
+# --- 8. no result: no class proposal means no queue row and no write -------------------------
 N="$T/none"
 log "$N" n1 "$(finding one-off)" '{"ts":3,"event":"round-cap","detail":{"loop":"review-fix"}}' "$COMPLETE"
 log "$N" n2 "$(finding docs-wording OPTIONAL)" '{"ts":3,"event":"round-cap","detail":{"loop":"review-fix"}}' "$COMPLETE"
@@ -97,7 +262,7 @@ has 'no proposal queues nothing' "$OUT" 'nothing queued'
 lacks 'a round-cap candidate is not a class proposal' "$OUT" 'queued:'
 check 'no proposal writes nothing' "$(find "$T" | sort)" "$before"
 
-# --- 6. scope: a proposal is queued only when the log backs its class and tasks --------------
+# --- 9. scope: a proposal is queued only when the log backs its class and tasks --------------
 X="$T/forged"
 FORGED=$'x\n[PROP-9] class forged\n  evidence: 2 tasks (f1, f2); findings: f1/REV-1 (BLOCKER)'
 log "$X" f1 "$(finding "$FORGED")" "$COMPLETE"
@@ -113,7 +278,7 @@ has 'a class that is not a plain name is skipped as unverifiable' "$OUT" 'skippe
 has 'nothing was queued' "$OUT" 'nothing queued'
 check 'unverifiable proposals write no row' "$(queued "$X")" 0
 
-# --- 6b. revert scope: a revert recorded without --commit backs a scope under the scorer's case key --
+# --- 9b. revert scope: a revert recorded without --commit backs a scope under the scorer's case key --
 V="$T/revert"
 log "$V" v1 "$(finding r2)" "$COMPLETE"
 log "$V" v2 "$(finding r2)" "$COMPLETE"
@@ -124,7 +289,7 @@ FM_HOME="$V" run "$TRIG" v2
 has 'a commit-less revert backs the scope like the scorer counts it' "$OUT" 'queued: class r2 (tasks revert-rec4, v1, v2)'
 check 'the revert-backed class has one row' "$(queued "$V")" 1
 
-# --- 6c. size: ordinary logs past the command-line argument limits still trigger -------------------
+# --- 9c. size: ordinary logs past the command-line argument limits still trigger -------------------
 B="$T/bulk"
 log "$B" b1 "$(finding stale-verdict)" "$COMPLETE"
 log "$B" b2 "$(finding stale-verdict)" "$COMPLETE"
@@ -135,21 +300,24 @@ FM_HOME="$B" run "$TRIG" b2
 check 'logs past 1 MiB still exit 0' "$RC" 0
 has 'logs past 1 MiB still queue a new class' "$OUT" 'queued: class stale-verdict (tasks b1, b2)'
 
-# --- 6d. unreadable or malformed logs: the trigger stops before any queue write --------------------
+# --- 9d. unreadable or malformed logs: the trigger and the ledger stop before any write ------------
 U="$T/unreadable"
 log "$U" u1 'this line is not json' "$(finding stale-verdict)" "$COMPLETE"
 log "$U" u2 "$(finding stale-verdict)" "$COMPLETE"
 FM_HOME="$U" run "$TRIG" u2
 check 'a junk line in a task log is skipped, as the scorer skips it' "$(queued "$U")" 1
+log "$U" u3 "$COMPLETE"
 snap=$(cat "$U/data/retro/misc.jsonl")
 chmod 200 "$U/data/retro/misc.jsonl"
-FM_HOME="$U" run "$TRIG" u2
-chmod 600 "$U/data/retro/misc.jsonl"
+FM_HOME="$U" run "$TRIG" u3
 check 'an unreadable queue log is refused' "$RC" 1
 has 'the refusal names the unreadable log' "$OUT" "cannot read $U/data/retro/misc.jsonl"
-check 'an unreadable queue log gets no duplicate row' "$(cat "$U/data/retro/misc.jsonl")" "$snap"
+FM_HOME="$U" run "$LED" rejected stale-verdict --by captain --reason r
+check 'the ledger refuses an unreadable queue log too' "$RC" 1
+chmod 600 "$U/data/retro/misc.jsonl"
+check 'an unreadable queue log gets no row' "$(cat "$U/data/retro/misc.jsonl")" "$snap"
 chmod 000 "$U/data/u1/retro.jsonl"
-FM_HOME="$U" run "$TRIG" u2
+FM_HOME="$U" run "$TRIG" u3
 chmod 600 "$U/data/u1/retro.jsonl"
 check 'an unreadable task log is refused' "$RC" 1
 has 'the refusal names the unreadable task log' "$OUT" "cannot read $U/data/u1/retro.jsonl"
@@ -164,9 +332,11 @@ snap=$(cat "$M2/data/retro/misc.jsonl")
 FM_HOME="$M2" run "$TRIG" m2
 check 'a malformed line in the queue log is refused' "$RC" 1
 has 'the refusal names the malformed queue log' "$OUT" "malformed line in $M2/data/retro/misc.jsonl"
+FM_HOME="$M2" run "$LED" proposed stale-verdict --report "$T/imp-ok.md"
+check 'the ledger refuses a malformed queue log too' "$RC" 1
 check 'a malformed queue log gets no row' "$(cat "$M2/data/retro/misc.jsonl")" "$snap"
 
-# --- 7. lock: a concurrent or interrupted trigger blocks, it does not double-queue ------------
+# --- 10. lock: a concurrent or interrupted run blocks, it does not double-write ---------------
 L="$T/locked"
 log "$L" k1 "$(finding stale-verdict)" "$COMPLETE"
 log "$L" k2 "$(finding stale-verdict)" "$COMPLETE"
@@ -175,6 +345,9 @@ FM_HOME="$L" run "$TRIG" k2
 check 'a held lock is refused' "$RC" 1
 has 'the lock refusal names the lock' "$OUT" '.improver-trigger.lock'
 check 'a held lock queues nothing' "$(queued "$L")" 0
-[ -d "$L/data/.improver-trigger.lock" ] && ok 'a refused trigger leaves the held lock alone' || bad 'a refused trigger removed a lock it did not hold'
+FM_HOME="$L" run "$LED" rejected stale-verdict --by captain --reason r
+check 'a ledger write under a held lock is refused' "$RC" 1
+has 'the ledger lock refusal names the lock' "$OUT" '.improver-trigger.lock'
+[ -d "$L/data/.improver-trigger.lock" ] && ok 'a refused run leaves the held lock alone' || bad 'a refused run removed a lock it did not hold'
 
 finish

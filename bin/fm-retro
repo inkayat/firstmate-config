@@ -10,9 +10,7 @@
 #                   [--commit SHA] [--detail <json object>]
 #       Append one JSON line to $FM_HOME/data/<task>/retro.jsonl (--task absent or "-":
 #       $FM_HOME/data/retro/misc.jsonl). FM_HOME defaults to $HOME/.firstmate. Refused
-#       inside a git work tree unless the file is git-ignored. An improver record
-#       (--event improver) needs --class (the pattern identity) and --outcome queued,
-#       started or handled; bin/fm-self-improve-trigger reads them to avoid replay.
+#       inside a git work tree unless the file is git-ignored.
 #   fm-retro report [--root <data dir>] [--workflow W] [--since <epoch>]
 #       Plain-text numbers over every <root>/*/retro.jsonl: rounds-to-pass, escalation,
 #       noise, gates, recurring finding classes, layers, severities.
@@ -73,7 +71,7 @@ cmd_record() {
     shift 2
   done
   [ -n "$event" ] || die '--event is required'
-  in_list "$event" finding confirmed dropped answer gate escalation change-direction closed complete revert manual round-cap fast-check-adjudication improver \
+  in_list "$event" finding confirmed dropped answer gate escalation change-direction closed complete revert manual round-cap fast-check-adjudication \
     || die "unknown event: $event"
   [ -z "$severity" ] || in_list "$severity" BLOCKER IMPORTANT OPTIONAL PRE-EXISTING \
     || die "--severity must be BLOCKER, IMPORTANT, OPTIONAL or PRE-EXISTING, not: $severity"
@@ -90,9 +88,6 @@ cmd_record() {
     finding|revert)
       [ -n "$class" ] || die "--class is required for a $event record"
       [ -n "$layer" ] || die "--layer is required for a $event record" ;;
-    improver)
-      [ -n "$class" ] || die '--class is required for an improver record (the pattern identity)'
-      in_list "$outcome" queued started handled || die '--outcome must be queued, started or handled for an improver record' ;;
   esac
   if [ "$event" = fast-check-adjudication ]; then
     jq -e --arg c "$commit" '
