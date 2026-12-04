@@ -1231,6 +1231,21 @@ check_identity() {
   has 'invalid contract: the block names the declaration error' "$(view .spec)" \
     'ship PASS recorded BLOCKED: the trusted base mandatory-check declaration (.firstmate/precheck.json required) is invalid'
 
+  # QA-15: a trusted-base precheck.json that is not valid JSON (a trailing comma) is not
+  # "no contract" either: no isolated check runs, and a ship PASS is BLOCKED.
+  setup identity-unreadable-contract
+  declare_on_main "{\"shipChecks\":{\"test\":$FULL},\"required\":{\"test\":{\"argv\":$FULL}},}"
+  ship_runner '{"test":"PASS"}'
+  implement "$BASE"
+  classify; verdict "$HEAD"; verdict "$HEAD"
+  expect 'unreadable contract: the trusted base declaration cannot be read, so no isolated check runs' \
+    '[.step,.deterministic.shipChecks.results.test.status,.deterministic.required.invalid] | map(tostring) | join(" ")' 'ship NOT_RUN true'
+  verdict "$HEAD"
+  check 'unreadable contract: a ship PASS is recorded BLOCKED' "$(ship_outcome)" 'escalated ship:blocked'
+  check 'unreadable contract: nothing is authorized for delivery' "$(jq -r '.deterministic.delivery' "$S")" null
+  has 'unreadable contract: the block names the declaration error' "$(view .spec)" \
+    'ship PASS recorded BLOCKED: the trusted base mandatory-check declaration (.firstmate/precheck.json required) is invalid'
+
   # Untrusted evidence: the worker really runs the full argv, and also writes a
   # record in the receipt shape claiming the required platform. Neither is the runner's.
   identity_to_ship identity-worker-evidence "{\"argv\":$FULL,\"platform\":\"fixture-elsewhere\"}" '{}' full_on_head
