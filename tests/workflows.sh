@@ -311,7 +311,115 @@ assignment_policy_cases() {
   has 'policy: first ship slots preserve the carried starting point' "$policy" 'task branch at the exact carried head'
   has 'policy: dirty copies are preserved, not cleaned up' "$policy" 'refuse dirty worktrees without cleanup'
   has 'policy: pause is not task completion' "$policy" 'This is not task `done`'
-  has 'policy: retain slots until terminal' "$policy" 'Keep all assigned tasks until the run is terminal'
+  has 'policy: judges get a fresh task each round' "$policy" 'A judge gets a fresh task for every round'
+  has 'policy: a judge is torn down once its round is recorded' "$policy" 'tear it down once the engine has recorded its report'
+  has 'policy: a retired ship is not task completion' "$policy" 'Retirement is not completion'
+  has 'policy: reconcile runs at session start and after a run ends' "$policy" 'bin/fm-reconcile run'
+  has 'policy: reconcile never forces teardown' "$policy" 'never passes `--force` to `fm-teardown.sh`'
+  has 'policy: archive is not publication' "$policy" 'An archive ref is recoverability, not publication'
+  has 'policy: a nested repository blocks the round' "$policy" 'nested Git repository'
+  lacks 'policy: judges are no longer retained until the run is terminal' "$policy" 'Keep all assigned tasks until the run is terminal'
+}
+
+# A judge serves exactly one round; the ship keeps its session while the run is open. A finished run releases
+# every worker, and a delivered run reopens from the carried head with a fresh ship. Stopped runs are terminal.
+lifecycle_cases() {
+  local wf="$T/fx/lifecycle/build-test-review.json" st="$S/lifecycle/workflow.json" f="$T/lifecycle.md"
+  mkdir -p "$T/fx/lifecycle" && jq '.loops["qa-fix"].maxIterations = 3' "$FEATURE_DEF" > "$wf" \
+    || { bad 'cannot write the lifecycle fixture'; return; }
+  adv "$wf" "$st" --task 'copy lifecycle'
+  adv "$wf" "$st" --worker impl --round 'implement#1'
+  adv "$wf" "$st" --worker impl --round 'implement#1' --session impl-s
+  rres "$f" done aaaaaaa bbbbbbb
+  adv "$wf" "$st" --worker impl --round 'implement#1' --session impl-s --report "$f"
+  check 'lifecycle: a running ship is not released' "$(o '.released | join(" ")')" ''
+  adv "$wf" "$st" --worker cls-1 --round 'classify#1'
+  adv "$wf" "$st" --worker cls-1 --round 'classify#1' --session cls-1-s
+  check 'lifecycle: a judge awaiting its report is not released' "$(o '.released | join(" ")')" ''
+  krisk "$f" medium not-required bbbbbbb
+  adv "$wf" "$st" --worker cls-1 --round 'classify#1' --session cls-1-s --report "$f"
+  check 'lifecycle: a judge whose round is recorded is released for teardown' "$(o '.released | join(" ")')" 'cls-1'
+  adv "$wf" "$st" --worker qa-1 --round 'qa#1'
+  adv "$wf" "$st" --worker qa-1 --round 'qa#1' --session qa-1-s
+  vreport "$f" FAIL bbbbbbb 'QA-1:BLOCKER:fix it'
+  adv "$wf" "$st" --worker qa-1 --round 'qa#1' --session qa-1-s --report "$f"
+  check 'lifecycle: the ship keeps its session for the fix round' "$(o '[.assignment.next,.assignment.worker] | join(" ")')" 'send impl'
+  adv "$wf" "$st" --worker impl --round 'implement#2' --session impl-s
+  check 'lifecycle: the ship is never released while the run is open' "$(o '.released | join(" ")')" 'cls-1 qa-1'
+  rres "$f" done bbbbbbb ccccccc '[{"id":"QA-1","status":"fixed","evidence":"fixture passes"}]'
+  adv "$wf" "$st" --worker impl --round 'implement#2' --session impl-s --report "$f"
+  check 'lifecycle: the next judge round is a fresh launch, not a send' \
+    "$(o '[.assignment.next,(.assignment.worker // "none"),(.assignment.session // "none")] | join(" ")')" 'launch none none'
+  check 'lifecycle: earlier judges stay released' "$(o '.released | join(" ")')" 'cls-1 qa-1'
+  refuse_assignment 'relaunching a judge that already served' 'already served this run' "$wf" "$st" --worker cls-1 --round 'classify#2'
+  refuse_assignment 'relaunching the ship as a judge' 'already serves another slot' "$wf" "$st" --worker impl --round 'classify#2'
+  adv "$wf" "$st" --worker cls-2 --round 'classify#2'
+  check 'lifecycle: a fresh judge claims the round' "$(o '[.assignment.next,.assignment.worker] | join(" ")')" 'launch cls-2'
+  refuse_assignment 'binding a session that served this run' 'session already served this run' "$wf" "$st" \
+    --worker cls-2 --round 'classify#2' --session cls-1-s
+  adv "$wf" "$st" --worker cls-2 --round 'classify#2' --session cls-2-s
+  printf 'no block\n' > "$f"
+  adv "$wf" "$st" --worker cls-2 --round 'classify#2' --session cls-2-s --report "$f"
+  check 'lifecycle: a refused judge report goes back to the same judge' \
+    "$(o '[.assignment.next,.assignment.worker,.assignment.round] | join(" ")')" 'send cls-2 classify#3'
+  check 'lifecycle: a judge with a refused report is not released' "$(o '.released | join(" ")')" 'cls-1 qa-1'
+  adv "$wf" "$st" --worker cls-2 --round 'classify#3' --session cls-2-s
+  krisk "$f" medium not-required ccccccc
+  adv "$wf" "$st" --worker cls-2 --round 'classify#3' --session cls-2-s --report "$f"
+  has 'lifecycle: every round blocks on a nested repository' "$(o .spec)" 'no nested Git repository'
+  has 'lifecycle: test fixtures live in the round scratch' "$(o .spec)" 'Keep test fixtures, probe files'
+
+  # Delivery completes the run and releases every worker, so the merge-pending ship holds no copy;
+  # reopening clears the slots and relaunches the ship from the carried head.
+  local db="$S/lifecycle-deliver/workflow.json"
+  adv "$BUILD_DELIVER" "$db" --task 'merge pending'
+  st_impl "$BUILD_DELIVER" "$db" aaaaaaa bbbbbbb
+  refuse_assignment 'reopening a running run' 'only a complete run reopens' "$BUILD_DELIVER" "$db" --reopen --reason early
+  refuse_assignment 'reopening without a reason' 'needs --reason' "$BUILD_DELIVER" "$db" --reopen
+  adv "$BUILD_DELIVER" "$db" --outcome done
+  check 'lifecycle: delivery completes the run' "$(o .status)" complete
+  check 'lifecycle: a complete run never releases its ship, it lists it as merge pending' \
+    "$(o '[(.released | join(" ")),(.mergePending | join(" "))] | join("/")')" '/fixture-implementer'
+  adv "$BUILD_DELIVER" "$db" --reopen --reason 'merge conflict with main'
+  check 'lifecycle: reopening returns to the ship step at the carried head with a fresh launch' \
+    "$(o '[.status,.step,.iteration,.change.head,.assignment.next,(.assignment.worker // "none"),(.slots | length)] | join(" ")')" \
+    'running implement 2 bbbbbbb launch none 0'
+  check 'lifecycle: after reopening, the old ship is neither released nor merge pending' \
+    "$(o '[(.released | join(" ")),(.mergePending | join(" "))] | join("/")')" '/'
+  has 'lifecycle: the reopened ship is told why' "$(o .spec)" 'merge conflict with main'
+  has 'lifecycle: the reopened ship branches at the carried head' "$(o .spec)" 'git checkout -b "$1" bbbbbbb --'
+  has 'lifecycle: the reopened ship replaces the Setup branch line' "$(o .shipSetup)" 'Round checkout'
+  check 'lifecycle: the reopening is in the retro log' \
+    "$(jq -rc 'select(.event == "reopened") | [.detail.head,.detail.reason] | join(" ")' "$(dirname "$db")/retro.jsonl")" \
+    'bbbbbbb merge conflict with main'
+  refuse_assignment 'relaunching the torn-down ship' 'already served this run' "$BUILD_DELIVER" "$db" \
+    --worker fixture-implementer --round 'implement#2'
+  adv "$BUILD_DELIVER" "$db" --worker impl-2 --round 'implement#2'
+  check 'lifecycle: a new ship task takes the slot' "$(o '[.assignment.next,.assignment.worker] | join(" ")')" 'launch impl-2'
+  refuse_assignment 'reopening twice' 'only a complete run reopens' "$BUILD_DELIVER" "$db" --reopen --reason again
+
+  # Stopped and superseded runs are terminal.
+  local sp="$S/lifecycle-stop/workflow.json"
+  adv "$BUILD_DELIVER" "$sp" --task 'stopped'
+  adv "$BUILD_DELIVER" "$sp" --worker stop-impl --round 'implement#1'
+  refuse_assignment 'stopping without a reason' 'needs --reason' "$BUILD_DELIVER" "$sp" --stop
+  refuse_assignment 'combining lifecycle flags' 'use one of --reopen or --stop' "$BUILD_DELIVER" "$sp" --stop --reopen --reason both
+  adv "$BUILD_DELIVER" "$sp" --stop --reason "superseded by $S/other/workflow.json"
+  check 'lifecycle: a stopped run is terminal' "$(o .status)" stopped
+  has 'lifecycle: the stop reason is shown' "$(o .spec)" "superseded by $S/other/workflow.json"
+  check 'lifecycle: every worker of a stopped run is released, the ship included' "$(o '.released | join(" ")')" 'stop-impl'
+  check 'lifecycle: a stopped run offers no assignment' "$(o .assignment)" null
+  refuse_assignment 'recording on a stopped run' 'the workflow is stopped' "$BUILD_DELIVER" "$sp" --outcome done
+  refuse_assignment 'stopping twice' 'only a running run stops' "$BUILD_DELIVER" "$sp" --stop --reason again
+  check 'lifecycle: the stop is in the retro log' "$(jq -rc 'select(.event == "stopped") | .detail.reason' "$(dirname "$sp")/retro.jsonl")" "superseded by $S/other/workflow.json"
+
+  # An escalated run waits for the captain: its judges are released, its ship is kept.
+  local es="$S/lifecycle-escalated/workflow.json"
+  st_start "$wf" "$es" 'escalated'
+  st_impl "$wf" "$es" aaaaaaa bbbbbbb
+  st_risk "$wf" "$es" blocked not-required bbbbbbb
+  check 'lifecycle: an escalated run releases its judges only' \
+    "$(o '[.status,(.released | join(" ")),(.mergePending | join(" "))] | join("/")')" 'escalated/fixture-classifier/'
 }
 
 assignment_scope_case() {
@@ -388,14 +496,16 @@ assignment_cases() {
   check 'assignment: an otherwise valid result from the wrong generation is refused' "$RC" 1
   check 'assignment: refused results leave the dispatched round intact' "$(cat "$st")" "$before"
   adv "$wf" "$st" --worker impl --round 'implement#2' --session impl-session --report "$f"
-  check 'assignment: the new commit is handed to the same classifier' "$(o '[.change.head,.assignment.next,.assignment.worker] | join(" ")')" 'ccccccc send classifier'
+  check 'assignment: the new commit goes to a fresh classifier launch' "$(o '[.change.head,.assignment.next,(.assignment.worker // "none")] | join(" ")')" 'ccccccc launch none'
 
-  adv "$wf" "$st" --worker classifier --round 'classify#2' --session classifier-session
+  adv "$wf" "$st" --worker classifier-2 --round 'classify#2'
+  adv "$wf" "$st" --worker classifier-2 --round 'classify#2' --session classifier-2-session
   krisk "$f" medium not-required ccccccc
-  adv "$wf" "$st" --worker classifier --round 'classify#2' --session classifier-session --report "$f"
-  adv "$wf" "$st" --worker qa --round 'qa#2' --session qa-session
+  adv "$wf" "$st" --worker classifier-2 --round 'classify#2' --session classifier-2-session --report "$f"
+  adv "$wf" "$st" --worker qa-2 --round 'qa#2'
+  adv "$wf" "$st" --worker qa-2 --round 'qa#2' --session qa-2-session
   vreport "$f" FAIL ccccccc 'CAP-1:BLOCKER:second failed check'
-  adv "$wf" "$st" --worker qa --round 'qa#2' --session qa-session --report "$f"
+  adv "$wf" "$st" --worker qa-2 --round 'qa#2' --session qa-2-session --report "$f"
   adv "$wf" "$st" --worker impl --round 'step-back#1' --session impl-session
   rres "$f" done ccccccc ddddddd
   adv "$wf" "$st" --worker impl --round 'step-back#1' --session impl-session --report "$f"
@@ -419,6 +529,10 @@ legacy_assignment_case() {
 # shellcheck source=tests/workflows-parallel.sh
 . "$FIX_SRC/tests/workflows-parallel.sh"
 if [ "${1:-}" = parallel ]; then parallel_cases; finish; fi
+if [ "${1:-}" = lifecycle ]; then lifecycle_cases; assignment_policy_cases; finish; fi
+# shellcheck source=tests/workflows-reconcile.sh
+. "$FIX_SRC/tests/workflows-reconcile.sh"
+if [ "${1:-}" = reconcile ]; then reconcile_cases; finish; fi
 
 assignment_cases
 legacy_assignment_case
@@ -426,6 +540,8 @@ assignment_guard_cases
 checkout_cases
 assignment_policy_cases
 assignment_scope_case
+lifecycle_cases
+reconcile_cases
 if [ "${1:-}" = assignments ]; then finish; fi
 # expect_invalid <label> <jq edit of build-test-review> <needle>
 expect_invalid() {
@@ -963,7 +1079,7 @@ check '3h: no confirmed review findings, but security required -> security (not 
 st_vd $BTR "$st" FAIL bbbbbbb 'SEC-1:BLOCKER:the token is logged:secret-in-log' 'SEC-2:OPTIONAL:tighten the regex'
 check '3h: a blocking security finding goes to its own verifier first' "$(o .step)" verify-security
 check '3h: the verifier receives the security findings that block' "$(o '.inputs[] | select(.name == "feedback") | .items | map(.id)' | fb .)" '["SEC-1"]'
-check '3h: the same independent finding verifier serves verify-review and verify-security' "$(o '[.assignment.next,.assignment.worker] | join(" ")')" 'send fixture-verifier'
+check '3h: verify-security gets a fresh verifier, not the one that judged review' "$(o '[.assignment.next,(.assignment.worker // "none")] | join(" ")')" 'launch none'
 st_vd $BTR "$st" FAIL bbbbbbb 'SEC-1:BLOCKER:the token is logged:secret-in-log'
 check '3h: a confirmed security finding goes to the implementer' "$(o '"\(.step) \(.loops["review-fix"].used)"')" 'implement 1'
 st_impl $BTR "$st" bbbbbbb ccccccc '[{"id":"SEC-1","status":"fixed","evidence":"grep -r token src: no log line left"}]'
@@ -971,7 +1087,7 @@ st_risk $BTR "$st" high required ccccccc '["secrets"]'
 st_vd $BTR "$st" PASS ccccccc
 st_vd $BTR "$st" PASS ccccccc
 check '3h: security runs again on the new commit' "$(o .step)" security
-check '3h: the same security worker receives the re-check' "$(o '[.assignment.next,.assignment.worker] | join(" ")')" 'send fixture-security'
+check '3h: the security re-check gets a fresh worker' "$(o '[.assignment.next,(.assignment.worker // "none")] | join(" ")')" 'launch none'
 st_vd $BTR "$st" PASS ccccccc
 check '3h: security PASS -> ship' "$(o .step)" ship
 st_vd $BTR "$st" PASS ccccccc
@@ -1073,7 +1189,7 @@ adv $PBTR "$st" --outcome change-direction --report "$T/plan.md"
 check '3j: a planner that finds the request premise wrong raises change-direction early -> redirect' "$(o '"\(.step) \(.kind)"')" 'redirect decision'
 adv $PBTR "$st" --decide reshape --reason 're-plan the narrower request'
 check '3j: reshape re-plans (back to the plan step)' "$(o .step)" plan
-check '3j: the same planner is sent the direction with its recorded report' "$(o '[.assignment.next,.assignment.worker] | join(" ")')" 'send fixture-planner'
+check '3j: the re-plan goes to a fresh planner with the recorded report' "$(o '[.assignment.next,(.assignment.worker // "none")] | join(" ")')" 'launch none'
 check '3j: the re-plan receives the original direction' "$(cat "$(o '.inputs[] | select(.name == "direction") | .direction.report')")" "$(cat "$T/plan.md")"
 adv $BTR "$S/h/plan.json"
 check 'a state file of another workflow is refused' "$RC" 1

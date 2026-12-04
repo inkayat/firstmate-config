@@ -32,9 +32,10 @@ head under section 1.
    Engine 5 owns both review modes; do not migrate in-flight runs. Without
    binding, new code-review runs are local-only. Match any custom
    `--branch-prefix` to the brief and spawn.
-2. Every `work` step belongs to one **role alias within this workflow run**,
-   even across fix loops, format redos and a reshape. Different aliases use
-   different tasks and sessions, even if both map to the same role.
+2. Every `work` step belongs to one **role alias within this workflow run**.
+   The committing alias keeps its task across fix loops, format redos and a
+   reshape; a judge alias gets a fresh task each round (`8-workflows-copies.md`).
+   Different aliases use different tasks and sessions, even for the same role.
    A separate workflow run starts with its own workers, even for the same
    project and role. Do not look outside this run for an assignment.
    Read `next`'s `assignment` and `branchOwner`. Claim the exact round with
@@ -116,8 +117,7 @@ head under section 1.
    `paused` with the exact round and report path, and awaits the next inbox round.
    This is not task `done`;
    it does not latch a local-only completion head or authorize teardown or
-   publication. Keep all assigned tasks until the run is terminal; use its
-   `slots` to reconcile them through ordinary FirstMate completion/teardown,
+   publication. Tear tasks down only as `8-workflows-copies.md` says,
    preserving reports and any unlanded work. The branch owner handles task
    completion under the selected delivery mode, not on an intermediate result.
 3. Record each result. A work result on engines 3, 4, or 5 names the dispatched

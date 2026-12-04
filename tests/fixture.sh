@@ -75,25 +75,46 @@ has() { case $2 in *"$3"*) ok "$1" ;; *) bad "$1 (missing '$3' in: $2)" ;; esac;
 lacks() { case $2 in *"$3"*) bad "$1 (unexpected '$3' in: $2)" ;; *) ok "$1" ;; esac; }
 finish() { [ "$FAILED" -eq 0 ] && printf 'PASS\n'; exit "$FAILED"; }
 
+# Claim round <step>#<run> of role alias <role> the way the engine assigns it and print "<worker> <session>":
+# the bound task for an await or send, or a fresh fixture task (one that never served the run) for a launch.
+fixture_claim() { # <engine> <workflow> <state> <round> <role>
+  local w=$1 wf=$2 st=$3 round=$4 role=$5 worker slot_round session next n=1
+  read -r worker slot_round session < <(jq -r --arg r "$role" \
+    '.slots[$r] | "\(.worker // "-") \(.round // "-") \(.session // "-")"' "$st")
+  if [ "$worker" = - ]; then next=launch
+  elif [ "$slot_round" = "$round" ]; then next=await
+  else
+    next=$("$w" next "$wf" "$st" | jq -r --arg r "$round" \
+      '([.fork.members[]? | select(.round == $r) | .assignment.next] | first) // .assignment.next') || return
+  fi
+  if [ "$next" = launch ]; then
+    worker="fixture-$role"
+    while jq -e --arg w "$worker" 'any(.history[]; .worker == $w)' "$st" >/dev/null; do
+      n=$((n + 1)); worker="fixture-$role-$n"
+    done
+    session="fixture-session-${worker#fixture-}"
+    "$w" next "$wf" "$st" --worker "$worker" --round "$round" >/dev/null || return
+    "$w" next "$wf" "$st" --worker "$worker" --round "$round" --session "$session" >/dev/null || return
+  elif [ "$next" = send ] || [ "$session" = - ]; then
+    [ "$session" != - ] || session="fixture-session-${worker#fixture-}"
+    "$w" next "$wf" "$st" --worker "$worker" --round "$round" --session "$session" >/dev/null || return
+  fi
+  printf '%s %s\n' "$worker" "$session"
+}
+
 # Drive the real claim/record contract for scripted outcomes, without a runtime.
 fixture_work_result() { # <engine> <workflow> <state> <result flags...>
-  local w=$1 wf=$2 st=$3 role round previous worker session
+  local w=$1 wf=$2 st=$3 role round claimed
   shift 3
   if [ -f "$st" ]; then
-    read -r role round previous < <(jq -r '
+    read -r role round < <(jq -r '
       select((.engine == 3 or .engine == 4 or .engine == 5) and .status == "running")
       | .definition.steps[.current].role as $role | select($role != null)
-      | "\($role) \(.current)#\(.runs[.current]) \(.slots[$role].round // "-")"
+      | "\($role) \(.current)#\(.runs[.current])"
     ' "$st") || role=''
     if [ -n "$role" ]; then
-      worker="fixture-$role"; session="fixture-session-$role"
-      if [ "$previous" = - ]; then
-        "$w" next "$wf" "$st" --worker "$worker" --round "$round" >/dev/null || return
-      fi
-      if [ "$previous" != "$round" ]; then
-        "$w" next "$wf" "$st" --worker "$worker" --round "$round" --session "$session" >/dev/null || return
-      fi
-      set -- --worker "$worker" --round "$round" --session "$session" "$@"
+      claimed=$(fixture_claim "$w" "$wf" "$st" "$round" "$role") || return
+      set -- --worker "${claimed% *}" --round "$round" --session "${claimed#* }" "$@"
     fi
   fi
   "$w" next "$wf" "$st" "$@"

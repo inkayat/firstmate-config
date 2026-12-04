@@ -5,7 +5,7 @@ Read by the risk classifier, QA and the reviewer from the BASE branch, never fro
 ## Risk tiers here
 
 This repository configures the agents that judge every other project, so its gate files are the sensitive surface.
-- high: `bin/fm-workflow`, `bin/fm-retro`, `workflows/*.json`, `roles/*` (bodies, `manifest.json`), `firstmate/primary-policy.md`, `firstmate/policy/*.md`, `install.sh`, `bin/fm-update`, `skills/external.lock`, and changes matching [R-13](#checklist) (they define or execute the gates, the army, or what is installed on every machine).
+- high: `bin/fm-workflow`, `bin/fm-retro`, `bin/fm-reconcile`, `workflows/*.json`, `roles/*` (bodies, `manifest.json`), `firstmate/primary-policy.md`, `firstmate/policy/*.md`, `install.sh`, `bin/fm-update`, `skills/external.lock`, and changes matching [R-13](#checklist) (they define or execute the gates, the army, the forced teardown and cleanup of pool copies, or what is installed on every machine).
 - medium: the other `firstmate/*` files, `tests/*`, `bin/fm`, `bin/fm-role-handoff`.
 - low: `README.md`, `AGENTS.md` and other documentation that changes no behavior.
 

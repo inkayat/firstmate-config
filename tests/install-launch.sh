@@ -34,6 +34,7 @@ check 'external skill ancestor reference resolves from the shared root' \
   "$(cat "$HOME/.agents/skills/demo-method/../../references/checklist.md" 2>&1)" checklist
 check 'fresh install records hc in the home' "$(cat "$backend_file")" hc
 has 'fresh install records hc in the launcher env' "$(cat "$env_file")" 'FM_BACKEND="hc"'
+check 'fresh install creates the park-on-review flag in the home' "$([ -f "$FMHOME/config/park-on-review" ] && printf present)" present
 has 'captain file seeded with the policy pointer' "$(cat "$FMHOME/data/captain.md")" '$FM_CONFIG_ROOT/firstmate/primary-policy.md'
 check 'install never drives herdr (no root Herdr installer)' "$(cat "$HERDR_LOG" 2>/dev/null)" ''
 
@@ -55,6 +56,19 @@ check 'verify reports no drift' "$("$FMC/install.sh" --verify 2>&1 | tail -1)" '
 printf 'my own preferences\n' > "$FMHOME/data/captain.md"
 "$FMC/install.sh" > /dev/null 2>&1
 check 'existing captain file is never overwritten' "$(cat "$FMHOME/data/captain.md")" 'my own preferences'
+
+# --- park-on-review flag: created only when absent, never modified -------------
+printf 'set by hand\n' > "$FMHOME/config/park-on-review"
+out=$("$FMC/install.sh" 2>&1)
+has 'install reports an existing park-on-review flag' "$out" 'ok      config/park-on-review is present'
+check 'an existing park-on-review entry is never modified' "$(cat "$FMHOME/config/park-on-review")" 'set by hand'
+rm "$FMHOME/config/park-on-review"
+out=$("$FMC/install.sh" --verify 2>&1)
+has 'verify reports the missing park-on-review flag as drift' "$out" 'DRIFT   create config/park-on-review'
+check 'verify does not create the park-on-review flag' "$([ -e "$FMHOME/config/park-on-review" ] && printf present || printf absent)" absent
+out=$("$FMC/install.sh" 2>&1)
+has 'install recreates a missing park-on-review flag' "$out" 'changed created config/park-on-review'
+check 'the recreated park-on-review flag is an empty file' "$([ -f "$FMHOME/config/park-on-review" ] && [ ! -s "$FMHOME/config/park-on-review" ] && printf empty)" empty
 
 # --- launch from an unrelated project directory ---------------------------------
 project="$T/some-project"

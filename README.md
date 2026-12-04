@@ -30,10 +30,11 @@ cd firstmate-config
 ./install.sh
 ```
 
-[`install.sh`](install.sh) creates the operational home, records the backend
-in `~/.config/firstmate-config/env` and `$FM_HOME/config/backend`, links the
-routing profile, shared skills and OMP role agents, and installs the `fm` link
-under `~/.local/bin`. Add that directory to `PATH`. Installation requires this
+[`install.sh`](install.sh) creates the operational home and, when absent, its
+`config/park-on-review` flag (an existing entry is never changed), records the
+backend in `~/.config/firstmate-config/env` and `$FM_HOME/config/backend`, links
+the routing profile, shared skills and OMP role agents, and installs the `fm`
+link under `~/.local/bin`. Add that directory to `PATH`. Installation requires this
 directory to be the Git root; a nested dotfiles copy is refused before machine
 state is touched.
 
@@ -410,7 +411,8 @@ An empty step object uses the shared step unchanged; local fields override share
 | `fm-workflow select [<kind>] (--delivery <mode> \| --none <why>)` | The workflow a kind of task must run, or its exception; `--delivery` is required for a code-changing kind that runs a workflow, and `no-mistakes` is refused; no kind prints the closed table |
 | `fm-workflow validate <workflow\|file>` | Schema, roles exist and can produce each step's output, every outcome routed, every step reachable, every cycle passes a limited loop |
 | `fm-workflow check` | The whole army: workflows validate, the selection table resolves, the manifest matches the roles, the call graph has one level, every role is reachable or documented ad hoc |
-| `fm-workflow next <workflow> <state-file> [--task t] [--role alias=role] [--parallel] [--spec] [--worker id --round '<step>#<run>' [--session gen]] [--report f] [--outcome o] [--decide c --reason r]` | Inspect, claim or record a round; at start only, `--role` swaps an alias and `--parallel` opts `build-test-review` into concurrent QA and code review |
+| `fm-workflow next <workflow> <state-file> [--task t] [--role alias=role] [--parallel] [--spec] [--worker id --round '<step>#<run>' [--session gen]] [--report f] [--outcome o] [--decide c --reason r]` | Inspect, claim or record a round; at start only, `--role` swaps an alias and `--parallel` opts `build-test-review` into concurrent QA and code review; `released` lists the tasks reconcile may tear down |
+| `fm-workflow next <workflow> <state-file> (--reopen \| --stop) --reason r` | Reopen a delivered run from its carried head with a fresh ship, or stop (supersede) a running one |
 | `fm-workflow verdict\|result\|risk <report>` | Strict parse of a report's final fenced block; anything else is a FAIL (verdict) or invalid |
 
 New direct-PR runs of the five code-review workflows bind the project and
@@ -429,12 +431,21 @@ blocks ship; uncovered advisory checks are `NOT_RUN` with reasons.
 
 The engine launches or steers nothing. Repository-bound runs use engine 5,
 in either review mode. Other serial runs use engine 3.
-The Captain claims each round, launches once per role alias, binds the original
-`spawn_gen`, and uses FirstMate's inbox for later rounds. A missing or changed
-session stops dispatch rather than triggering a replacement. Distinct aliases stay
+The Captain claims each round, launches the committing alias once and every
+judge round fresh, binds the original `spawn_gen`, and uses FirstMate's inbox for
+the committing alias's later rounds. A missing or changed session stops
+dispatch rather than triggering a replacement. Distinct aliases stay
 independent; every round receives current inputs and evidence is tied to the
 exact head. The state and report snapshots live in the task's data folder
 beside the retro log. Existing engine-2 runs keep their original behavior.
+[`bin/fm-reconcile run`](bin/fm-reconcile), at every session start and after a
+round or run releases a task, tears released tasks down through official
+`fm-teardown.sh` (never forced) after archiving unpublished ship heads, leaves
+merge-pending ships and their copies to official park-on-review until their PR
+merges (counting them, with their wait, on one `waiting` line), archives a
+closed PR's exact head before tearing its ship down, and archives then returns
+unowned dirty pool copies; see
+[policy §8, copies](firstmate/policy/8-workflows-copies.md#reconcile).
 
 Only an explicit per-task `--parallel` on the initial `build-test-review`
 command enables parallel review. QA and code review judge the same head
@@ -640,7 +651,7 @@ bash tests/standalone-contract.sh
 bash tests/policy.sh         # policy entry file, section index, file sizes
 bash tests/status.sh         # bin/fm-status: exact blocks, reason codes, unreadable snapshot, no free text, read-only
 bash tests/roles.sh          # role lint, structure, skills inventory, handoff expansion, policy text, install --verify
-bash tests/workflows.sh      # schema, block parsers, engine sequences, forcing rule, army check, retro records
+bash tests/workflows.sh      # schema, block parsers, engine sequences, copy lifecycle, fm-reconcile on a fake pool, forcing rule, army check, retro records
 bash tests/workflow-precheck.sh # direct workflow, local Git and canned runner
 bash tests/retro.sh          # bin/fm-retro: record, report, propose, route records, eval
 bash tests/self-improve-route.sh # application ring: routing, check-head, pattern to fake PR

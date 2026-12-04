@@ -36,16 +36,16 @@ write_verdict() {
   { printf '%s\n' '```verdict'; jq -nc --arg h "$1" --arg v "$2" --argjson f "${3:-[]}" --argjson d "${4:-[]}" \
     '{verdict:$v,commit:$h,feedback:$f,dropped:$d}'; printf '%s\n' '```'; } > "$REP"
 }
-claim_member() {
-  local step=$1 previous info
-  info=$(jq -r --arg s "$step" '.definition.steps[$s].role as $role |
-    "\($role) \($s)#\(.runs[$s]) \(.slots[$role].round // "-")"' "$S")
-  read -r MEMBER ROUND previous <<<"$info"
-  if [ "$previous" = - ]; then next --worker "fixture-$MEMBER" --round "$ROUND" >/dev/null; fi
-  OUT=$(next --worker "fixture-$MEMBER" --round "$ROUND" --session "fixture-session-$MEMBER")
+claim_member() { # the claimed worker and session land in MW and MS
+  local step=$1 info claimed
+  info=$(jq -r --arg s "$step" '.definition.steps[$s].role as $role | "\($role) \($s)#\(.runs[$s])"' "$S")
+  read -r MEMBER ROUND <<<"$info"
+  claimed=$(fixture_claim "$W" "$WF" "$S" "$ROUND" "$MEMBER")
+  MW=${claimed% *} MS=${claimed#* }
+  OUT=$(next --worker "$MW" --round "$ROUND" --session "$MS")
 }
 record_member() {
-  OUT=$(next --worker "fixture-$MEMBER" --round "$ROUND" --session "fixture-session-$MEMBER" --report "$REP")
+  OUT=$(next --worker "$MW" --round "$ROUND" --session "$MS" --report "$REP")
 }
 judge_member() {
   claim_member "$1"
@@ -173,8 +173,8 @@ refusal_case() {
       fi
       write_result "$reported_base" "$reported_head"
       claim_member implement
-      expect_refused "$name" 1 "$reason" next --worker "fixture-$MEMBER" --round "$ROUND" \
-        --session "fixture-session-$MEMBER" --report "$REP" ;;
+      expect_refused "$name" 1 "$reason" next --worker "$MW" --round "$ROUND" \
+        --session "$MS" --report "$REP" ;;
     invalid-direct-precheck)
       local definition="${S%/*}/research-decide.json"
       jq '.directPrecheck = false' "$FIX_SRC/workflows/research-decide.json" > "$definition"
@@ -492,6 +492,8 @@ has 'publication proof keeps the missing launcher reason' "$(view .spec)" \
   'lint: NOT_RUN (argv ["fixture-ship-lint"]) (isolated launcher unavailable)'
 OUT=$(next --outcome 'done')
 expect 'delivery can be recorded after the guard' .status complete
+OUT=$(next --reopen --reason 'merge conflict after delivery')
+expect 'reopening clears the delivery authorization' '[.status,.step,.deliveryReady,(.deterministic.delivery == null)] | join(" ")' 'running implement false true'
 
 for route in serial serial-security parallel; do
   setup "verifier-$route" fm/ "$route"

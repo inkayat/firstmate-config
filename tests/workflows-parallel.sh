@@ -11,20 +11,23 @@ parallel_start() {
   check 'parallel: fork is pinned to the implemented head' "$(o .fork.head)" bbbbbbb
 }
 
-pclaim() {
-  local round=$1 alias=$2 worker="fixture-$2" session="fixture-session-$2"
+PW='' PSES=''
+pclaim() { # the claimed worker and session land in PW and PSES
+  local round=$1 alias=$2 claimed
   if ! jq -e --arg a "$alias" '.slots[$a] != null' "$ps" >/dev/null; then
-    adv build-test-review "$ps" --worker "$worker" --round "$round"
+    adv build-test-review "$ps" --worker "fixture-$alias" --round "$round"
     check "parallel: claim launches $round in its own slot" "$(o '.assignment.next + ":" + .assignment.round')" "launch:$round"
     has "parallel: $round checks out the common detached head" "$(o .spec)" "git checkout --detach $(jq -r .change.head "$ps")"
   fi
-  adv build-test-review "$ps" --worker "$worker" --round "$round" --session "$session"
+  claimed=$(fixture_claim "$W" build-test-review "$ps" "$round" "$alias") || { bad "parallel: claim $round: refused"; return 1; }
+  PW=${claimed% *} PSES=${claimed#* }
+  adv build-test-review "$ps" --worker "$PW" --round "$round" --session "$PSES"
 }
 
 precord() {
   local round=$1 alias=$2 f=$3
   pclaim "$round" "$alias"
-  adv build-test-review "$ps" --worker "fixture-$alias" --session "fixture-session-$alias" --round "$round" --report "$f"
+  adv build-test-review "$ps" --worker "$PW" --session "$PSES" --round "$round" --report "$f"
   if [ "$RC" = 0 ]; then ok "parallel: record $round"; else bad "parallel: record $round: $OUT"; fi
 }
 
