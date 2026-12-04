@@ -593,6 +593,8 @@ done
 check 'deterministic workflow refusal fixtures pass' "$?" 0
 /bin/bash "$FIX_SRC/tests/workflow-precheck.sh" rebase-tiers
 check 'deterministic rebase tier and merge-ask fixtures pass' "$?" 0
+/bin/bash "$FIX_SRC/tests/workflow-precheck.sh" check-identity
+check 'mandatory check identity fixtures pass (exact argv, head and platform)' "$?" 0
 
 # One engine, no names in it: the definitions bind steps to roles only through the roles map.
 check 'the engine hard-codes no step name or role name' "$(grep -vE '^[[:space:]]*#' "$W" | grep -vE 'layer must be|is not a known mode' | grep -nE '"(qa|implement|review|classify|ship|plan|security|verify-review|step-back|redirect)"|senior-fullstack|code-reviewer|planner|risk-classifier|finding-verifier' || true)" ''
