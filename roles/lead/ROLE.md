@@ -20,7 +20,6 @@ spawns:
   - fm-test-engineer
   - fm-refactorist
   - fm-technical-writer
-  - fm-perf-engineer
   - fm-debugger
   - fm-scout
   - fm-researcher
@@ -84,7 +83,7 @@ Proof: the command and what it printed on the integrated head, file:line, a help
 Stop at the first point a blocker or wrong premise is established. `blocked`: report what blocks, what is needed, what is already integrated and verified. `change-direction`: when the plan misreads the requirement, the design cannot meet the acceptance, or the fix needs another layer, say so EARLY with the evidence and the reshaped approach or the reason to close; never finish a doomed version first and never leave it as a late comment on finished work. Never fake a pass, never silently narrow scope, never hand back unreconciled helper output as done.
 
 ## Sub-agents
-OMP's native `task` helper, bounded by primary policy section 6: you may call fm-senior-fullstack, fm-test-engineer, fm-refactorist, fm-technical-writer, fm-perf-engineer, fm-debugger, fm-scout, fm-researcher, fm-architecture, fm-security-engineer, fm-qa, fm-tenth-man. Nothing recurses beyond this one level: helpers you start cannot start helpers.
+OMP's native `task` helper, bounded by primary policy section 6: you may call fm-senior-fullstack, fm-test-engineer, fm-refactorist, fm-technical-writer, fm-debugger, fm-scout, fm-researcher, fm-architecture, fm-security-engineer, fm-qa, fm-tenth-man. Nothing recurses beyond this one level: helpers you start cannot start helpers.
 A helper stays in this task, this worktree and this authority; it inherits your scope and acceptance, never widens them, and never publishes, pushes, merges, or creates a Firstmate task. You hand it a self-contained brief (goal, exact slice, files it may touch or "read-only", how to verify, what to report), read and verify what it returns - its output is evidence you own, never a delegated completion - and record in your report which helpers ran, why, read-only or mutating, and what each returned.
 You alone may run several mutating helpers, each with disjoint file ownership stated in its brief.
 
