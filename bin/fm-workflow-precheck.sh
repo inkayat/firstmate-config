@@ -170,13 +170,26 @@ precheck_rebase_tier() ( # <object-only git dir> <task dir> <old base> <old head
       "$nb" "$nh" -- "$path" 2>/dev/null | normalized > "$tmp/after" || fallback 'checker error: git diff failed'
     cmp -s "$tmp/before" "$tmp/after" || printf '%s\0' "$path" >> "$tmp/changed"
   done < "$tmp/change-paths"
+  # The trusted frozen-core authority on either base protects more paths; an
+  # unreadable one is indeterminate, never ignored.
+  local authority='[]' tree blob
+  for tree in "$ob" "$nb"; do
+    blob=$(pg cat-file blob "$tree:firstmate/frozen-core.json" 2>/dev/null) || continue
+    authority=$(jq -c --argjson known "$authority" '
+      if (.entries | type) == "array" and all(.entries[]; (.path | type) == "string" and (.match | IN("exact", "prefix", "basename")))
+      then $known + [.entries[] | {path, match}] else error("invalid") end' <<<"$blob" 2>/dev/null) \
+      || fallback "indeterminate: the frozen-core authority at $tree is unreadable"
+  done
   record=$(jq -nc --arg ob "$ob" --arg oh "$oh" --arg nb "$nb" --arg nh "$nh" \
     --argjson pairs "$pairs" --argjson unequal "$unequal" --argjson upstream "$(list "$tmp/upstream-all")" \
     --argjson conflicts "$(list "$tmp/conflicts")" --argjson changed "$(list "$tmp/changed")" \
-    --argjson overlap "$(list "$tmp/selected")" '
-    # Upstream edits to these change the rules a judge applies.
+    --argjson overlap "$(list "$tmp/selected")" --argjson authority "$authority" '
+    # Upstream edits to these change the rules a judge applies, as do paths
+    # the trusted frozen-core authority protects.
+    def protected: . as $p | any($authority[]; .path as $q | (.match == "exact" and $p == $q)
+      or (.match == "prefix" and ($p | startswith($q))) or (.match == "basename" and ($p | split("/") | last) == $q));
     def rule: test("(^|/)(REVIEW|AGENTS|CLAUDE)\\.md$") or test("^(roles|workflows|firstmate/policy|\\.firstmate)/")
-      or test("(^|/)crew-dispatch\\.json$") or . == "firstmate/primary-policy.md";
+      or test("(^|/)crew-dispatch\\.json$") or . == "firstmate/primary-policy.md" or protected;
     # Prose that defines no behavior. Skills and rule files are configuration;
     # a .txt file outside doc/ or docs/ may be data (requirements.txt): code.
     def doc: (rule | not) and (test("\\.(md|markdown|rst|adoc|asciidoc)$"; "i") or test("(^|/)docs?/.*\\.txt$"; "i"))
@@ -248,21 +261,28 @@ precheck_judge_deltas() {
         [.deterministic.deltas[]? | select([.oldBase,.oldHead,.newBase,.newHead]==[$ob,$oh,$nb,$nh])] | first // empty
       ' <<<"$state") || return
       if [ -z "$cached" ]; then
-        cached=$(precheck_delta "$gitdir" "$dir" "$ob" "$oh" "$nb" "$nh") || die "cannot derive rebase delta for $judge"
+        # Unreadable history (pruned objects, a rewritten range) must not abort the
+        # full path: judge the current change alone, which stays readable.
+        cached=$(precheck_delta "$gitdir" "$dir" "$ob" "$oh" "$nb" "$nh" 2>/dev/null) \
+          || cached=$(jq -nc --arg ob "$ob" --arg oh "$oh" --arg nb "$nb" --arg nh "$nh" \
+            '{oldBase:$ob, oldHead:$oh, newBase:$nb, newHead:$nh, rangeDiff:null, upstreamDiff:null,
+              unavailable:"historical comparison unavailable: Git could not compare \($ob)..\($oh) with \($nb)..\($nh)"}') \
+          || return
       fi
+      if jq -e '.unavailable != null' <<<"$cached" >/dev/null; then supplemental=unavailable; fi
       # Range-diff is navigation, not a coverage proof. Materialize the exact
       # current PR patch once per accepted head, independent of judge or pairing.
-      if [ "$supplemental" = false ] && [ -z "$current_diff" ]; then
+      if [ "$supplemental" != true ] && [ -z "$current_diff" ]; then
         current_diff=$(jq -r '[.deterministic.deltas[]? | .currentDiff // empty] | first // empty' <<<"$state") || return
         if [ -z "$current_diff" ]; then
           current_diff=$(mktemp "$dir/current-diff.XXXXXX") || return
           precheck_git --git-dir="$gitdir" diff --binary --full-index --no-color --no-ext-diff --no-textconv --no-renames \
-            "$nb" "$nh" -- > "$current_diff" || return
+            "$nb" "$nh" -- > "$current_diff" || die "cannot read the current change $nb..$nh for $judge"
         fi
       fi
-      state=$(jq --arg judge "$judge" --argjson delta "$cached" --argjson supplemental "$supplemental" --arg diff "$current_diff" '
-        .deterministic.deltas[$judge]=($delta | .supplemental=$supplemental
-          | if $supplemental then del(.currentDiff) else .currentDiff=$diff end)
+      state=$(jq --arg judge "$judge" --argjson delta "$cached" --arg supplemental "$supplemental" --arg diff "$current_diff" '
+        .deterministic.deltas[$judge]=($delta | .supplemental=($supplemental != "false")
+          | if $supplemental == "true" then del(.currentDiff) else .currentDiff=$diff end)
       ' <<<"$state") || return
     done <<<"$jobs"
   fi
@@ -293,8 +313,10 @@ def gates_pass($head):
 # head's verdicts, unchanged, to the exact new head; they are records of a
 # judgment, not a new one, and always name the head and base actually judged.
 # Row 1 carries classification too; rows 2 and 3 classify again (QA entry then
-# applies precheck_tier_route). A missing verdict, an isolated fast-check FAIL
-# or a further target move takes the full path.
+# applies precheck_tier_route). QA and ship carry only when isolated receipts
+# show every declared check passing on the new head; otherwise QA runs the
+# tests there. A missing verdict, an isolated fast-check FAIL or a further
+# target move takes the full path.
 precheck_apply_tier() { # stdin: proposed state; <previous state> <tier> <target tip> <new base> <ship receipt|null>
   jq --argjson old "$1" --argjson tier "$2" --arg tip "$3" --arg nb "$4" --argjson receipt "$5" "$PRECHECK_JQ_GATES"'
     def demote($why): .rationale = "\($why); the checker proposed row \(.row): \(.rationale)" | .row = 4 | .gates = "full";
@@ -305,11 +327,14 @@ precheck_apply_tier() { # stdin: proposed state; <previous state> <tier> <target
         elif $fast_fail then demote("an isolated fast check failed on the rebased head, so independent QA judges it")
         elif $tip != $nb then demote("the target moved to \($tip) during the rebase")
         else . end) as $t
-    | ($receipt != null and any($receipt.results[]?; .status == "FAIL")) as $ship_fail
-    | (["review", "verify-review", "security", "verify-security"] + (if $ship_fail then [] else ["ship"] end)) as $judged_later
-    | (if $t.row == 1 then ["classify", "qa", "ui-verify"] + $judged_later
-       elif $t.row == 2 then ["qa", "ui-verify"]
-       elif $t.row == 3 then ["qa", "ui-verify"] + $judged_later
+    # NOT_RUN is not evidence: only receipts passing every declared check on this head are tests.
+    | ($receipt != null and $receipt.head == $nh and $receipt.eligible == true
+        and all($receipt.results[] | select(.argv != null); .status == "PASS")) as $tested
+    | (if $tested then ["qa"] else [] end) as $tests
+    | (["review", "verify-review", "security", "verify-security"] + (if $tested then ["ship"] else [] end)) as $judged_later
+    | (if $t.row == 1 then ["classify"] + $tests + ["ui-verify"] + $judged_later
+       elif $t.row == 2 then $tests + ["ui-verify"]
+       elif $t.row == 3 then $tests + ["ui-verify"] + $judged_later
        else [] end) as $steps
     | ({"1":"rebase/unchanged", "2":"rebase/overlap-review", "3":"rebase/document-conflict"}[$t.row | tostring]) as $record
     | ([ $steps[] as $s | $old.history | to_entries | map(select(.value.step == $s and .value.outcome != "redo")) | last
@@ -317,14 +342,16 @@ precheck_apply_tier() { # stdin: proposed state; <previous state> <tier> <target
        | sort_by(.key)
        | map(.value + {commit:$nh, base:$nb, carried:{from:(.value.carried.from // $oh), fromBase:(.value.carried.fromBase // $ob),
                                                      row:$t.row, record:$record}})) as $carried
-    | .deterministic.tier = ($t + (if $t.row == 2 or $t.row == 3 then {previous:($old.attrs | {tier, security, commit})} else {} end))
+    | .deterministic.tier = ($t
+        + (if $t.row < 4 then {tested:$tested} + (if $tested then {} else {rerunTests:"qa"} end) else {} end)
+        + (if $t.row == 2 or $t.row == 3 then {previous:($old.attrs | {tier, security, commit})} else {} end))
     | .emit += [{event:"rebase-tier", step:$old.current, run:$old.runs[$old.current], commit:$nh,
-                 detail:($t + {carried:[$carried[].step]})}]
+                 detail:(.deterministic.tier + {carried:[$carried[].step]})}]
     | if $t.row == 4 then .
       elif $t.row == 1 then
         .attrs = ($old.attrs + {commit:$nh, carried:{from:($old.attrs.carried.from // $oh), row:$t.row}})
         | .history += $carried
-        | (if any($carried[]; .step == "ship") then .definition.steps.ship.on.pass else "ship" end) as $next
+        | (if ($tested | not) then "qa" elif any($carried[]; .step == "ship") then .definition.steps.ship.on.pass else "ship" end) as $next
         | .runs[.current] -= 1 | .current = $next | .runs[$next] = ((.runs[$next] // 0) + 1)
         | .deterministic.shipChecks = $receipt
       else
@@ -336,12 +363,12 @@ precheck_apply_tier() { # stdin: proposed state; <previous state> <tier> <target
 # At QA entry after a row-2 or row-3 rebase, the fresh classification decides:
 # unchanged or lower, the row continues (row 2: the overlap review; row 3: ship
 # or delivery). A higher tier or a newly required security review adds the
-# security judge before ship.
+# security judge before ship. Without tested receipts QA runs here first.
 precheck_tier_route() { # stdin: proposed state at QA entry
   jq "$PRECHECK_JQ_GATES"'
     def rank: if . == null then 3 else ({"low":0, "medium":1, "high":2}[.] // 3) end;
     .change.head as $h | (.deterministic.tier // null) as $t
-    | if (.engine // 0) < 6 or $t == null or ($t.row != 2 and $t.row != 3) or $t.newHead != $h or (current_pass("qa"; $h) | not) then .
+    | if (.engine // 0) < 6 or $t == null or ($t.row != 2 and $t.row != 3) or $t.newHead != $h then .
       else
         ($t.previous // {}) as $p
         | {tier:.attrs.tier, security:.attrs.security} as $now
@@ -350,12 +377,35 @@ precheck_tier_route() { # stdin: proposed state at QA entry
              .deterministic.tier.escalated = {from:{tier:$p.tier, security:$p.security}, to:$now}
              | .attrs.security = "required" | .attrs.addedJudges = ["security"]
            else . end)
-        | (if $t.row == 2 then "review" elif $rose then "security"
+        | (if (current_pass("qa"; $h) | not) then .current
+           elif $t.row == 2 then "review" elif $rose then "security"
            elif current_pass("ship"; $h) then .definition.steps.ship.on.pass else "ship" end) as $next
         | .emit += [{event:"rebase-tier-route", step:.current, run:.runs[.current], commit:$h,
                      detail:{row:$t.row, rose:$rose, next:$next, from:{tier:$p.tier, security:$p.security}, to:$now}}]
-        | .runs[.current] -= 1 | .current = $next | .runs[$next] = ((.runs[$next] // 0) + 1)
+        | if $next == .current then . else .runs[.current] -= 1 | .current = $next | .runs[$next] = ((.runs[$next] // 0) + 1) end
       end'
+}
+
+# After a fresh judgment in rows 1-3, pass over judges whose verdicts were
+# carried to this head. A classification rise reruns security and ship.
+precheck_tier_skip() { # stdin: proposed state
+  jq "$PRECHECK_JQ_GATES"'
+    def carried_pass($s; $h): latest($s) as $e | $e != null and $e.commit == $h and $e.carried != null
+      and (if $s == "review" then verified_pass("review"; "verify-review"; $h)
+           elif $s == "security" then verified_pass("security"; "verify-security"; $h)
+           else $e.outcome == "pass" end);
+    def target($s): .attrs as $a | .definition.steps[$s].on.pass
+      | if type == "string" then .
+        elif type == "array" then [.[] | select((.when // {}) | to_entries
+          | all(.[]; . as $c | ($a[$c.key] // null) as $v | $v != null and ($c.value | index($v)) != null)) | .to] | first
+        else .to end;
+    def skippable: if .deterministic.tier.escalated != null then ["ui-verify", "review"] else ["ui-verify", "review", "security", "ship"] end;
+    def skip($h): if (.current as $c | skippable | index($c)) != null and carried_pass(.current; $h)
+      then target(.current) as $n | .runs[.current] -= 1 | .current = $n | .runs[$n] = ((.runs[$n] // 0) + 1) | skip($h)
+      else . end;
+    .change.head as $h
+    | if .status == "running" and (.engine // 0) >= 6 and (.deterministic.tier.newHead // null) == $h
+         and (.deterministic.tier.row // 4) < 4 then skip($h) else . end'
 }
 
 # Consume the graph's proposed next state, before assigning any worker or making
@@ -366,12 +416,13 @@ precheck_advance() (
   new=$(cat) || return
   old=$(jq -c . "$state") || return
   cur=$(jq -r .current <<<"$old")
-  step=$(jq -r .current <<<"$new")
   owner=$(jq -r '.branchOwner // empty' <<<"$new")
   head=$(jq -r '.change.head // empty' <<<"$new")
   target=$(jq -r '.deterministic.request.base // empty' <<<"$old")
   action=$(jq -r '.history[-1].outcome // empty' <<<"$new")
   if [ "$(jq -r .status <<<"$new")" != running ] || [ "$action" = redo ]; then printf '%s\n' "$new"; return; fi
+  if [ "$mode" = advance ]; then new=$(precheck_tier_skip <<<"$new") || return; fi
+  step=$(jq -r .current <<<"$new")
 
   if [ "$mode" = prepare ]; then
     [ "$cur" = deliver ] || die '--prepare-delivery requires a ship verdict on the current head'

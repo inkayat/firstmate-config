@@ -72,15 +72,17 @@ and fixed rules only; no model takes part. It reads:
   either side, or that are its declared or literal direct dependencies;
 - upstream changes to rule files: `REVIEW.md` and `AGENTS.md` at any depth,
   `roles/`, `workflows/`, `firstmate/policy/` and `crew-dispatch.json`, plus
-  `CLAUDE.md`, `firstmate/primary-policy.md` and the trusted `.firstmate/`
-  declarations, which also change what a judge applies;
+  `CLAUDE.md`, `firstmate/primary-policy.md`, the trusted `.firstmate/`
+  declarations, and every path the trusted frozen-core authority
+  (`firstmate/frozen-core.json` on the old or new base) protects, the authority
+  itself included; an unreadable authority is indeterminate;
 - the paths whose own patch changed (ignoring line numbers and blob ids).
 
 | Row | Facts | Gates on the new head |
 | --- | --- | --- |
-| 1 | Empty range-diff; no overlap and no rule-file change | Tests and hosted CI only; every earlier verdict, classification included, is carried (`rebase/unchanged`) |
-| 2 | Upstream touched the change's paths or rule files without conflict: an empty range-diff, or only document conflicts beside such a clean change | Tests and a fresh classification, then a review of the overlap only; QA is carried (`rebase/overlap-review`) |
-| 3 | Only document conflicts were resolved, the patch changed only there, and upstream touched nothing else of the change and no rule file | Tests and a fresh classification, no routine judge; QA, review and ship are carried (`rebase/document-conflict`) |
+| 1 | Empty range-diff; no overlap and no rule-file change | Tests and hosted CI only; every earlier verdict, classification included, is carried (`rebase/unchanged`), QA and ship only with tested receipts |
+| 2 | Upstream touched the change's paths or rule files without conflict: an empty range-diff, or only document conflicts beside such a clean change | Tests and a fresh classification, then a review of the overlap only; QA is carried with tested receipts (`rebase/overlap-review`) |
+| 3 | Only document conflicts were resolved, the patch changed only there, and upstream touched nothing else of the change and no rule file | Tests and a fresh classification, no routine judge; review is carried, and QA and ship with tested receipts (`rebase/document-conflict`) |
 | 4 | A code or rule-file conflict was resolved, or a code or rule-file patch changed | The full path: tests, classification, QA and review of the resolution |
 
 The strongest condition wins: any code or rule-file conflict or changed code
@@ -98,7 +100,9 @@ and skills are never documents. Only a Git error or an indeterminate or
 unclassified input takes the full path with `fallback: true`: for example a
 rewritten upstream where the old base is not an ancestor of the new one, a
 changed range-diff with no changed path, or document edits outside every
-resolved conflict. Nothing is downgraded. Rows 1 to 3 also take the full path
+resolved conflict. Nothing is downgraded. When the historical comparison
+itself cannot be read (for example pruned old objects), judges review the full
+current change instead of the run stopping. Rows 1 to 3 also take the full path
 when the old head lacks a complete set of passing verdicts, when an isolated
 fast check failed on the rebased head (independent QA then judges it; fast
 checks stay observe-only), or when the target moved again during the rebase.
@@ -107,15 +111,16 @@ A carried verdict is a record of the original judgment, not a new one: the
 history entry is bound to the exact new head and keeps the original judge,
 run and report under `carried` (`from` and `fromBase`: the head and base the
 judge actually judged, unchanged across repeated carries; `row`; `record`).
-The verification stamp marks it as carried and not rerun. Ship is carried
-only when it had passed on the old head and the new head's isolated ship
-receipt shows no `FAIL`. "Tests" are the rebasing implementer's reported
-checks on the new head (the rebase handoff requires them) and the isolated
-receipts where a runner exists; every test or CI failure returns to the
-implementer. For rows 1 and 3 the delivery and the merge ask carry a
+The verification stamp marks it as carried and not rerun. QA and ship are
+carried only when the new head's isolated receipts show every declared check
+passing (`tested`); `NOT_RUN` is not evidence. Otherwise QA runs the project
+tests on the exact new head (`rerunTests`) and judges whose verdicts were
+carried are passed over after it, while ship judges the new head. Every test or
+CI failure returns to the implementer. For rows 1 and 3 the delivery and the merge ask carry a
 disclosure built from the recorded history of the exact head: the verdicts
 actually carried and the head they were judged on, the judgments made on this
-head (a fresh row-3 classification and any added security review), any
+head (a fresh row-3 classification, a test rerun and any added security
+review; a step judged again supersedes its carried verdict), any
 classification rise, and the residual risk: a semantic interaction through
 paths neither side touches is not reviewed. Each decision is logged to `retro.jsonl` as a
 `rebase-tier` event with the row, rationale, paths and carried steps; a fresh
@@ -128,7 +133,8 @@ asking a human for merge approval, and only for the PR being proposed, refresh
 the authorized target ref, read the live PR head and its required hosted CI
 result, and run `next <workflow> <state> --merge-ask --head <live PR head> --ci
 <passed|failed|pending>` on the delivered run. Ask only on
-`mergeAskReady: true`, for that exact head and target tip.
+`mergeAskReady: true` from that call, for that exact head and target tip. A
+later plain read never reports a stored ask as ready; ask again first.
 
 - A live PR head other than the delivered head, or a moved branch, is refused.
 - A head that does not contain the current target is stale: the ask is

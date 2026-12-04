@@ -426,7 +426,26 @@ seven
 eight
 nine'
 
+# Canned isolated receipts: every declared check passed on the requested head.
+# The fixture executable never invokes the supplied argv.
+pass_runner() {
+  local runner="$HOME/.local/libexec/firstmate-precheck-vz"
+  mkdir -p "${runner%/*}"
+  printf '%s\n' '#!/bin/sh' 'cat >/dev/null' \
+    "printf '%s\\n' '{\"build\":\"PASS\",\"lint\":\"PASS\",\"typecheck\":\"PASS\",\"test\":\"PASS\"}'" > "$runner"
+  chmod +x "$runner"
+}
+no_runner() { rm -f -- "$HOME/.local/libexec/firstmate-precheck-vz"; }
+# A trusted frozen-core authority on main, under the topic.
+frozen_authority() {
+  on_main 'frozen-core authority' firstmate/frozen-core.json \
+    '{"version":1,"entries":[{"path":"firstmate/frozen-core.json","match":"exact"},{"path":"bin/gate","match":"prefix"}]}'
+  g rebase -q "$MAIN"
+  BASE=$MAIN
+}
+
 rebase_tiers() {
+  pass_runner
   setup tier-row1
   expect 'new direct runs use the tiered engine marker' .engine 6
   pass_to_ship_lag on_main 'unrelated upstream' unrelated.txt 'unrelated upstream'
@@ -462,6 +481,10 @@ rebase_tiers() {
   expect 'row 1: a fresh exact head with passing CI may be proposed' .mergeAskReady true
   has 'row 1: the merge ask carries the residual-risk disclosure' "$(view .spec)" 'Residual risk'
   has 'the merge ask names the exact head and target tip' "$(view .spec)" "head $HEAD against target tip $MAIN"
+  OUT=$(next)
+  expect 'a stored merge ask is not replayed as current authority' .mergeAskReady false
+  lacks 'a plain read never says to ask now' "$(view .spec)" 'Ask for exact-head human merge approval now'
+  has 'a plain read sends the Captain back to a fresh merge ask' "$(view .spec)" 'run the merge ask again'
   # A second refresh re-carries; the record still names the head and base actually judged.
   local judged=$OLD
   on_main 'second unrelated upstream' unrelated2.txt two
@@ -577,6 +600,76 @@ topic notes'
   has 'row 3 rise: the disclosure keeps the residual semantic interaction warning' "$(view .spec)" 'Residual risk'
   lacks 'row 3 rise: the disclosure never says tests and CI are the only evidence' "$(view .spec)" 'are the only post-rebase evidence'
 
+  setup tier-row3-ship-rise
+  printf '%s\n' 'topic notes' > "$R/notes.md"
+  commit_all 'topic notes'
+  implement "$BASE"
+  OLD=$HEAD
+  classify; verdict "$HEAD"; verdict "$HEAD"; verdict "$HEAD"
+  on_main 'upstream notes' notes.md 'upstream notes'
+  OUT=$(next --prepare-delivery)
+  expect 'ship-rise: the publication guard returns the doc conflict' '[.step,.deterministic.request.reason] | join(" ")' 'implement conflict'
+  rebase_onto_main notes.md 'upstream notes
+topic notes'
+  implement "$MAIN"
+  check 'ship-rise: ship is carried with tested receipts' "$(carried)" 'qa review ship'
+  classify not-required '' medium
+  verdict "$HEAD"
+  expect 'ship-rise: the added security review reruns ship on the same head' .step ship
+  verdict "$HEAD"
+  OUT=$(next --prepare-delivery)
+  has 'ship-rise: the disclosure lists only verdicts still carried' "$(view .spec)" \
+    "Carried from the judged head $OLD, not rerun: qa, review."
+  has 'ship-rise: the rerun ship is reported as judged on this head' "$(view .spec)" 'Judged on this head: classify, security, ship.'
+
+  setup tier-row1-untested
+  pass_to_ship_lag on_main 'unrelated upstream' unrelated.txt 'unrelated upstream'
+  rebase_onto_main
+  no_runner
+  implement "$MAIN"
+  pass_runner
+  expect 'untested row 1: without passing isolated receipts QA reruns on the exact head' \
+    '[.deterministic.tier.row,.step,.deterministic.tier.rerunTests] | join(" ")' '1 qa qa'
+  check 'untested row 1: neither QA nor ship is carried' "$(carried)" 'classify review'
+  has 'untested row 1: QA is told to run the project tests on this head' "$(view .spec)" 'run the project tests on this exact head'
+  lacks 'untested row 1: the test rerun is not narrowed to an overlap' "$(view .spec)" 'Review only how'
+  verdict "$HEAD"
+  expect 'untested row 1: a carried review is skipped after the fresh QA pass' .step ship
+  verdict "$HEAD"
+  OUT=$(next --prepare-delivery)
+  has 'untested row 1: the disclosure reports the fresh test judgment' "$(view .spec)" 'Judged on this head: qa, ship.'
+
+  setup tier-frozen
+  frozen_authority
+  pass_to_ship_lag on_main 'upstream gate change' bin/gate.sh 'gate'
+  rebase_onto_main
+  implement "$MAIN"
+  expect 'frozen authority: an upstream protected path is a rule file, so classification reruns' \
+    '[.deterministic.tier.row,.step,(.deterministic.tier.paths.rules | join(","))] | join(" ")' '2 classify bin/gate.sh'
+
+  setup tier-frozen-self
+  frozen_authority
+  pass_to_ship_lag on_main 'upstream authority change' firstmate/frozen-core.json \
+    '{"version":1,"entries":[{"path":"firstmate/frozen-core.json","match":"exact"},{"path":"bin/","match":"prefix"}]}'
+  rebase_onto_main
+  implement "$MAIN"
+  expect 'frozen authority: an upstream edit to the authority itself reruns classification' \
+    '[.deterministic.tier.row,.step,(.deterministic.tier.paths.rules | join(","))] | join(" ")' '2 classify firstmate/frozen-core.json'
+
+  setup tier-pruned
+  pass_to_ship_lag on_main 'unrelated upstream' unrelated.txt 'unrelated upstream'
+  rebase_onto_main
+  g update-ref -d ORIG_HEAD 2>/dev/null || true
+  g reflog expire --expire=now --all
+  g gc -q --prune=now
+  implement "$MAIN"
+  expect 'pruned history: a checker error still reaches the full path' \
+    '[.deterministic.tier.row,.deterministic.tier.fallback,.step] | join(" ")' '4 true classify'
+  has 'pruned history: the rationale names the checker error' "$(view .deterministic.tier.rationale)" 'checker error'
+  has 'pruned history: the classifier reviews the full current change instead' "$(view .spec)" 'historical comparison unavailable'
+  classify
+  expect 'pruned history: the full path continues to QA' .step qa
+
   setup tier-review-conflict
   printf '%s\n' '# topic rule' > "$R/REVIEW.md"
   commit_all 'topic rule'
@@ -690,7 +783,7 @@ ten-upstream"
   mkdir -p "$T/tier-retro"
   cp -R "$T/data"/tier-* "$T/tier-retro/"
   has 'retro reports rebase tiers, including checker fallbacks and rises' "$("$FIX_SRC/bin/fm-retro" report --root "$T/tier-retro")" \
-    'rebase tiers: row 1 2, row 2 6, row 3 2, full path 4 (checker fallback 1); classification rose 2'
+    'rebase tiers: row 1 3, row 2 8, row 3 3, full path 5 (checker fallback 2); classification rose 3'
 }
 
 # --- the merge ask: exact head, live target and hosted CI ---------------------
@@ -717,6 +810,8 @@ merge_asks() {
   mkdir -p "$R"
   g init -q -b main
   printf '%s\n' shared-one shared-two > "$R/shared.txt"
+  mkdir -p "$R/.firstmate"
+  printf '%s\n' '{"checks":{"test":["fixture-test"]},"shipChecks":{"test":["fixture-ship-test"]}}' > "$R/.firstmate/precheck.json"
   commit_all base
   BASE=$(g rev-parse HEAD)
   for who in pa pb pc; do
@@ -783,6 +878,7 @@ merge_asks() {
   expect 'a hosted CI failure returns to the implementer' \
     '[.status,.step,.mergeAskReady,.loops["review-fix"].used] | join(" ")' 'running implement false 1'
   has 'the implementer receives the CI finding' "$(view .spec)" 'CI-1'
+  no_runner
 }
 
 if [ "${1:-}" = rebase-tiers ]; then rebase_tiers; merge_asks; finish; fi
@@ -917,8 +1013,11 @@ OUT=$(next --prepare-delivery)
 expect 'final publication guard detects an advance after ship passes' '[.step,.deterministic.rebases,.deliveryReady] | join(" ")' 'implement 2 false'
 g rebase -q "$MAIN"
 implement "$MAIN"
-expect 'row 1 after the publication guard carries every verdict, ship included' \
-  '[.deterministic.tier.row,.step,.deliveryReady] | join(" ")' '1 deliver false'
+expect 'untested row 1 after the publication guard reruns QA on the exact head' \
+  '[.deterministic.tier.row,.step,.deliveryReady] | join(" ")' '1 qa false'
+verdict "$HEAD"
+expect 'the carried review is skipped after the fresh QA pass' .step ship
+verdict "$HEAD"
 OUT=$(next --prepare-delivery)
 expect 'fresh exact-head delivery is authorized' .deliveryReady true
 has 'publication proof reports NOT_RUN explicitly' "$(view .spec)" 'lint: NOT_RUN'

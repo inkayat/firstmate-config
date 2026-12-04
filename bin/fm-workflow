@@ -507,7 +507,7 @@ def resolve_inputs($st; $step):
       elif $i.from == "delta" then
         $st.deterministic.deltas[$st.current] as $d
         | ($st.deterministic.tier | if .row == 2 and .newHead == $st.change.head and $step.output != "risk"
-            and ($d.supplemental | not) then . else null end) as $scope
+            and ($d.supplemental | not) and $st.current != .rerunTests then . else null end) as $scope
         | if $d != null then $d + {name:$i.name, from:"rebase-delta", scope:$scope}
           elif $step.output == "risk" then empty
           else
@@ -545,8 +545,10 @@ def render_input:
   if .from == "task" then "- \(.name): \(.text)"
   elif .from == "change" then "- \(.name): " + (if .value == null then "not recorded yet; the orchestrator attaches it" else "\(.value) (the commit range of the whole change under work)" end)
   elif .from == "delta" then "- \(.name): \(.value) (the commits since the last commit this step judged: re-check the open findings and this delta, not the whole change again)"
+  elif .from == "rebase-delta" and .unavailable != null then
+    "- \(.name): \(.unavailable). Review the full current change \(.newBase)..\(.newHead) on this exact head; its complete patch is at \(.currentDiff). No earlier judgment or comparison narrows this review."
   elif .from == "rebase-delta" and .scope != null then
-    "- \(.name): Deterministic rebase row 2 (\(.scope.oldHead) rebased to \(.scope.newHead)): \(.scope.rationale). Review only how these upstream changes interact with this change, including any resolved document conflict, and judge this exact head; the upstream changes to \(.scope.paths.overlap + .scope.paths.rules | unique | join(", ")) are at \(.scope.overlapDiff). QA was carried, not rerun; classification ran again on this head. Supporting data: range-diff at \(.rangeDiff)" + (if .currentDiff then "; complete current PR patch at \(.currentDiff)." else "." end)
+    "- \(.name): Deterministic rebase row 2 (\(.scope.oldHead) rebased to \(.scope.newHead)): \(.scope.rationale). Review only how these upstream changes interact with this change, including any resolved document conflict, and judge this exact head; the upstream changes to \(.scope.paths.overlap + .scope.paths.rules | unique | join(", ")) are at \(.scope.overlapDiff). " + (if .scope.tested then "QA was carried, not rerun" else "QA ran the tests again on this head" end) + "; classification ran again on this head. Supporting data: range-diff at \(.rangeDiff)" + (if .currentDiff then "; complete current PR patch at \(.currentDiff)." else "." end)
   elif .from == "rebase-delta" then
     (if .supplemental then
       "- \(.name): Review the full current change \(.newBase)..\(.newHead) on this exact head. These artifacts are supplemental; they neither narrow the review nor establish prior approval. Pre-rebase comparison: \(.oldBase)..\(.oldHead)."
@@ -594,10 +596,13 @@ def tier_disclosure($st):
   def names: if length == 0 then "none" else join(", ") end;
   ($st.deterministic.tier // null) as $t
   | if $t == null or ($t.row != 1 and $t.row != 3) or $t.newHead != $st.change.head then null
-    else [$st.history[] | select(.commit == $t.newHead and .outcome != "redo")] as $here
-      | [$here[] | select(.carried != null)] as $carried
-      | [$here[] | select(.carried == null) | .step | select(. as $s | $st.definition.steps[$s]
-          | .kind == "work" and (.output == "verdict" or .output == "risk"))] as $fresh
+    else [$st.history[] | select(.commit == $t.newHead and .outcome != "redo")
+          | select(.carried != null or (. as $e | $st.definition.steps[$e.step]
+              | .kind == "work" and (.output == "verdict" or .output == "risk")))] as $here
+      # A step judged again on this head supersedes its carried verdict.
+      | ([$here | to_entries[]] | group_by(.value.step) | map(last) | sort_by(.key) | map(.value)) as $latest
+      | [$latest[] | select(.carried != null)] as $carried
+      | [$latest[] | select(.carried == null) | .step] as $fresh
       | "Deterministic rebase row \($t.row) on head \($t.newHead) (rebased from \($t.oldHead) onto \($t.newBase)): \($t.rationale). "
       + "Carried from the judged head \([$carried[].carried.from] | ordered | names), not rerun: \([$carried[].step] | ordered | names). "
       + "Judged on this head: \($fresh | ordered | names). "
@@ -1063,12 +1068,15 @@ fork_view as $fork
       + (if $st.engine >= 6 then " Run the project tests on the rebased head and report them as evidence. Do not publish. A deterministic checker then compares the old and new change and decides which gates rerun; any doubt reruns them all."
          else " Do not publish or skip classification, QA, or review." end)
    else "" end) as $rebasenote
-| (if $step.output == "risk" and any($inputs[]; .from == "rebase-delta") then
+| ((if $step.output == "risk" and any($inputs[]; .from == "rebase-delta") then
       "\n\nReclassify the exact current head using the full current change and both scoped rebase artifacts. Apply the trusted base rules to the new context: if relevant upstream changes expose a sensitive surface, require security review even when the previous classification did not."
       + ($st.deterministic.tier | if (.row == 2 or .row == 3) and .newHead == $st.change.head then
           " Deterministic rebase row \(.row): \(.rationale). Other carried verdicts stand only if your tier and security requirement do not rise; a rise adds the security review before ship."
         else "" end)
-   else "" end) as $risk_delta_note
+    else "" end)
+  + ($st.deterministic.tier | if .rerunTests != null and .rerunTests == $st.current and .newHead == $st.change.head then
+      "\n\nDeterministic rebase row \(.row): no isolated receipt shows every declared check passing on this head, so this step runs the tests again: run the project tests on this exact head and report each check and its result. Verdicts carried for other gates stand."
+    else "" end)) as $risk_delta_note
 | (if $ship_check_policy then
       "\n\nShip check policy: Do not run candidate commands on the host, including on a proposed merge, even when the project requires tests."
       + " Apply trusted base rules and task acceptance to determine which checks require evidence. Prefer approved isolated deterministic receipts for this exact head."
@@ -1081,7 +1089,8 @@ fork_view as $fork
    else "" end) as $prechecknote
 | ($st.deterministic.delivery != null and $st.deterministic.delivery.head == $st.change.head and $st.status == "running" and $st.current == "deliver") as $ready
 | ($st.deterministic.mergeAsk // null) as $ask
-| (($st.engine // 0) >= 6 and $st.status == "complete" and $ask != null and $ask.ready and $ask.head == $st.change.head) as $merge_ready
+# Only the --merge-ask call that just checked the live target and CI authorizes an ask.
+| ($asked and ($st.engine // 0) >= 6 and $st.status == "complete" and $ask != null and $ask.ready and $ask.head == $st.change.head) as $merge_ready
 | tier_disclosure($st) as $tier_disclosure
 | (if ($st.engine // 0) < 6 or $st.deterministic == null then ""
    elif $merge_ready then
@@ -1089,7 +1098,10 @@ fork_view as $fork
      + (if $tier_disclosure != null then "\n\nInclude this disclosure verbatim in the approval ask: \($tier_disclosure)" else "" end)
    else
      "\n\nDo not ask for merge approval yet. Immediately before asking, refresh the authorized target ref, read the live PR head and its required hosted CI result, and run `next ... --merge-ask --head <live PR head> --ci <passed|failed|pending>`. Ask only when it returns `mergeAskReady: true`."
-     + (if $ask != null and $ask.head == $st.change.head then " Last merge ask: withheld (\($ask.reason)) against target tip \($ask.target)." else "" end)
+     + (if $ask != null and $ask.head == $st.change.head then
+          (if $ask.ready then " A merge ask was ready at \($ask.at) against target tip \($ask.target); a stored result is not current authority, so run the merge ask again immediately before asking."
+           else " Last merge ask: withheld (\($ask.reason)) against target tip \($ask.target)." end)
+        else "" end)
    end) as $merge_note
 | (if $st.status == "complete" then
      "Workflow complete\n\nEvery step passed. Report the delivery per the task delivery mode; merging stays the captain word.\n\n\(stamp_text($st))\n\n\(approvals_text($st))\n\n\(notes_text($st))"
@@ -1416,8 +1428,8 @@ append_retro() {
      | with_entries(select(.value != null))' >> "$dir/retro.jsonl" || die "cannot append to $dir/retro.jsonl"
 }
 
-render() { # <state-file> <spec-only 0|1> [<claim action>] [<claim round>]
-  local st=$1 spec_only=$2 kind role='' rolename='' handoff='' out target_round=${4:-}
+render() { # <state-file> <spec-only 0|1> [<claim action>] [<claim round>] [<merge ask checked now: true|false>]
+  local st=$1 spec_only=$2 kind role='' rolename='' handoff='' out target_round=${4:-} asked=${5:-false}
   if [ "$(jq -r .status "$st")" = running ]; then
     read -r kind role < <(jq -r --arg round "$target_round" "$JQ_LIB"'
       selected_step($round) as $n | .definition.steps[$n] | "\(.kind) \(.role // "")"' "$st")
@@ -1427,7 +1439,7 @@ render() { # <state-file> <spec-only 0|1> [<claim action>] [<claim round>]
     fi
   fi
   out=$(jq --slurpfile schema "$SCHEMA" --arg handoff "$handoff" --arg roleName "$rolename" --arg action "${3:-}" \
-    --arg targetRound "$target_round" "$JQ_LIB $JQ_VIEW" "$st") || die 'cannot describe the state'
+    --arg targetRound "$target_round" --argjson asked "$asked" "$JQ_LIB $JQ_VIEW" "$st") || die 'cannot describe the state'
   if [ "$spec_only" -eq 1 ]; then printf '%s' "$out" | jq -r .spec; else printf '%s\n' "$out"; fi
 }
 
@@ -1668,7 +1680,7 @@ EOF
     write_state "$state" "$new"
     append_retro "$state" "$emit"
   fi
-  render "$state" "$spec_only" "$action" "$target_round"
+  render "$state" "$spec_only" "$action" "$target_round" "$([ "$merge_ask" -eq 1 ] && echo true || echo false)"
 )
 
 [ "$#" -ge 1 ] || usage
