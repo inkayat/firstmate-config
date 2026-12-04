@@ -175,12 +175,11 @@ head under section 1.
    security steps remain independent, and the existing loop caps still apply.
 5. Every fix is a new commit, so classify, QA and review run again on it; a
    pass is valid only for the commit it ran on (a verdict names its commit; the
-   verification stamp marks a stale one). A rebase is not a fix: on engine 6 a
-   deterministic checker (no model) sets which gates the rebased head reruns and carries the
-   rest with provenance; rows 2 and 3 always reclassify and add security if the tier rises. Only
-   code or rule-file conflicts or changes, checker errors and indeterminate inputs take the full
-   path. Conflicts are checked before QA or the fork; see [deterministic prechecks](../../docs/deterministic-prechecks.md).
-   Do not substitute host execution for the isolated runner.
+   verification stamp marks a stale one). A rebase is not a fix: on engine 6 a deterministic checker
+   (no model) sets which gates the rebased head reruns and carries the rest with provenance; rows 2
+   and 3 always reclassify and add security if the tier rises. Only code or rule-file conflicts or
+   changes, checker errors and indeterminate inputs take the full path. Conflicts are checked before
+   QA or the fork; never substitute host execution for the isolated runner ([prechecks](../../docs/deterministic-prechecks.md)).
 
 ### Convergence, risk and direction
 
