@@ -333,13 +333,13 @@ assignment_scope_case() {
 assignment_cases() {
   local wf="$T/fx/build-test-review.json" st="$S/assignment/workflow.json" f="$T/assignment.md" before
   jq '.loops["qa-fix"].maxIterations = 1' "$FEATURE_DEF" > "$wf" || { bad 'cannot shorten the assignment fixture loop'; return; }
-  adv "$wf" "$st" --task 'stable sessions' --role implementer=lead
+  adv "$wf" "$st" --task 'stable sessions' --role implementer=test-engineer
   check 'assignment: a new run offers one launch for the unassigned implementer' "$(o '.assignment.next')" launch
   rres "$f" done aaaaaaa bbbbbbb
   adv "$wf" "$st" --worker impl --round 'implement#1' --session impl-session --report "$f"
   check 'assignment: a result before dispatch is refused' "$RC" 1
   adv "$wf" "$st" --worker impl --round 'implement#1'
-  check 'assignment: the claim authorizes launch of that worker' "$(o '[.assignment.next,.assignment.worker,.roleName] | join(" ")')" 'launch impl lead'
+  check 'assignment: the claim authorizes launch of that worker' "$(o '[.assignment.next,.assignment.worker,.roleName] | join(" ")')" 'launch impl test-engineer'
   adv "$wf" "$st"
   check 'assignment: a restarted Captain sees await, not launch' "$(o '[.assignment.next,.assignment.worker] | join(" ")')" 'await impl'
   adv "$wf" "$st" --worker impl --round 'implement#1' --session impl-session
@@ -1227,16 +1227,16 @@ check '4: verify-review gets the finding-verifier role handoff' "$(o .handoff)" 
 st_vd $BTR "$st" FAIL bbbbbbb 'REV-1:IMPORTANT:x'
 check '4: the fix round keeps the same role handoff' "$(o .handoff)" "$("$FIX_SRC/bin/fm-role-handoff" senior-fullstack)"
 # changing the agent for one task is --role at start; for every task it is one edit of the roles map in a PR
-adv $BTR "$S/swap.json" --task 'TASK-J' --role implementer=lead
-check '4: --role implementer=lead at start swaps the agent of every implementer step of this task (lead for a big step)' "$(o .handoff)" "$("$FIX_SRC/bin/fm-role-handoff" lead)"
-check '4: ... and the step still reports its alias' "$(o '"\(.role) \(.roleName)"')" 'implementer lead'
+adv $BTR "$S/swap.json" --task 'TASK-J' --role implementer=test-engineer
+check '4: --role implementer=test-engineer at start swaps the agent of every implementer step of this task (test-engineer for a tests-only step)' "$(o .handoff)" "$("$FIX_SRC/bin/fm-role-handoff" test-engineer)"
+check '4: ... and the step still reports its alias' "$(o '"\(.role) \(.roleName)"')" 'implementer test-engineer'
 out=$("$W" next $BTR "$S/swap.json" --role implementer=scout 2>&1); rc=$?
 check '4: --role on an existing state file is refused (the embedded definition is never edited mid-task)' "$rc" 1
 has '4: ... saying why' "$out" 'only applies when the state file is created'
 out=$("$W" next $BTR "$S/swap2.json" --task x --role implementer=scout 2>&1); rc=$?
 check '4: --role with a role that cannot produce a result block is refused at start' "$rc" 1
 check '4: ... and writes no state file' "$([ -e "$S/swap2.json" ] && echo yes || echo no)" no
-out=$("$W" next $BTR "$S/swap3.json" --task x --role nonsense=lead 2>&1); rc=$?
+out=$("$W" next $BTR "$S/swap3.json" --task x --role nonsense=test-engineer 2>&1); rc=$?
 check '4: --role naming an alias the workflow does not have is refused' "$rc" 1
 has '4: ... naming the alias' "$out" 'no role alias "nonsense"'
 # the role skill budget the roles lint enforces holds for the roles the workflows bind
@@ -1273,8 +1273,8 @@ check '4: routes: a workflow reviewer routes only to GPT-6.2 Sol in REVIEW' "$(r
 st_vd $BTR "$rst" FAIL bbbbbbb 'REV-1:IMPORTANT:x'
 check '4: routes: verify-review is the unbound verifier assignment' "$(o .role)" verifier
 check '4: routes: ... which routes in REVIEW exactly like review outside a workflow' "$(routes verifier REVIEW)" "$(routes - REVIEW)"
-adv $BTR "$S/routes-swap.json" --task 'TASK-ROUTE-SWAP' --role implementer=lead
-check '4: routes: a swapped implementer (--role implementer=lead) keeps the implementer assignment' "$(o '"\(.role) \(.roleName)"')" 'implementer lead'
+adv $BTR "$S/routes-swap.json" --task 'TASK-ROUTE-SWAP' --role implementer=test-engineer
+check '4: routes: a swapped implementer (--role implementer=test-engineer) keeps the implementer assignment' "$(o '"\(.role) \(.roleName)"')" 'implementer test-engineer'
 check '4: routes: ... so it still routes only to Claude (the assignment binds, not the role or task wording)' "$(family "$(o .role)" IMPLEMENT)" anthropic
 rrd=$S/routes-rd/workflow.json; mkdir -p "$S/routes-rd"
 adv research-decide "$rrd" --task 'TASK-ROUTE-RD'
@@ -1364,12 +1364,12 @@ fresh_army; jq '.roles.qa.spawns = ["scout"]' "$ARMY/roles/manifest.json" > "$AR
 army_fails 'a manifest spawn the frontmatter does not carry' 'role qa: frontmatter spawns [] differ from roles/manifest.json [fm-scout]'
 fresh_army; jq '.roles.scout.spawns = ["qa"]' "$ARMY/roles/manifest.json" > "$ARMY/m" && mv "$ARMY/m" "$ARMY/roles/manifest.json"
 army_fails 'a role that calls a role that calls others (recursion beyond one level)' 'nothing recurses beyond one level'
-fresh_army; jq '.roles.lead.spawns += ["ghost"]' "$ARMY/roles/manifest.json" > "$ARMY/m" && mv "$ARMY/m" "$ARMY/roles/manifest.json"
+fresh_army; jq '.roles.planner.spawns += ["ghost"]' "$ARMY/roles/manifest.json" > "$ARMY/m" && mv "$ARMY/m" "$ARMY/roles/manifest.json"
 army_fails 'a call to a role that does not exist' 'calls ghost, which is not a role'
 fresh_army; jq '.roles.planner.spawns += ["planner"]' "$ARMY/roles/manifest.json" > "$ARMY/m" && mv "$ARMY/m" "$ARMY/roles/manifest.json"
 army_fails 'a role that calls itself' 'calls itself'
-fresh_army; sed -i.bak '/^  - task$/d' "$ARMY/roles/lead/ROLE.md"; rm -f "$ARMY/roles/lead/ROLE.md.bak"
-army_fails 'a spawning role whose tools lack task' 'role lead: calls sub-agents but its tools lack task'
+fresh_army; sed -i.bak '/^  - task$/d' "$ARMY/roles/planner/ROLE.md"; rm -f "$ARMY/roles/planner/ROLE.md.bak"
+army_fails 'a spawning role whose tools lack task' 'role planner: calls sub-agents but its tools lack task'
 fresh_army; sed -i.bak 's/^  - bash$/  - bash\n  - task/' "$ARMY/roles/scout/ROLE.md"; rm -f "$ARMY/roles/scout/ROLE.md.bak"
 army_fails 'a leaf role whose tools include task' 'role scout: calls no sub-agent, so its tools must not include task'
 fresh_army; sed -i.bak 's/^  - bash$/  - bash\n  - edit/' "$ARMY/roles/qa/ROLE.md"; rm -f "$ARMY/roles/qa/ROLE.md.bak"

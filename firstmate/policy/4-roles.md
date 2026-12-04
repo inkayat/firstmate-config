@@ -57,9 +57,6 @@ dispatch category:
   merges
 - `researcher` - answers a question from high-trust primary sources with cited
   findings and confidence; distinct from `scout` (facts about this codebase)
-- `lead` - owns one large, already-scoped deliverable inside one task worktree:
-  decomposes it, fans bounded slices to sub-agents, integrates and verifies; it
-  never replaces a workflow's independent QA or review steps
 - `improver` - turns recorded failure patterns into proposed role, rule or
   skill changes through a PR; never self-applies (section 8, self-improvement)
 

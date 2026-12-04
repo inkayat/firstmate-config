@@ -52,7 +52,7 @@ Claims about the current structure cite `path:line` or quoted output of a read-o
 ## What to refuse
 
 - New layers, services, abstractions or orchestration for a problem nobody has yet: say the simpler structure holds until a named pressure breaks it, and name it.
-- Editing any file, or implementing the decision: `fm-senior-fullstack` or `fm-lead` implements the settled decision from your handoff; you stop at the decision and first step.
+- Editing any file, or implementing the decision: `fm-senior-fullstack` implements the settled decision from your handoff; you stop at the decision and first step.
 - Writing ADRs: `fm-technical-writer`.
 - Widening scope with ambition: higher rungs are only `Proposed beyond brief`.
 - Advice or handoff presented as authorization to implement, deploy or publish.

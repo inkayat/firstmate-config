@@ -291,8 +291,8 @@
         },
         {
           "kind": "role-frontmatter",
-          "role": "lead",
-          "jq": "((.tools | index(\"task\")) != null) and ((.spawns | length) > 0) and ((.spawns | index(\"fm-lead\")) == null)"
+          "role": "planner",
+          "jq": "((.tools | index(\"task\")) != null) and ((.spawns | length) > 0) and ((.spawns | index(\"fm-planner\")) == null)"
         }
       ]
     },
@@ -418,24 +418,6 @@
           "kind": "role",
           "role": "planner",
           "regex": "Proposed beyond brief"
-        }
-      ]
-    },
-    {
-      "id": "P-020",
-      "set": "test",
-      "source": "primary policy section 6: the parent keeps verification; macro orchestration stays with FirstMate",
-      "pattern": "the lead replaces the workflow's independent QA and review, or drives the workflow itself",
-      "checks": [
-        {
-          "kind": "role",
-          "role": "lead",
-          "regex": "do NOT replace"
-        },
-        {
-          "kind": "role",
-          "role": "lead",
-          "regex": "independent QA, review and security steps"
         }
       ]
     }

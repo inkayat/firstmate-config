@@ -154,7 +154,6 @@ inventory() { # <role> -> its autoloadSkills, space separated
     test-engineer) echo 'test-driven-development principle-test-behavior-not-implementation' ;;
     refactorist) echo 'code-simplification verification-before-completion karpathy-guidelines' ;;
     technical-writer) echo 'documentation-and-adrs' ;;
-    lead) echo 'planning-and-task-breakdown verification-before-completion' ;;
     planner) echo 'spec-driven-development planning-and-task-breakdown be-ambitious' ;;
     architecture) echo 'api-and-interface-design codebase-design be-ambitious' ;;
     researcher) echo 'source-driven-development be-ambitious' ;;
@@ -238,5 +237,14 @@ for pin in addy:performance addy:source-driven pstack:benchmark pstack:test-beha
   check "external.lock pins $pin by a full commit sha" "$(printf '%s' "$line" | awk -F'\t' '{print $3}' | grep -cE '^[0-9a-f]{40}$')" 1
 done
 check 'external.lock tracks no branch: every commit field is a 40-hex sha' "$(awk -F'\t' '/^[^#]/ && NF >= 5 {print $3}' "$FIX_SRC/skills/external.lock" | grep -cvE '^[0-9a-f]{40}$')" 0
+
+# --- 7. no role calls a role that verifies, reviews or classifies: a worker's helper never stands in
+# for a workflow's independent QA, review or security step (policy section 6)
+verifier_calls() { # <manifest> -> one "caller -> callee" line per such call
+  jq -r '.roles as $m | $m | to_entries[] | .key as $r | .value.spawns[] | select($m[.].mode | IN("verify", "review", "classify")) | "\($r) -> \(.)"' "$1"
+}
+check 'no role calls a role that verifies, reviews or classifies' "$(verifier_calls "$FIX_SRC/roles/manifest.json")" ''
+jq '.roles.planner.spawns += ["qa"]' "$FIX_SRC/roles/manifest.json" > "$T/manifest-calls-qa.json"
+check '... and a role that would call one is named' "$(verifier_calls "$T/manifest-calls-qa.json")" 'planner -> qa'
 
 finish

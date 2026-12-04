@@ -49,10 +49,13 @@ it does not enforce helper behavior or authorize task completion.
 
 **The call graph is data.** Which roles may call which through that helper
 lives in one place, `roles/manifest.json`, and each role's frontmatter `spawns`
-mirrors it. Only `lead`, `planner`, `finding-verifier` and `improver` call
+mirrors it. Only `planner`, `finding-verifier` and `improver` call
 sub-agents, and every role they call calls nobody, so nothing recurses beyond
 one level; a helper never publishes, pushes, merges, creates a Firstmate task
-or widens its parent's scope. The `lead` role orchestrates inside one task
-only: Firstmate assigns the workflow's QA, review and security steps to
-separate workers and keeps each assignment across rounds.
-`bin/fm-workflow check` (and `tests/workflows.sh`) validate the graph.
+or widens its parent's scope. No role calls a role that verifies, reviews or
+classifies, so a helper never stands in for the workflow's QA, review and
+security steps: Firstmate assigns those to separate workers and keeps each
+assignment across rounds.
+`bin/fm-workflow check` (and `tests/workflows.sh`) validate the graph;
+`tests/roles.sh` checks that no role calls a verifying, reviewing or
+classifying role.
