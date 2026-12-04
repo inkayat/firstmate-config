@@ -1086,7 +1086,7 @@ fork_view as $fork
       | ([.mandatory.coverage // [] | .[] | select(.status == "satisfied") | .check]) as $satisfied
       | "\n\nDeterministic rebase row \(.row): this is a test-only reentry; do not re-judge the rest of the change, whose carried verdicts stand. "
       + (if (.mandatory.coverage // []) == [] then
-          "\(.mandatory.reason // "no mandatory-check contract was read"), so no receipt can prove mandatory coverage: keep the standard QA and CI requirements and run every test the versioned project rules require on this exact head, reporting each check and its result"
+          "Mandatory coverage: \(.mandatory.reason // "no mandatory-check contract was read"), so no receipt can prove mandatory coverage: keep the standard QA and CI requirements and run every test the versioned project rules require on this exact head, reporting each check and its result"
         else
           "The trusted base declares its mandatory checks (.firstmate/precheck.json required); matching exact-head evidence is still pending for: "
           + ([$pending[] | .check + (if .argv then " \(.argv | tojson)" else "" end) + (if .platform then " on platform \(.platform)" else "" end)] | join("; "))
