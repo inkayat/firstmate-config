@@ -155,7 +155,7 @@ There is no merge order: the first PR that is ready may be proposed. Before
 asking a human for merge approval, and only for the PR being proposed, refresh
 the authorized target ref, read the live PR head and its required hosted CI
 result, and run `next <workflow> <state> --merge-ask --head <live PR head> --ci
-<passed|failed|pending>` on the delivered run. Ask only on
+<passed|failed|pending>` on the delivered engine-6 run. Ask only on
 `mergeAskReady: true` from that call, for that exact head and target tip. A
 later plain read never reports a stored ask as ready; ask again first.
 
@@ -204,10 +204,14 @@ evidence must come from. The label is not the identity: in the example the fast
 `checks.test` (`npm run test:fast`) shares the name `test` but never satisfies
 the mandatory `npm test`. Only the isolated runner proves a mandatory check, so
 declare each required argv under `checks` or `shipChecks` too: one no runner
-request carries stays pending and blocks ship. An invalid map (another key, a
-non-object value, a missing or empty argv, an empty platform) is treated as no
-contract. No host path, installed tool or launcher is ever the source of what a
-project requires: the contract is read only from the trusted base.
+request carries stays pending and blocks ship. A declared but invalid map
+(another key, a non-object value, a missing or empty argv, an empty platform,
+or an unreadable precheck.json) proves nothing and is never read as no
+contract: QA and ship are not carried, and a ship PASS is recorded `BLOCKED`
+with the declaration error, even beside well-formed entries. Only an absent
+`required` means no contract. No host path, installed tool or launcher is ever
+the source of what a project requires: the contract is read only from the
+trusted base.
 
 The deterministic layer runs declared checks only through the approved
 isolated runner, never on the host. A successful rebase with a changed base
@@ -243,7 +247,8 @@ operator's launcher and writes its stdout into the state (`shipChecks`, the fast
 contract. On a repository-bound run the engine records a ship `PASS` as
 `BLOCKED` (`MANDATORY-1`, routed to the captain) while any contract check lacks
 a passing isolated receipt of its exact argv on the exact head (and platform),
-or any stage failed that argv there, whatever the QA worker recorded.
+or any stage failed that argv there, whatever the QA worker recorded. It does
+the same while the declared contract itself is invalid.
 
 For other checks that did not run in isolation, including in local-only and
 older workflow runs, the QA stamp is an executed record, not a name:

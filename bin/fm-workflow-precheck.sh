@@ -55,13 +55,15 @@ precheck_run_checks() ( # <object-only git dir> <source archive> <trusted base> 
 # The project's versioned mandatory-check contract: `required` in the trusted
 # base's .firstmate/precheck.json. A check's identity is its exact argv (plus
 # the head it ran on and, when named, its platform), never its name: each entry
-# carries that argv and an optional platform. Prints {checks} or {reason}: no
-# host path or installed tool is ever the source of what a project requires.
+# carries that argv and an optional platform. Prints {checks}, {reason} when no
+# contract is declared, or {invalid:true, reason} when one is declared but cannot
+# be read: ship blocks on that, never treating it as no contract. No host path
+# or installed tool is ever the source of what a project requires.
 precheck_required() { # <object-only git dir> <trusted base>
   local config
   config=$(precheck_config "$1" "$2") || config='{}'
   jq -c '
-    def invalid: {reason:"the trusted base mandatory-check declaration (.firstmate/precheck.json required) is invalid"};
+    def invalid: {invalid:true, reason:"the trusted base mandatory-check declaration (.firstmate/precheck.json required) is invalid"};
     def argv: type == "array" and length > 0 and all(.[]; type == "string" and (contains("\u0000") | not)) and .[0] != "";
     if type != "object" or (has("required") | not) then
       {reason:"the trusted base declares no mandatory checks (.firstmate/precheck.json required)"}
@@ -72,7 +74,7 @@ precheck_required() { # <object-only git dir> <trusted base>
             and all(.value | to_entries[]; .key == "argv" or (.key == "platform" and (.value | type == "string" and length > 0))))
         then {checks:.} else invalid end
     end' <<<"$config" 2>/dev/null \
-    || printf '%s\n' '{"reason":"the trusted base mandatory-check declaration (.firstmate/precheck.json required) is invalid"}'
+    || printf '%s\n' '{"invalid":true,"reason":"the trusted base mandatory-check declaration (.firstmate/precheck.json required) is invalid"}'
 }
 
 # Mandatory coverage over executed records, all of one shape:

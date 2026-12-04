@@ -980,6 +980,7 @@ def qa_receipts_text($st; $qa):
 def mandatory_text($st):
   ($st.deterministic.required // null) as $r
   | if $r == null then ""
+    elif $r.invalid == true then "\n\nMandatory checks: \($r.reason); a ship PASS is recorded BLOCKED until the trusted base declaration is valid."
     elif $r.checks == null then "\n\nMandatory checks: \($r.reason)."
     else "\n\nMandatory checks (trusted base .firstmate/precheck.json required; identity is the exact argv, this exact head and any required platform, never the name; only isolated receipts the engine captured from the runner count):\n"
       + ([mandatory_coverage($r; receipt_runs($st | runner_receipts; $st.change.head))[]
@@ -1506,24 +1507,29 @@ abs_path() { # <file>
 # of the trusted base contract has a passing isolated receipt of its exact argv
 # on this head, from its platform when one is required, as the engine captured
 # it from the operator's runner; otherwise it is BLOCKED. Worker-written
-# records (fm-workflow receipt) never count: anything can write that file.
+# records (fm-workflow receipt) never count: anything can write that file. A
+# declared contract that is invalid blocks too: it is never read as no contract.
 JQ_MANDATORY=$(cat <<'JQ'
 .definition.steps[$cur].on.pass as $to
+| (.deterministic.required // {}) as $r
 | if $ev.outcome != "pass" or ($to | type) != "string" or .definition.steps[$to].kind != "deliver"
-     or (.deterministic.required.checks // null) == null then $ev
-  else [mandatory_coverage(.deterministic.required; receipt_runs(runner_receipts; .change.head))[]
-        | select(.status != "satisfied")] as $open
-  | if $open == [] then $ev
-    else [$open[] | select(.status == "pending") | coverage_line] as $pending
-    | [$open[] | select(.status == "failed") | coverage_line + " (\(.failedIn | join(" and ")) receipt)"] as $failed
-    | ([(if $pending == [] then empty else "no isolated exact-head receipt of the mandatory command: " + ($pending | join("; ")) end),
-        (if $failed == [] then empty else "the mandatory command failed on this head: " + ($failed | join("; ")) end)] | join("; ")
-       + "; a same-named check with other argv, another head or another platform never stands in") as $why
-    | $ev + {outcome: "blocked", workerFailure: "ship PASS recorded BLOCKED: \($why)", reason: $why,
-             parsed: ($ev.parsed + {outcome: "blocked",
-                      feedback: (($ev.parsed.feedback // []) + [{id: "MANDATORY-1", severity: "BLOCKER", what: $why,
-                                                                 where: "the trusted base .firstmate/precheck.json required"}])})}
-    end
+     or ($r.checks == null and $r.invalid != true) then $ev
+  else
+    (if $r.invalid == true then "\($r.reason); fix the declaration on the trusted base, an unreadable contract proves no mandatory check"
+     else [mandatory_coverage($r; receipt_runs(runner_receipts; .change.head))[] | select(.status != "satisfied")] as $open
+       | [$open[] | select(.status == "pending") | coverage_line] as $pending
+       | [$open[] | select(.status == "failed") | coverage_line + " (\(.failedIn | join(" and ")) receipt)"] as $failed
+       | if $open == [] then null
+         else [(if $pending == [] then empty else "no isolated exact-head receipt of the mandatory command: " + ($pending | join("; ")) end),
+               (if $failed == [] then empty else "the mandatory command failed on this head: " + ($failed | join("; ")) end)] | join("; ")
+           + "; a same-named check with other argv, another head or another platform never stands in" end
+     end) as $why
+    | if $why == null then $ev
+      else $ev + {outcome: "blocked", workerFailure: "ship PASS recorded BLOCKED: \($why)", reason: $why,
+                  parsed: ($ev.parsed + {outcome: "blocked",
+                           feedback: (($ev.parsed.feedback // []) + [{id: "MANDATORY-1", severity: "BLOCKER", what: $why,
+                                                                      where: "the trusted base .firstmate/precheck.json required"}])})}
+      end
   end
 JQ
 )

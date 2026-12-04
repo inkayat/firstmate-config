@@ -1214,6 +1214,23 @@ check_identity() {
   has 'identity, platform-bound check ran on another platform: the block names the required platform' "$(view .spec)" \
     "test $FULL on platform fixture-elsewhere"
 
+  # IDREV-3: a declared contract with one malformed entry (e2e is no known check) is not
+  # "no contract": the well-formed test entry's full receipt passes, yet ship is BLOCKED.
+  setup identity-invalid-contract
+  declare_on_main "{\"checks\":{\"test\":$FAST},\"shipChecks\":{\"test\":$FULL},\"required\":{\"test\":{\"argv\":$FULL},\"e2e\":{\"argv\":[\"sh\",\"-c\",\"echo e2e suite\"]}}}"
+  ship_runner '{"test":"PASS"}'
+  implement "$BASE"
+  classify; verdict "$HEAD"; verdict "$HEAD"
+  expect 'invalid contract: ship judges the exact head with a passing full receipt' \
+    '[.step,.deterministic.shipChecks.results.test.status] | join(" ")' 'ship PASS'
+  has 'invalid contract: ship is told the declaration blocks it' "$(view .spec)" \
+    'mandatory-check declaration (.firstmate/precheck.json required) is invalid; a ship PASS is recorded BLOCKED'
+  verdict "$HEAD"
+  check 'invalid contract: a ship PASS is recorded BLOCKED' "$(ship_outcome)" 'escalated ship:blocked'
+  check 'invalid contract: nothing is authorized for delivery' "$(jq -r '.deterministic.delivery' "$S")" null
+  has 'invalid contract: the block names the declaration error' "$(view .spec)" \
+    'ship PASS recorded BLOCKED: the trusted base mandatory-check declaration (.firstmate/precheck.json required) is invalid'
+
   # Untrusted evidence: the worker really runs the full argv, and also writes a
   # record in the receipt shape claiming the required platform. Neither is the runner's.
   identity_to_ship identity-worker-evidence "{\"argv\":$FULL,\"platform\":\"fixture-elsewhere\"}" '{}' full_on_head
