@@ -42,7 +42,7 @@
     "decision": {
       "workflow": "research-decide",
       "changesCode": false,
-      "meaning": "research that must end in a recorded decision (adopt, amend, reject), and every hard-to-reverse or cross-project choice even when nobody asked for a record: the human makes the final decision on those; changes no code"
+      "meaning": "research that must end in a recorded decision (adopt, amend, reject), and every hard-to-reverse or cross-project choice even when nobody asked for a record: the human makes the final decision on those; changes no code. When the task also needs code, the choice runs here first and the code that carries it out is a separate, later task under its own code kind, launched only after the captain's decision is recorded"
     },
     "trivial": {
       "exception": "trivial-chore",

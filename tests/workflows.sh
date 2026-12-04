@@ -469,6 +469,7 @@ done
 lst=$("$W" list)
 for w in $ALL; do has "list names $w" "$lst" "$w v"; done
 has 'list shows the when guidance that selects a workflow' "$lst" 'when: A task that changes behavior'
+has 'list: research-decide leaves the code that carries out the decision to a later task (REV-2)' "$lst" 'the code that carries it out is a separate, later task'
 lacks 'list does not list the schema file' "$lst" 'workflow.schema'
 lacks 'list does not list the selection table' "$lst" 'selection'
 
@@ -1170,6 +1171,11 @@ st=$S/i/research2.json
 adv $RD "$st" --task 'TASK-RD2'; adv $RD "$st" --outcome done --report "$T/research.md"; adv $RD "$st" --outcome done --report "$T/options.md"; adv $RD "$st" --report "$T/ch-pass.md"
 adv $RD "$st" --decide reject --reason 'not worth doing'
 check '3k: reject -> closed' "$(o .status)" closed
+st=$S/i/research4.json
+printf 'status: change-direction\nthe question as framed is wrong\n' > "$T/research-cd.md"
+adv $RD "$st" --task 'TASK-RD4'; adv $RD "$st" --outcome change-direction --report "$T/research-cd.md"
+check '3k: a researcher change-direction -> redirect, a decision for the orchestrator' "$(o '"\(.step) \(.kind) \(.decision.choices | join(","))"')" 'redirect decision reshape,close,escalate'
+has '3k: redirect closes a hard-to-reverse or cross-project decision only on the captain choice (REV-4)' "$(o .spec)" "close it only on the captain's stated choice"
 # a two-step implement -> deliver definition: the delivery step has no worker
 DB=$BUILD_DELIVER
 st=$S/i/build-deliver.json
@@ -1431,6 +1437,7 @@ check '7: a decision resolves to research-decide' "$("$W" select decision | head
 out=$("$W" select decision)
 has '7: every hard-to-reverse or cross-project choice is a decision' "$out" 'every hard-to-reverse or cross-project choice'
 has '7: ... whose final decision is the human' "$out" 'the human makes the final decision'
+has '7: ... and whose code is a separate, later task (REV-2)' "$out" 'the code that carries it out is a separate, later task'
 check '7: a trivial chore is the first exception' "$("$W" select trivial | head -1 | cut -d' ' -f1-2)" 'none: trivial-chore'
 check '7: a pure question is the second exception' "$("$W" select question | head -1 | cut -d' ' -f1-2)" 'none: question-or-diagnosis'
 out=$("$W" select question)
@@ -1475,6 +1482,7 @@ for exc in trivial-chore question-or-diagnosis captain-none; do has "policy sect
 has 'policy section 8 states the forcing rule' "$POL" 'MUST run a workflow'
 has 'policy section 8 resolves the workflow with bin/fm-workflow select' "$POL" 'bin/fm-workflow select'
 has 'policy section 8 sends every hard-to-reverse or cross-project choice to research-decide' "$(tr -s ' \n' ' ' < "$FIX_SRC/firstmate/policy/8-workflows.md")" 'every hard-to-reverse or cross-project choice'
+has 'policy section 8 sequences a choice that also needs code (REV-2)' "$(tr -s ' \n' ' ' < "$FIX_SRC/firstmate/policy/8-workflows.md")" 'the code that carries it out is a separate, later task'
 has 'policy section 3 never takes a reasoning profile for a role' "$(tr -s ' \n' ' ' < "$FIX_SRC/firstmate/policy/3-routing.md")" 'A reasoning profile (a dispatch category, model or effort) is never a role'
 has 'policy section 4 keeps the scout to facts' "$(tr -s ' \n' ' ' < "$FIX_SRC/firstmate/policy/4-roles.md")" 'Facts only'
 

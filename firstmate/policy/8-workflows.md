@@ -92,7 +92,11 @@ choice even when nobody asked for a record (`decision`). Hard to reverse: a
 migration, a public contract, a dependency or vendor commitment; cross-project:
 a choice that binds more than one project. Its final decision is the human's,
 never the Captain's: `research-decide` records only the captain's stated
-choice. A pure question or diagnosis (`question`) and trivial work
+choice. When the task also needs code, split it in sequence: the choice runs
+`research-decide` first, and the code that carries it out is a separate, later
+task under its own code kind, launched only after the captain's decision is
+recorded and handed to its brief; a code workflow never makes the choice
+itself. A pure question or diagnosis (`question`) and trivial work
 (`trivial`) run no workflow. An explicit captain
 choice of workflow, or of none, always wins. Section 7's no-reviewer default
 applies to everything that runs no workflow.

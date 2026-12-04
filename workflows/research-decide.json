@@ -3,7 +3,7 @@
   "name": "research-decide",
   "version": 2,
   "description": "Research a question from primary sources, turn the findings into options with one recommendation, have the recommendation challenged, and record a decision. Changes no code.",
-  "when": "A question whose answer must become a recorded decision: adopt this library or design, choose between approaches, decide whether to do something at all. Every hard-to-reverse choice (a migration, a public contract, a dependency or vendor commitment) and every cross-project choice (one that binds more than one project) runs here even when nobody asked for a record, and the human makes its final decision. Not for a pure question or diagnosis (the researcher, scout, debugger or architecture role alone, no workflow) and not for work that changes code.",
+  "when": "A question whose answer must become a recorded decision: adopt this library or design, choose between approaches, decide whether to do something at all. Every hard-to-reverse choice (a migration, a public contract, a dependency or vendor commitment) and every cross-project choice (one that binds more than one project) runs here even when nobody asked for a record, and the human makes its final decision; the code that carries it out is a separate, later task under its own code kind, launched only after that decision is recorded. Not for a pure question or diagnosis (the researcher, scout, debugger or architecture role alone, no workflow) and not for work that changes code.",
   "start": "research",
   "roles": {
     "researcher": "researcher",
@@ -173,7 +173,8 @@
         "reshape: the reported direction is another route to the SAME authorized outcome - no wider scope, no new authority, no extra cost. The reshaped approach goes back in as input; this is not a licence to retry the old approach.",
         "close: the goal is unreachable, no longer worth it, or already satisfied. Closing is cheap - the code was fast to write. Report why.",
         "escalate: the direction changes scope, acceptance, authority, risk or cost, or this is the second reshape: the captain decides.",
-        "Never choose reshape to avoid closing, and never grind on a plan the evidence says is wrong. Record the reason; it is kept in the workflow state."
+        "Never choose reshape to avoid closing, and never grind on a plan the evidence says is wrong. Record the reason; it is kept in the workflow state.",
+        "A hard-to-reverse or cross-project decision is the human's here too: close it only on the captain's stated choice, quoted in the reason; without it, escalate. Reshape goes back to research and decides nothing."
       ],
       "input": [
         {
