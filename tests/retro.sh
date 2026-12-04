@@ -534,6 +534,9 @@ run "$R" propose --root "$RW" --workflow build-test-review
 has '6: a workflow-filtered view does not assess unused roles' "$OUT" \
   'prune: unused roles not assessed: the view is filtered to workflow build-test-review; run propose without --workflow'
 lacks '6: ... so a role used elsewhere is never called unused' "$OUT" 'role chore unused'
+run "$R" propose --root "$RT" --workflow plan-build-test-review
+has '6: an empty filtered view says so, not that the log has no routes' "$OUT" \
+  'misroute: not assessed: no route records in the view filtered to workflow plan-build-test-review'
 run "$R" report --root "$RT"
 has '6: a task routed without a workflow reports under none' "$OUT" '  none: tasks 8,'
 

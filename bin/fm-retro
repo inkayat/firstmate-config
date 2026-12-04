@@ -304,7 +304,8 @@ JQ_PROPOSE=$(cat <<'JQ'
           | select(($a.workflow // "none") != ($b.workflow // "none") or (($a.step // "") == ($b.step // "") and $a.role != $b.role))
           | {work: ($b | dget("work") // .task), from: "\($a.workflow // "none")/\($a.role)", to: "\($b.workflow // "none")/\($b.role)"} ] as $re
       | ($re | group_by([.from, .to]) | map(select((map(.work) | unique | length) >= $min))) as $cand
-      | if ($rt | length) == 0 then ["misroute: not assessed: no route records yet"]
+      | if ($rt | length) == 0 then
+          [if $wf == "" then "misroute: not assessed: no route records yet" else "misroute: not assessed: no route records in the view filtered to workflow \($wf)" end]
         elif ($cand | length) == 0 then
           ["misroute: no re-route recurs in >= \($min) units of work (\($re | length) re-route(s) over \($rt | map(dget("work") // .task) | unique | length) unit(s) of work)"]
         else $cand | map((map(.work) | unique) as $u
