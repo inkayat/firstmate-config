@@ -153,7 +153,6 @@ inventory() { # <role> -> its autoloadSkills, space separated
     senior-fullstack) echo 'test-driven-development ponytail verification-before-completion' ;;
     test-engineer) echo 'test-driven-development principle-test-behavior-not-implementation' ;;
     refactorist) echo 'code-simplification verification-before-completion karpathy-guidelines' ;;
-    perf-engineer) echo 'performance-optimization benchmark-checklist' ;;
     technical-writer) echo 'documentation-and-adrs' ;;
     lead) echo 'planning-and-task-breakdown verification-before-completion' ;;
     planner) echo 'spec-driven-development planning-and-task-breakdown be-ambitious' ;;

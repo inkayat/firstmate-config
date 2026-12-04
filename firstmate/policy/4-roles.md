@@ -57,8 +57,6 @@ dispatch category:
   merges
 - `researcher` - answers a question from high-trust primary sources with cited
   findings and confidence; distinct from `scout` (facts about this codebase)
-- `perf-engineer` - measure-first optimisation: baseline, one change at a
-  time, keep-or-revert, the limiter named
 - `lead` - owns one large, already-scoped deliverable inside one task worktree:
   decomposes it, fans bounded slices to sub-agents, integrates and verifies; it
   never replaces a workflow's independent QA or review steps
