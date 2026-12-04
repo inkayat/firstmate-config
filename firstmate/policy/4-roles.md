@@ -59,8 +59,6 @@ dispatch category:
   merges
 - `researcher` - answers a question from high-trust primary sources with cited
   findings and confidence; distinct from `scout` (facts about this codebase)
-- `perf-engineer` - measure-first optimisation: baseline, one change at a
-  time, keep-or-revert, the limiter named
 - `improver` - turns recorded failure patterns into proposed role, rule or
   skill changes through a PR; never self-applies (section 8, self-improvement)
 

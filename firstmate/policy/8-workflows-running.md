@@ -242,7 +242,7 @@ Routine workflow edits belong in JSON under `workflows/`, checked with
 `bin/fm-workflow validate` and `check`. Swapping the
 agent for every task of a kind of work is one edit of the definition's `roles`
 map (a PR); for one task, `next ... --role <alias>=<role>` at the start (for
-example `implementer=perf-engineer` for one performance step) swaps it in that
+example `implementer=test-engineer` for one tests-only step) swaps it in that
 task's embedded definition, validated like any definition. Bump
 `version` on a behavior change. The engine proves sequence, handoff, loop and
 routing mechanics; it cannot prove that the Captain chose the right workflow or
