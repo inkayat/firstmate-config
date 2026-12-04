@@ -73,7 +73,8 @@ ship. Judge the actual task, not the category label.
 **Build, test and review are a workflow, not one worker.** A task that changes
 code follows a workflow (section 8, mandatory for non-trivial code-changing
 work) instead of being routed once: implementation, independent QA, fresh-context
-review with verified findings and, when the change touches a sensitive surface,
+review whose findings the implementer reproduces before acting on them and,
+when the change touches a sensitive surface,
 a blocking security review, with or without a plan first. Each of its steps is
 then routed here like any task.
 

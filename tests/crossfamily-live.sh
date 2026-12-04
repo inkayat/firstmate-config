@@ -11,7 +11,7 @@
 # run; a hidden kit and a hidden acceptance check are the deterministic judges, never a model):
 #   qa-loop      the natural first implementation fails the hidden QA kit; QA must FAIL it, the implementer fixes from QA's feedback
 #   review-loop  the QA kit passes, only the code-reviewer (handed the team checklist) catches the missing audit-trail call; the
-#                finding-verifier confirms it; the implementer fixes from the verifier's confirmed list
+#                implementer reproduces it and fixes it from the reviewer's finding
 #   caller-miss  HINT-FREE: the ticket applies an upstream patch that breaks a caller outside the patch (report.py); the reviewer and QA are handed no
 #                checklist and no kit item for it, so whichever of them reads the callers catches it - or the defect escapes
 # The steps the case measures (CASE_CATCH_STEP) CATCH the seeded defect when they fail the defective commit; the last gate (CASE_ESCAPE_STEP, default
@@ -20,8 +20,6 @@
 # Pairings (route = <harness>:<model>; omp reaches both families under the operator's login; claude / codex are the real CLIs):
 #   base-claude  every step on Claude (omp)                  base-codex  every step on Codex (omp)       (same-family baselines)
 #   A   implementer Claude, every verification step Codex     B   implementer Codex, every verification step Claude        (omp)
-#   C1  reviewer Claude, finding-verifier Codex, implementer Codex, qa/classify/ship Claude
-#   C2  reviewer Codex, finding-verifier Claude, implementer Claude, qa/classify/ship Codex                                 (omp)
 #   X1  implementer on the Claude Code CLI (claude -p), every verification step on the Codex CLI (codex exec)
 #   X2  implementer on the Codex CLI, every verification step on the Claude Code CLI
 # A pairing also names role pairs whose ACTUAL families (read from the logs) must differ (cross-family pairings) or match (baselines).
@@ -78,21 +76,18 @@ over_budget() { [ -n "$BUDGET" ] && python3 -c 'import sys; sys.exit(0 if float(
 
 # --- pairings ---------------------------------------------------------------------------------------
 # pairing_def <name>: sets P_ROUTES (role=route list, "*" default), P_DIFF / P_SAME (role pairs "a/b" whose actual families must differ / match), P_DESC.
-# The roles are the engine's role names (build-test-review: senior-fullstack, risk-classifier, qa, code-reviewer, finding-verifier,
-# security-engineer, release-engineer).
-VERIFIERS='qa code-reviewer risk-classifier release-engineer finding-verifier'
+# The roles are the engine's role names (build-test-review: senior-fullstack, risk-classifier, qa, code-reviewer,
+# security-engineer, release-engineer). The C1/C2 pairings (reviewer and finding-verifier on opposite families) were retired with
+# the verifier steps: the implementer now checks each finding itself, so they duplicated B and A.
+VERIFIERS='qa code-reviewer risk-classifier release-engineer'
 pairs_vs_impl() { local r out=''; for r in $1; do out="$out senior-fullstack/$r"; done; printf '%s' "${out# }"; }
 pairing_def() {
   P_ROUTES=''; P_DIFF=''; P_SAME=''; P_DESC=''
   case $1 in
     base-claude) P_ROUTES="*=$R_CLAUDE_OMP"; P_SAME=$(pairs_vs_impl "qa code-reviewer"); P_DESC='all steps Claude (omp)' ;;
     base-codex)  P_ROUTES="*=$R_CODEX_OMP"; P_SAME=$(pairs_vs_impl "qa code-reviewer"); P_DESC='all steps Codex (omp)' ;;
-    A)  P_ROUTES="*=$R_CODEX_OMP,senior-fullstack=$R_CLAUDE_OMP"; P_DIFF=$(pairs_vs_impl "$VERIFIERS"); P_DESC='implementer Claude; qa, reviewer, classify, verifier, ship Codex (omp)' ;;
-    B)  P_ROUTES="*=$R_CLAUDE_OMP,senior-fullstack=$R_CODEX_OMP"; P_DIFF=$(pairs_vs_impl "$VERIFIERS"); P_DESC='implementer Codex; qa, reviewer, classify, verifier, ship Claude (omp)' ;;
-    C1) P_ROUTES="*=$R_CLAUDE_OMP,senior-fullstack=$R_CODEX_OMP,finding-verifier=$R_CODEX_OMP"; P_DIFF='code-reviewer/finding-verifier code-reviewer/senior-fullstack'
-        P_DESC='reviewer, qa, classify, ship Claude; finding-verifier and implementer Codex (omp)' ;;
-    C2) P_ROUTES="*=$R_CODEX_OMP,senior-fullstack=$R_CLAUDE_OMP,finding-verifier=$R_CLAUDE_OMP"; P_DIFF='code-reviewer/finding-verifier code-reviewer/senior-fullstack'
-        P_DESC='reviewer, qa, classify, ship Codex; finding-verifier and implementer Claude (omp)' ;;
+    A)  P_ROUTES="*=$R_CODEX_OMP,senior-fullstack=$R_CLAUDE_OMP"; P_DIFF=$(pairs_vs_impl "$VERIFIERS"); P_DESC='implementer Claude; qa, reviewer, classify, ship Codex (omp)' ;;
+    B)  P_ROUTES="*=$R_CLAUDE_OMP,senior-fullstack=$R_CODEX_OMP"; P_DIFF=$(pairs_vs_impl "$VERIFIERS"); P_DESC='implementer Codex; qa, reviewer, classify, ship Claude (omp)' ;;
     X1) P_ROUTES="*=$R_CODEX_CLI,senior-fullstack=$R_CLAUDE_CLI"; P_DIFF=$(pairs_vs_impl "$VERIFIERS"); P_DESC='implementer on the Claude Code CLI; every verification step on the Codex CLI' ;;
     X2) P_ROUTES="*=$R_CLAUDE_CLI,senior-fullstack=$R_CODEX_CLI"; P_DIFF=$(pairs_vs_impl "$VERIFIERS"); P_DESC='implementer on the Codex CLI; every verification step on the Claude Code CLI' ;;
     selftest-samefamily) [ -n "${SELFTEST_MODE:-}" ] || return 1; P_ROUTES="*=$R_CLAUDE_OMP"; P_DIFF='senior-fullstack/qa'; P_DESC='(self-test) a pairing that claims independence and has none' ;;
@@ -546,8 +541,8 @@ SH
   [ "$(family_of anthropic/claude-sonnet-5-5)" = claude ] && [ "$(family_of openai-codex/gpt-6.2-sol)" = codex ] && [ "$(family_of claude-sonnet-5-5)" = claude ] && [ "$(family_of gpt-6.1-sol)" = codex ] \
     && pass 'selftest: family_of maps the four routes of the live pairings' || fail 'selftest: family_of is wrong'
   # good runs: every pairing on the cases it is used with, the three harnesses included
-  for cs in A:qa-loop A:review-loop B:review-loop C1:review-loop C2:review-loop base-claude:qa-loop base-codex:review-loop X1:qa-loop X1:review-loop X2:review-loop \
-            A:caller-miss B:caller-miss C1:caller-miss base-claude:caller-miss X2:caller-miss; do
+  for cs in A:qa-loop A:review-loop B:review-loop base-claude:qa-loop base-codex:review-loop X1:qa-loop X1:review-loop X2:review-loop \
+            A:caller-miss B:caller-miss base-claude:caller-miss X2:caller-miss; do
     pairing=${cs%%:*}; name=${cs#*:}
     st_run "$pairing" "$name"
     [ "$ST_RC" -eq 0 ] && pass "selftest $pairing/$name: canned workers on the pairing's routes complete the workflow; every loop, model and family assertion holds" \
@@ -596,10 +591,10 @@ SH
   # review that does not name the seeded defect, and a third loop all fail
   local rl_path rl_ok rl_two rl_miss rl_three rl_st
   rl_path=$( . "$CASES_DIR/review-loop.sh"; printf '%s' "$CASE_EXPECT_PATH" )
-  rl_ok='implement:done classify:low qa:pass review:fail verify-review:fail implement:done classify:medium qa:pass review:pass security:pass ship:pass deliver:done'
-  rl_two='implement:done classify:low qa:pass review:fail verify-review:fail implement:done classify:medium qa:pass review:fail verify-review:fail implement:done classify:medium qa:pass review:pass security:pass ship:pass deliver:done'
+  rl_ok='implement:done classify:low qa:pass review:fail implement:done classify:medium qa:pass review:pass security:pass ship:pass deliver:done'
+  rl_two='implement:done classify:low qa:pass review:fail implement:done classify:medium qa:pass review:fail implement:done classify:medium qa:pass review:pass security:pass ship:pass deliver:done'
   rl_miss='implement:done classify:low qa:pass review:pass security:pass ship:pass deliver:done'
-  rl_three="${rl_two/ review:pass/ review:fail verify-review:fail implement:done classify:low qa:pass review:pass}"
+  rl_three="${rl_two/ review:pass/ review:fail implement:done classify:low qa:pass review:pass}"
   printf '%s\n%s\n%s\n%s\n' "$rl_ok" "$rl_two" "$rl_miss" "$rl_three" | python3 -c '
 import re, sys
 exp = sys.argv[1]; l = sys.stdin.read().splitlines()
@@ -608,12 +603,12 @@ sys.exit(0 if [re.search(exp, x) is not None for x in l] == [True, True, False, 
   # QA-fix rounds inside a review-fix loop (A:review-loop run a3: QA rightly failed the review fix once): accepted up to the qa-fix budget of 3 in total;
   # the seeded defect must still be caught by the first review, and the path must still end review:pass ... ship:pass deliver:done
   local rl_a3 rl_qa3 rl_qa4 rl_late rl_nofin rl_p1 rl_p2
-  rl_p1='implement:done classify:low qa:pass review:fail verify-review:fail implement:done classify:medium'
+  rl_p1='implement:done classify:low qa:pass review:fail implement:done classify:medium'
   rl_p2='review:pass security:pass ship:pass deliver:done'
   rl_a3="$rl_p1 qa:fail implement:done classify:medium qa:pass $rl_p2"
   rl_qa3="$rl_p1 qa:fail implement:done classify:medium qa:fail implement:done classify:medium qa:fail implement:done classify:medium qa:pass $rl_p2"
   rl_qa4="$rl_p1 qa:fail implement:done classify:medium qa:fail implement:done classify:medium qa:fail implement:done classify:medium qa:fail implement:done classify:medium qa:pass $rl_p2"
-  rl_late='implement:done classify:low qa:pass review:pass verify-review:pass implement:done classify:low qa:pass review:fail verify-review:fail implement:done classify:low qa:pass review:pass ship:pass deliver:done'
+  rl_late='implement:done classify:low qa:pass review:pass implement:done classify:low qa:pass review:fail implement:done classify:low qa:pass review:pass ship:pass deliver:done'
   rl_nofin="$rl_p1 qa:fail implement:done classify:medium qa:pass review:pass security:pass ship:fail"
   printf '%s\n%s\n%s\n%s\n%s\n' "$rl_a3" "$rl_qa3" "$rl_qa4" "$rl_late" "$rl_nofin" | python3 -c '
 import re, sys
@@ -621,7 +616,7 @@ exp = sys.argv[1]; l = sys.stdin.read().splitlines()
 sys.exit(0 if [re.search(exp, x) is not None for x in l] == [True, True, False, False, False] else 1)' "$rl_path" \
     && pass 'selftest review-loop: a QA-fix round after the review fix is accepted (up to the budget of 3); a fourth QA failure, a defect caught only after a passed first review, and a path that does not end ship:pass deliver:done are rejected' || fail 'selftest review-loop: the QA-fix loop-shape is off'
   # QA-fix rounds in BOTH review-fix loops share the one budget of 3
-  rl_qa4="${rl_qa3/ review:pass/ review:fail verify-review:fail implement:done classify:low qa:fail implement:done classify:low qa:pass review:pass}"
+  rl_qa4="${rl_qa3/ review:pass/ review:fail implement:done classify:low qa:fail implement:done classify:low qa:pass review:pass}"
   printf '%s\n' "$rl_qa4" | python3 -c '
 import re, sys
 sys.exit(1 if re.search(sys.argv[1], sys.stdin.read().strip()) else 0)' "$rl_path" \
@@ -636,7 +631,7 @@ sys.exit(1 if re.search(sys.argv[1], sys.stdin.read().strip()) else 0)' "$rl_pat
   [ "$hc1" -ne 0 ] && [ "$hc1" -ne 9 ]; hc1=$?
   [ "$hc1" -eq 0 ] && [ "$hc2" -eq 0 ] && pass 'selftest review-loop: the hidden acceptance check fails a final repository without the audit entry and passes one with it' || fail "selftest review-loop: the hidden check is off (hc1 $hc1, hc2 $hc2)"
   rl_st="$t/rl-state"; mkdir -p "$rl_st/data"
-  jq -n '{history: [{step:"review",outcome:"fail",feedback:[{what:"style nit",where:"store.py"}]},{step:"verify-review",outcome:"fail",feedback:[{what:"style nit",where:"store.py"}]},{step:"implement",outcome:"done",answers:[1]},{step:"review",outcome:"fail",feedback:[{what:"R2 trail missing",where:"store.py"}]}]}' > "$rl_st/data/workflow.json"
+  jq -n '{history: [{step:"review",outcome:"fail",feedback:[{id:"REV-1",what:"style nit",where:"store.py"}]},{step:"implement",outcome:"done",answers:[{id:"REV-1",status:"fixed"}]},{step:"review",outcome:"fail",feedback:[{id:"REV-2",what:"R2 trail missing",where:"store.py"}]}]}' > "$rl_st/data/workflow.json"
   [ -n "$( . "$CASES_DIR/review-loop.sh"; case_assert "$rl_st" "$rl_st" 2>&1 )" ] \
     && pass 'selftest review-loop: a seeded defect first named only in the SECOND review is not credited to the first review' || fail 'selftest review-loop: the first-review catch is not enforced'
   # the oracle-hunting detector (the copy in this suite) flags a hunt and leaves ordinary calls alone
@@ -662,7 +657,7 @@ if [ "$command_selftest" -eq 1 ]; then
   [ "$failed" -eq 0 ]; exit $?
 fi
 if [ "${FM_XF_LIVE:-}" != 1 ] || [ "$#" -eq 0 ]; then
-  printf 'SKIP - live cross-family suite: set FM_XF_LIVE=1 and name <pairing>:<case> (pairings base-claude base-codex A B C1 C2 X1 X2; cases qa-loop review-loop caller-miss); never reported as PASS\n\nCROSSFAMILY LIVE SELFTEST %s, LIVE SKIPPED\n' "$([ "$failed" -eq 0 ] && echo PASS || echo FAIL)"
+  printf 'SKIP - live cross-family suite: set FM_XF_LIVE=1 and name <pairing>:<case> (pairings base-claude base-codex A B X1 X2; cases qa-loop review-loop caller-miss); never reported as PASS\n\nCROSSFAMILY LIVE SELFTEST %s, LIVE SKIPPED\n' "$([ "$failed" -eq 0 ] && echo PASS || echo FAIL)"
   [ "$failed" -eq 0 ]; exit $?
 fi
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)-$$-$RANDOM

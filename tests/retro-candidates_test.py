@@ -143,14 +143,17 @@ class ExtractorTest(unittest.TestCase):
         changed = self.source("changed", "changed", what="The table uses an empty title.")
         log = self.data / "changed/retro.jsonl"
         log.write_bytes(log.read_bytes().replace(b"empty", b"extra"))
-        queue = self.run_cli(stale, repeated, changed,
+        held = self.source("held", "held", "answer", what="The footer repeats the header.")
+        log = self.data / "held/retro.jsonl"
+        log.write_bytes(log.read_bytes().replace(b'"disposition": "fixed"', b'"disposition": "holds"'))
+        queue = self.run_cli(stale, repeated, changed, held,
                              self.source("inferred", "inferred", "answer", what="The cell lacks a line break."),
                              self.source("unknown", "unknown", "dropped", what="The title is wider than the footer."))
         self.assertEqual(queue["candidates"], [])
         self.assertEqual({row["task"]: (row["label"], row["reason"]) for row in queue["excluded"]}, {
             "stale": ("unknown", "unbound-recording"), "repeated": ("unknown", "ambiguous-finding"),
-            "changed": ("unknown", "scope-mismatch"), "inferred": ("inferred", "not-verified"),
-            "unknown": ("unknown", "disputed"),
+            "changed": ("unknown", "scope-mismatch"), "held": ("unknown", "disputed"),
+            "inferred": ("inferred", "not-verified"), "unknown": ("unknown", "disputed"),
         })
 
     def test_recording_must_match_the_structured_verdict(self):

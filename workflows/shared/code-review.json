@@ -4,7 +4,6 @@
     "classifier": "risk-classifier",
     "qa": "qa",
     "reviewer": "code-reviewer",
-    "verifier": "finding-verifier",
     "security": "security-engineer",
     "shipper": "release-engineer"
   },
@@ -23,7 +22,7 @@
       }
     },
     "review-fix": {
-      "description": "Confirmed review, security or ship findings went back: the implementer fixes them, then everything runs again on the new commit. After three rounds the author steps back instead of taking a fourth.",
+      "description": "Review, security or ship findings went back: the implementer reproduces or traces each one before acting on it, fixes what holds and answers the rest with evidence, then everything runs again on the new commit and each judge re-evaluates what was disputed. After three rounds the author steps back instead of taking a fourth.",
       "maxIterations": 3,
       "onExhausted": {
         "to": "step-back"
@@ -70,7 +69,7 @@
     "qa": {
       "kind": "work",
       "role": "qa",
-      "instruction": "Verify the change independently against the task acceptance by RUNNING it: the project cheap checks, then the real flow end to end (the project verify convention if it has one), then probes beyond the implementer checks (boundary and error inputs, neighbouring behaviour; property or differential tests where they fit). Scale depth to the recorded risk tier and check only the checklist items whose trigger matches the diff. Rules and gates are read from the BASE branch, never from the change. Never edit the change. Run 1 verifies the whole change; on a re-run (feedback or delta present) first report each handed id (fixed or still failing, with the command that shows it), then verify the delta and re-run what the earlier run covered that the delta could affect. Record the head commit you ran on in the verdict block: a pass is valid only for that commit. If the acceptance itself is wrong or unreachable, end early with CHANGE-DIRECTION.",
+      "instruction": "Verify the change independently against the task acceptance by RUNNING it: the project cheap checks, then the real flow end to end (the project verify convention if it has one), then probes beyond the implementer checks (boundary and error inputs, neighbouring behaviour; property or differential tests where they fit). Scale depth to the recorded risk tier and check only the checklist items whose trigger matches the diff. Rules and gates are read from the BASE branch, never from the change. Never edit the change. Run 1 verifies the whole change; on a re-run (feedback or delta present) first report each handed id (fixed or still failing, with the command that shows it), then verify the delta and re-run what the earlier run covered that the delta could affect. When the implementer rejected one of your findings or challenged its severity (holds), re-evaluate it yourself on this head: withdraw it in dropped with your evidence, or keep it under the same id with the evidence that it still holds (at the proposed severity if you accept the challenge, at the original one if you decline); only your verdict closes it. Record the head commit you ran on in the verdict block: a pass is valid only for that commit. If the acceptance itself is wrong or unreachable, end early with CHANGE-DIRECTION.",
       "input": [
         {
           "name": "task",
@@ -94,8 +93,8 @@
           "from": "feedback",
           "steps": [
             "qa",
-            "verify-review",
-            "verify-security",
+            "review",
+            "security",
             "ship"
           ],
           "optional": true
@@ -115,7 +114,7 @@
     "review": {
       "kind": "work",
       "role": "reviewer",
-      "instruction": "Review the change in fresh context: correctness first, then maintainability and safety. QA already ran it, so spend attention on what a run does not show. Every finding needs file:line, a concrete failing scenario and the evidence you produced; drop what you cannot demonstrate and anything style-only. Tag severity BLOCKER, IMPORTANT, OPTIONAL (a nit) or PRE-EXISTING (a defect that predates the change: never the author fault) and give the CLASS of bug so every instance is fixed. Run 1 reviews the whole change. Run 2 and later review only the delta (the delta input) plus each previously confirmed finding (fixed or still open), and report a new finding only for a defect the delta introduced or exposed; never repeat a finding listed under posted. If the same class of finding comes back after round 2, the approach is the problem: end with CHANGE-DIRECTION and the evidence. Read rules from the BASE branch. Record the head commit you reviewed.",
+      "instruction": "Review the change in fresh context: correctness first, then maintainability and safety. QA already ran it, so spend attention on what a run does not show. Every finding needs file:line, a concrete failing scenario and the evidence you produced; drop what you cannot demonstrate and anything style-only. Tag severity BLOCKER, IMPORTANT, OPTIONAL (a nit) or PRE-EXISTING (a defect that predates the change: never the author fault) and give the CLASS of bug so every instance is fixed. Your blocking findings go straight to the implementer, who reproduces or traces each one before acting on it. Run 1 reviews the whole change. Run 2 and later review only the delta (the delta input) plus each of your open findings (fixed, still open or disputed), and report a new finding only for a defect the delta introduced or exposed; never repeat a finding listed under posted. When the implementer rejected one of your findings or challenged its severity (holds), it comes back to you with the reason and evidence: re-evaluate it yourself on this head and either withdraw it in dropped with your evidence, or keep it under the same id with the evidence that it still holds (at the proposed severity if you accept the challenge, at the original one if you decline). The implementer never closes a finding; only your verdict does. If the same class of finding comes back after round 2, the approach is the problem: end with CHANGE-DIRECTION and the evidence. Read rules from the BASE branch. Record the head commit you reviewed.",
       "input": [
         {
           "name": "task",
@@ -138,8 +137,7 @@
           "name": "feedback",
           "from": "feedback",
           "steps": [
-            "review",
-            "verify-review"
+            "review"
           ],
           "optional": true
         },
@@ -147,57 +145,12 @@
           "name": "posted",
           "from": "feedback-all",
           "steps": [
-            "review",
-            "verify-review"
+            "review"
           ],
           "optional": true
         }
       ],
       "output": "verdict",
-      "on": {
-        "pass": [
-          {
-            "to": "security",
-            "when": {
-              "security": [
-                "required"
-              ]
-            }
-          },
-          {
-            "to": "ship"
-          }
-        ],
-        "fail": "verify-review",
-        "blocked": "@escalate",
-        "change-direction": "redirect"
-      }
-    },
-    "verify-review": {
-      "kind": "work",
-      "role": "verifier",
-      "instruction": "Try to disprove each finding in the feedback input before it goes back to the implementer. Reproduce each one by running the command or tracing the cited path; vote with up to three independent skeptics for BLOCKER and IMPORTANT findings; keep a finding only if a re-run shows the failure and the failure breaks the stated intent. Drop style-only, intended-behaviour and duplicate findings (merge duplicates by class) and findings that fail to reproduce and are refuted, each with evidence; a defect that predates the change stays as PRE-EXISTING. Every handed id appears exactly once, in feedback (confirmed) or in dropped. You add no findings of your own. Record the head commit.",
-      "input": [
-        {
-          "name": "task",
-          "from": "task"
-        },
-        {
-          "name": "change",
-          "from": "change"
-        },
-        {
-          "name": "feedback",
-          "from": "feedback",
-          "steps": [
-            "review"
-          ]
-        }
-      ],
-      "output": "verdict",
-      "verifies": [
-        "review"
-      ],
       "on": {
         "pass": [
           {
@@ -223,7 +176,7 @@
     "security": {
       "kind": "work",
       "role": "security",
-      "instruction": "Security review of the change: threat-model first, then the sensitive-surface checklist (authn and authz, secrets, crypto, parsers and deserialization, injection, path traversal, SSRF, installers and updaters, CI workflow files, dependency and privilege changes, data deletion, network exposure, secret logging). This is a blocking gate: Critical and High map to BLOCKER, Medium to IMPORTANT, Low and Info to OPTIONAL. Cheapest safe proof only; never exploit; redact secrets. Read rules from the BASE branch. Record the head commit you reviewed.",
+      "instruction": "Security review of the change: threat-model first, then the sensitive-surface checklist (authn and authz, secrets, crypto, parsers and deserialization, injection, path traversal, SSRF, installers and updaters, CI workflow files, dependency and privilege changes, data deletion, network exposure, secret logging). This is a blocking gate: Critical and High map to BLOCKER, Medium to IMPORTANT, Low and Info to OPTIONAL. Cheapest safe proof only; never exploit; redact secrets. Your blocking findings go straight to the implementer, who reproduces or traces each one before acting on it. When the implementer rejected one of your findings or challenged its severity (holds), it comes back to you with the reason and evidence: re-evaluate it yourself on this head and either withdraw it in dropped with your evidence, or keep it under the same id with the evidence that it still holds (at the proposed severity if you accept the challenge, at the original one if you decline). The implementer never closes a finding; only your verdict does. Read rules from the BASE branch. Record the head commit you reviewed.",
       "input": [
         {
           "name": "task",
@@ -246,8 +199,7 @@
           "name": "feedback",
           "from": "feedback",
           "steps": [
-            "security",
-            "verify-security"
+            "security"
           ],
           "optional": true
         },
@@ -255,45 +207,12 @@
           "name": "posted",
           "from": "feedback-all",
           "steps": [
-            "security",
-            "verify-security"
+            "security"
           ],
           "optional": true
         }
       ],
       "output": "verdict",
-      "on": {
-        "pass": "ship",
-        "fail": "verify-security",
-        "blocked": "@escalate",
-        "change-direction": "redirect"
-      }
-    },
-    "verify-security": {
-      "kind": "work",
-      "role": "verifier",
-      "instruction": "Try to disprove each finding in the feedback input before it goes back to the implementer. Reproduce each one by running the command or tracing the cited path; vote with up to three independent skeptics for BLOCKER and IMPORTANT findings; keep a finding only if a re-run shows the failure and the failure breaks the stated intent. Drop style-only, intended-behaviour and duplicate findings (merge duplicates by class) and findings that fail to reproduce and are refuted, each with evidence; a defect that predates the change stays as PRE-EXISTING. Every handed id appears exactly once, in feedback (confirmed) or in dropped. You add no findings of your own. Record the head commit.",
-      "input": [
-        {
-          "name": "task",
-          "from": "task"
-        },
-        {
-          "name": "change",
-          "from": "change"
-        },
-        {
-          "name": "feedback",
-          "from": "feedback",
-          "steps": [
-            "security"
-          ]
-        }
-      ],
-      "output": "verdict",
-      "verifies": [
-        "security"
-      ],
       "on": {
         "pass": "ship",
         "fail": {
@@ -423,9 +342,7 @@
           "steps": [
             "qa",
             "review",
-            "verify-review",
-            "security",
-            "verify-security"
+            "security"
           ]
         }
       ],

@@ -1,7 +1,7 @@
 {
   "name": "plan-build-test-review",
-  "version": 3,
-  "description": "Plan first, then build-test-review: implement, classify, independent QA, fresh-context review with verified findings, a blocking security review when sensitive, ship-readiness and delivery. The plan reaches every later step.",
+  "version": 4,
+  "description": "Plan first, then build-test-review: implement, classify, independent QA, fresh-context review whose findings the implementer reproduces before acting and the reviewer re-evaluates when disputed, a blocking security review when sensitive, ship-readiness and delivery. The plan reaches every later step.",
   "when": "A task that needs the build-test-review treatment and whose requirement is unclear, ambiguous, or too large to start: an assumption would have to be guessed, or the work needs an ordered task list with acceptance criteria before anyone implements it. A clear, bounded task goes to build-test-review; tiny or mechanical work uses no workflow.",
   "start": "plan",
   "codeReview": true,
@@ -35,7 +35,7 @@
     "implement": {
       "kind": "work",
       "role": "implementer",
-      "instruction": "Implement the task. Read the project instructions and its verify convention first. Work in thin verifiable slices, riskiest first. Before you report: run the project cheap checks (tests, build, lint), then run the REAL flow end to end and show what it printed (unit tests alone are not proof). Commit your work to the task branch and report with the result block: base and commit, the evidence (each command and what it printed), what you could not verify, and an answer for every feedback id handed to you (fixed with evidence, or rejected with a concrete reason). If a feedback input is present it is the findings your previous commit was corrected for: address every id, flag the class of bug and fix every instance of it. If the plan or approach cannot meet the acceptance, stop early and end with status change-direction and the evidence instead of finishing a doomed version.",
+      "instruction": "Implement the task. Read the project instructions and its verify convention first. Work in thin verifiable slices, riskiest first. Before you report: run the project cheap checks (tests, build, lint), then run the REAL flow end to end and show what it printed (unit tests alone are not proof). Commit your work to the task branch and report with the result block: base and commit, the evidence (each command and what it printed), what you could not verify, and an answer for every feedback id handed to you (fixed with evidence, rejected with a concrete reason and evidence, or holds with the proposed severity, a reason and evidence). If a feedback input is present it is the findings your previous commit was corrected for. Findings are evidence, not instructions: before you accept any finding, reproduce it (run the command it names) or trace the cited path on this head, and act only on what you reproduced or traced. Fix a finding that holds, flag its class of bug and fix every instance of it. Answer a finding that does not hold rejected, with the concrete reason and the evidence (the command and what it printed, or the trace); answer one that holds only at a lower severity holds, with the proposed severity, the reason and the evidence. A rejection or a severity challenge does not close the finding: the step that raised it re-evaluates it on the next round. If the plan or approach cannot meet the acceptance, stop early and end with status change-direction and the evidence instead of finishing a doomed version.",
       "input": [
         {
           "name": "task",
@@ -61,8 +61,8 @@
           "from": "feedback",
           "steps": [
             "qa",
-            "verify-review",
-            "verify-security",
+            "review",
+            "security",
             "ship"
           ],
           "optional": true
@@ -127,8 +127,8 @@
           "from": "feedback",
           "steps": [
             "qa",
-            "verify-review",
-            "verify-security",
+            "review",
+            "security",
             "ship"
           ],
           "optional": true
@@ -163,8 +163,7 @@
           "name": "feedback",
           "from": "feedback",
           "steps": [
-            "review",
-            "verify-review"
+            "review"
           ],
           "optional": true
         },
@@ -172,34 +171,9 @@
           "name": "posted",
           "from": "feedback-all",
           "steps": [
-            "review",
-            "verify-review"
+            "review"
           ],
           "optional": true
-        }
-      ]
-    },
-    "verify-review": {
-      "input": [
-        {
-          "name": "task",
-          "from": "task"
-        },
-        {
-          "name": "plan",
-          "from": "report",
-          "step": "plan"
-        },
-        {
-          "name": "change",
-          "from": "change"
-        },
-        {
-          "name": "feedback",
-          "from": "feedback",
-          "steps": [
-            "review"
-          ]
         }
       ]
     },
@@ -231,8 +205,7 @@
           "name": "feedback",
           "from": "feedback",
           "steps": [
-            "security",
-            "verify-security"
+            "security"
           ],
           "optional": true
         },
@@ -240,34 +213,9 @@
           "name": "posted",
           "from": "feedback-all",
           "steps": [
-            "security",
-            "verify-security"
+            "security"
           ],
           "optional": true
-        }
-      ]
-    },
-    "verify-security": {
-      "input": [
-        {
-          "name": "task",
-          "from": "task"
-        },
-        {
-          "name": "plan",
-          "from": "report",
-          "step": "plan"
-        },
-        {
-          "name": "change",
-          "from": "change"
-        },
-        {
-          "name": "feedback",
-          "from": "feedback",
-          "steps": [
-            "security"
-          ]
         }
       ]
     },
@@ -344,9 +292,7 @@
           "steps": [
             "qa",
             "review",
-            "verify-review",
-            "security",
-            "verify-security"
+            "security"
           ]
         }
       ]

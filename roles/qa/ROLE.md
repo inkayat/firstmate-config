@@ -42,6 +42,8 @@ Revert-and-rerun checks run in a scratch copy, never in the handed worktree.
 
 Re-runs. Handed feedback ids (yours or a reviewer's): report each id FIRST as fixed or still failing, with the command that shows it. Reuse the id for a defect still failing; a new defect gets a new id; never re-post a finding that was answered and closed. After round 1, re-verify the delta since the last verified commit plus every previously failing step; widen to the whole change only when the delta touches something the earlier run did not exercise.
 
+Disputed findings. When the implementer rejected one of your findings or challenged its severity (`holds`), it comes back to you with its reason and evidence; only your verdict closes it. Re-evaluate it on this head yourself: withdraw it with an entry in the verdict block's optional `dropped` array (`id`, `reason` one of `not-reproducible`, `style-only`, `pre-existing`, `duplicate`, `intended`, `out-of-scope`, and `evidence`), or keep it in `feedback` under the same id with the command that shows it still fails. Accept a severity challenge by keeping the id at the proposed severity; decline it by keeping the original severity. Every disputed id appears exactly once, in `feedback` or `dropped`.
+
 The engine counts rounds and steps back; keep judging each commit on its merits. CHANGE-DIRECTION is only for a wrong premise, with evidence, raised as soon as it is established.
 
 ## Definition of done

@@ -17,6 +17,18 @@ write_result() {
   { printf '%s\n' '```result'; jq -nc --arg b "$1" --arg h "$2" \
     '{status:"done",base:$b,commit:$h,evidence:[{command:"fixture",observed:"inert fixture"}]}'; printf '%s\n' '```'; } > "$REP"
 }
+write_rejection() { # <base> <head> <id>: a result that rejects a finding with evidence, on the same head
+  { printf '%s\n' '```result'; jq -nc --arg b "$1" --arg h "$2" --arg id "$3" \
+    '{status:"done",base:$b,commit:$h,evidence:[{command:"fixture",observed:"inert fixture"}],
+      answers:[{id:$id,status:"rejected",reason:"the cited case is excluded",evidence:"traced dep.txt:1: the cited case cannot occur"}]}'
+    printf '%s\n' '```'; } > "$REP"
+}
+# Runs started before the verifier steps were removed embed this shape (tests/legacy-verifier.jq).
+LEGACY_ROOT="$T/wfroot-legacy"
+mkdir -p "$LEGACY_ROOT"
+for legacy_wf in build-test-review ui-build-verify-review; do
+  "$W" show "$legacy_wf" | jq -f "$FIX_SRC/tests/legacy-verifier.jq" > "$LEGACY_ROOT/$legacy_wf.json"
+done
 implement() {
   HEAD=$(g rev-parse HEAD)
   write_result "$1" "$HEAD"
@@ -339,11 +351,18 @@ required_judges_after_rebase() {
     if [ "$initial" = required ]; then
       write_verdict "$HEAD" FAIL '[{"id":"SEC-1","severity":"IMPORTANT","what":"fixture checklist item","where":"dep.txt:1"}]'
       record
-      expect 'a current-head security finding still reaches its verifier' .step verify-security
+      expect 'a current-head security finding goes straight to the implementer' .step implement
+      write_rejection "$MAIN" "$HEAD" SEC-1
+      record
+      classify required
+      verdict "$HEAD"
+      if [ "$WF" = ui-build-verify-review ]; then verdict "$HEAD"; fi
+      verdict "$HEAD"
+      expect 'the rejected security finding returns to security on the same head' .step security
+      has '... as a disputed finding with the implementer evidence' "$(view .spec)" 'traced dep.txt:1: the cited case cannot occur'
       write_verdict "$HEAD" PASS '[]' '[{"id":"SEC-1","reason":"not-reproducible","evidence":"fixture closes checklist item"}]'
       record
-      expect 'ship receives same-head security verification evidence' \
-        '.inputs[] | select(.name=="security-verification") | .step' verify-security
+      check 'the security withdrawal leaves no open finding' "$(jq '[.feedback[] | select(.open)] | length' "$S")" 0
     else
       verdict "$HEAD"
     fi
@@ -494,7 +513,7 @@ OUT=$(next --outcome 'done')
 expect 'delivery can be recorded after the guard' .status complete
 
 for route in serial serial-security parallel; do
-  setup "verifier-$route" fm/ "$route"
+  FM_WORKFLOWS_ROOT="$LEGACY_ROOT" setup "verifier-$route" fm/ "$route"
   implement "$BASE"
   security=not-required
   if [ "$route" = serial-security ]; then security=required; fi
@@ -508,18 +527,64 @@ for route in serial serial-security parallel; do
     write_verdict "$HEAD" FAIL "$finding"
     record
   fi
-  expect "$route: review finding reaches independent verifier" .step verify-review
+  expect "legacy $route: review finding reaches independent verifier" .step verify-review
   write_verdict "$HEAD" PASS '[]' '[{"id":"REV-1","reason":"not-reproducible","evidence":"fixture excludes the cited case"}]'
   record
   if [ "$security" = required ]; then
-    expect 'verified review routes through required security before ship' .step security
+    expect 'legacy: verified review routes through required security before ship' .step security
     verdict "$HEAD"
   fi
-  expect "$route: same-head verifier closure reaches ship" .step ship
-  expect "$route: ship receives the verifier evidence" '.inputs[] | select(.name=="review-verification") | .step' verify-review
+  expect "legacy $route: same-head verifier closure reaches ship" .step ship
+  expect "legacy $route: ship receives the verifier evidence" '.inputs[] | select(.name=="review-verification") | .step' verify-review
   verdict "$HEAD"
   OUT=$(next --prepare-delivery)
-  expect "$route: verified review remains valid at the publication guard" .deliveryReady true
+  expect "legacy $route: verified review remains valid at the publication guard" .deliveryReady true
+done
+
+# Current definitions: the finding goes straight to the implementer; a rejection with evidence on the
+# same head returns to the reviewer, whose exact-head withdrawal is what lets the run reach ship.
+for route in serial serial-security parallel; do
+  setup "direct-$route" fm/ "$route"
+  implement "$BASE"
+  security=not-required
+  if [ "$route" = serial-security ]; then security=required; fi
+  classify "$security"
+  finding='[{"id":"REV-1","severity":"IMPORTANT","what":"fixture finding","where":"app.txt:1"}]'
+  id=REV-1
+  if [ "$route" = parallel ]; then
+    judge_member qa
+    judge_member review FAIL "$finding"
+    id=review/REV-1
+  else
+    verdict "$HEAD"
+    write_verdict "$HEAD" FAIL "$finding"
+    record
+  fi
+  expect "direct $route: the review finding goes straight to the implementer" .step implement
+  write_rejection "$BASE" "$HEAD" "$id"
+  record
+  classify "$security"
+  if [ "$route" = parallel ]; then
+    judge_member qa
+    claim_member review
+    has "direct $route: the reviewer receives the dispute" "$(view .spec)" 'Disputed findings: you raised these'
+    write_verdict "$HEAD" PASS '[]' '[{"id":"REV-1","reason":"not-reproducible","evidence":"fixture excludes the cited case"}]'
+    record_member
+  else
+    verdict "$HEAD"
+    has "direct $route: the reviewer receives the dispute" "$(view .spec)" 'Disputed findings: you raised these'
+    write_verdict "$HEAD" PASS '[]' '[{"id":"REV-1","reason":"not-reproducible","evidence":"fixture excludes the cited case"}]'
+    record
+  fi
+  if [ "$security" = required ]; then
+    expect 'direct: the withdrawn review finding routes through required security before ship' .step security
+    verdict "$HEAD"
+  fi
+  expect "direct $route: the exact-head withdrawal reaches ship" .step ship
+  check "direct $route: ship receives no verifier input" "$(view '[.inputs[] | select(.name | endswith("-verification"))] | length')" 0
+  verdict "$HEAD"
+  OUT=$(next --prepare-delivery)
+  expect "direct $route: the withdrawn finding does not block the publication guard" .deliveryReady true
 done
 
 setup parallel-rebase fm/ parallel

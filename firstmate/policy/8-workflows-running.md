@@ -153,26 +153,26 @@ head under section 1.
    An error never authorizes publication.
 4. Feedback travels verbatim. The next step's spec carries the feedback list
    exactly as the verdict recorded it: pasted unchanged, never summarised,
-   merged, reordered, softened, or added to by the Captain. Only verified
-   findings go back to the implementer: a review or security FAIL goes first to
-   a separate verifier that tries to disprove each finding, and the implementer
-   receives only the findings it confirmed; style-only findings are
-   dropped; OPTIONAL (nit) and PRE-EXISTING items never go back, they are kept
-   as notes for the delivery. The implementer answers every handed id (fixed
-   with evidence, or rejected with a reason); QA and the re-review get the same
-   ids, the re-review only the delta and the findings already posted.
+   merged, reordered, softened, or added to by the Captain. Blocking QA,
+   review and security findings go straight to the implementer, which
+   reproduces or traces each before accepting it; OPTIONAL and PRE-EXISTING
+   items stay delivery notes. It answers every handed id fixed, rejected, or
+   holds (real but over-graded, proposed severity), with reason and evidence;
+   only the raising judge's next verdict closes a rejected or held finding
+   (withdrawn in `dropped` with evidence, or kept). QA and the re-review get the
+   same ids, the re-review only the delta and the findings already posted.
 
    The one exception is a parallel join: the engine hands the implementer a
-   single same-head packet with QA's blocking findings first and independent
-   verifier-confirmed review findings second. Items preserve the originating
+   single same-head packet with QA's blocking findings first and the review's
+   blocking findings second. Items preserve the originating
    wording and disposition, qualified ids (e.g. `qa/QA-1`, `review/REV-1`) and
    previous answers. Paste the packet unchanged. The implementer independently
    validates each item, fixes QA first, then re-checks review findings on the
    changed source and answers every id with evidence. A rejection includes its
    reason and evidence; it does not close the finding. Firstmate sends the
    engine's next-round spec, including disagreements, to the reporting source.
-   Never resolve or rephrase the disagreement yourself. The verifier and required
-   security steps remain independent, and the existing loop caps still apply.
+   Never resolve or rephrase the disagreement yourself. Required security steps
+   remain independent, and the existing loop caps still apply.
 5. Every fix is a new commit, so classify, QA and review run again on it; a
    pass is valid only for the commit it ran on (a verdict names its commit; the
    verification stamp marks a stale one).
@@ -211,8 +211,8 @@ head under section 1.
 
 The engine's gates over the structured blocks - `evidence` (a done result shows
 commands with observed output), `answers` (every handed id answered), `commit`
-(a verdict names the head commit it judged), `coverage` (a verifier accounts
-for every finding) - start in observe mode: a would-block is recorded in the
+(a verdict names the head commit it judged), `coverage` (a judge or verifier
+accounts for every disputed or handed finding) - start in observe mode: a would-block is recorded in the
 retro log and shown to the next worker, nothing is blocked. A definition flips
 a gate to enforce, by a normal PR, after the log shows its would-blocks were
 true positives; an enforced gate sends the step back with the problems, and
@@ -226,13 +226,13 @@ finding, answer, gate result, round cap, escalation, change of direction and
 completion to `retro.jsonl` in the task's data folder, outside every
 repository; `bin/fm-retro record` adds what it cannot see: a reverted PR, and
 the `route` of every worker launch (section 8, Forcing). `report` aggregates
-recurring classes per role, rounds-to-pass, escalation and noise; `propose`
-prints PROPOSALS only (a class in two or more tasks) and the route prune
-candidates (unused roles, misrouted work). The `improver` role turns proposals
-into a change through a normal PR approved by a human, never auto-applied and
-never by editing a role from inside a running task; the frozen-core policy's
-[application ring](../self-improvement/README.md#application-ring) routes its
-surviving proposals. `tests/evals.sh` scores role or workflow changes.
+recurring classes per role, rounds-to-pass per workflow, escalation, noise and
+the adjudication of disputed findings per workflow (`--since`/`--until` bound
+the window); `propose` prints PROPOSALS only (a class in two or more tasks) and
+the route prune candidates (unused roles, misrouted work). The `improver` role
+turns proposals into a change through a normal PR approved by a human, never
+auto-applied and never by editing a role from inside a running task; the frozen-core policy's
+[application ring](../self-improvement/README.md#application-ring) routes its surviving proposals. `tests/evals.sh` scores role or workflow changes.
 
 The [frozen-core policy](../self-improvement/README.md) governs protected and
 unknown changes and the automated gate's enforcement prerequisites. Neither

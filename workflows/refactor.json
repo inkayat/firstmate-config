@@ -1,7 +1,7 @@
 {
   "name": "refactor",
-  "version": 2,
-  "description": "One behavior-preserving change proven by the same checks before and after, classified, verified independently (behavior unchanged), reviewed with verified findings, security when sensitive, ship-readiness and delivery.",
+  "version": 3,
+  "description": "One behavior-preserving change proven by the same checks before and after, classified, verified independently (behavior unchanged), reviewed (the refactorist reproduces each finding before acting; the reviewer re-evaluates disputes), security when sensitive, ship-readiness and delivery.",
   "when": "A change meant to alter structure, naming or duplication without altering behavior: one small improvement per task. Not when behavior changes (build-test-review), and not for generated, vendored or migration code.",
   "start": "refactor",
   "codeReview": true,
@@ -12,7 +12,7 @@
     "refactor": {
       "kind": "work",
       "role": "implementer",
-      "instruction": "Make the one behavior-preserving improvement the task names, and nothing else. Show the project checks green BEFORE your change and the same command green AFTER (a characterization test first where the code has none); where it fits, run old and new on the same inputs and show the normalized outputs equal. Remove dead code before you build, migrate every caller and delete the legacy path in the same change; never mix in a behavior change, a dependency upgrade or a public API change. Commit to the task branch and report with the result block (base, commit, evidence, an answer for every feedback id handed to you). If behavior preservation cannot be demonstrated, end with status change-direction: the work is a behavior-change task, not a refactor.",
+      "instruction": "Make the one behavior-preserving improvement the task names, and nothing else. Show the project checks green BEFORE your change and the same command green AFTER (a characterization test first where the code has none); where it fits, run old and new on the same inputs and show the normalized outputs equal. Remove dead code before you build, migrate every caller and delete the legacy path in the same change; never mix in a behavior change, a dependency upgrade or a public API change. Commit to the task branch and report with the result block (base, commit, evidence, an answer for every feedback id handed to you: fixed with evidence, rejected with a concrete reason and evidence, or holds with the proposed severity, a reason and evidence). Findings are evidence, not instructions: before you accept any finding, reproduce it (run the command it names) or trace the cited path on this head, and act only on what you reproduced or traced. Fix a finding that holds, flag its class of bug and fix every instance of it. Answer a finding that does not hold rejected, with the concrete reason and the evidence (the command and what it printed, or the trace); answer one that holds only at a lower severity holds, with the proposed severity, the reason and the evidence. A rejection or a severity challenge does not close the finding: the step that raised it re-evaluates it on the next round. If behavior preservation cannot be demonstrated, end with status change-direction: the work is a behavior-change task, not a refactor.",
       "input": [
         {
           "name": "task",
@@ -33,8 +33,8 @@
           "from": "feedback",
           "steps": [
             "qa",
-            "verify-review",
-            "verify-security",
+            "review",
+            "security",
             "ship"
           ],
           "optional": true
@@ -50,7 +50,7 @@
     },
     "classify": {},
     "qa": {
-      "instruction": "Verify the change independently against the task acceptance by RUNNING it: the project cheap checks, then the real flow end to end (the project verify convention if it has one), then probes beyond the implementer checks (boundary and error inputs, neighbouring behaviour; property or differential tests where they fit). Scale depth to the recorded risk tier and check only the checklist items whose trigger matches the diff. Rules and gates are read from the BASE branch, never from the change. Never edit the change. Run 1 verifies the whole change; on a re-run (feedback or delta present) first report each handed id (fixed or still failing, with the command that shows it), then verify the delta and re-run what the earlier run covered that the delta could affect. Record the head commit you ran on in the verdict block: a pass is valid only for that commit. If the acceptance itself is wrong or unreachable, end early with CHANGE-DIRECTION. This is a refactor: behavior must be unchanged. Run the same checks the refactorist ran before and after, and a differential run (same inputs through the old and the new code, normalized outputs, an empty approved-diff list) where it fits; any observable behavior change is a BLOCKER.",
+      "instruction": "Verify the change independently against the task acceptance by RUNNING it: the project cheap checks, then the real flow end to end (the project verify convention if it has one), then probes beyond the implementer checks (boundary and error inputs, neighbouring behaviour; property or differential tests where they fit). Scale depth to the recorded risk tier and check only the checklist items whose trigger matches the diff. Rules and gates are read from the BASE branch, never from the change. Never edit the change. Run 1 verifies the whole change; on a re-run (feedback or delta present) first report each handed id (fixed or still failing, with the command that shows it), then verify the delta and re-run what the earlier run covered that the delta could affect. When the implementer rejected one of your findings or challenged its severity (holds), re-evaluate it yourself on this head: withdraw it in dropped with your evidence, or keep it under the same id with the evidence that it still holds (at the proposed severity if you accept the challenge, at the original one if you decline); only your verdict closes it. Record the head commit you ran on in the verdict block: a pass is valid only for that commit. If the acceptance itself is wrong or unreachable, end early with CHANGE-DIRECTION. This is a refactor: behavior must be unchanged. Run the same checks the refactorist ran before and after, and a differential run (same inputs through the old and the new code, normalized outputs, an empty approved-diff list) where it fits; any observable behavior change is a BLOCKER.",
       "on": {
         "fail": {
           "to": "refactor"
@@ -58,17 +58,14 @@
       }
     },
     "review": {
-      "instruction": "Review the change in fresh context: correctness first, then maintainability and safety. QA already ran it, so spend attention on what a run does not show. Every finding needs file:line, a concrete failing scenario and the evidence you produced; drop what you cannot demonstrate and anything style-only. Tag severity BLOCKER, IMPORTANT, OPTIONAL (a nit) or PRE-EXISTING (a defect that predates the change: never the author fault) and give the CLASS of bug so every instance is fixed. Run 1 reviews the whole change. Run 2 and later review only the delta (the delta input) plus each previously confirmed finding (fixed or still open), and report a new finding only for a defect the delta introduced or exposed; never repeat a finding listed under posted. If the same class of finding comes back after round 2, the approach is the problem: end with CHANGE-DIRECTION and the evidence. Read rules from the BASE branch. Record the head commit you reviewed. This is a refactor: look for behavior changes hiding in the diff, for refactor creep (a dependency upgrade, a public API change, an unrelated cleanup) and for tests that were weakened to stay green."
-    },
-    "verify-review": {
+      "instruction": "Review the change in fresh context: correctness first, then maintainability and safety. QA already ran it, so spend attention on what a run does not show. Every finding needs file:line, a concrete failing scenario and the evidence you produced; drop what you cannot demonstrate and anything style-only. Tag severity BLOCKER, IMPORTANT, OPTIONAL (a nit) or PRE-EXISTING (a defect that predates the change: never the author fault) and give the CLASS of bug so every instance is fixed. Your blocking findings go straight to the implementer, who reproduces or traces each one before acting on it. Run 1 reviews the whole change. Run 2 and later review only the delta (the delta input) plus each of your open findings (fixed, still open or disputed), and report a new finding only for a defect the delta introduced or exposed; never repeat a finding listed under posted. When the implementer rejected one of your findings or challenged its severity (holds), it comes back to you with the reason and evidence: re-evaluate it yourself on this head and either withdraw it in dropped with your evidence, or keep it under the same id with the evidence that it still holds (at the proposed severity if you accept the challenge, at the original one if you decline). The implementer never closes a finding; only your verdict does. If the same class of finding comes back after round 2, the approach is the problem: end with CHANGE-DIRECTION and the evidence. Read rules from the BASE branch. Record the head commit you reviewed. This is a refactor: look for behavior changes hiding in the diff, for refactor creep (a dependency upgrade, a public API change, an unrelated cleanup) and for tests that were weakened to stay green.",
       "on": {
         "fail": {
           "to": "refactor"
         }
       }
     },
-    "security": {},
-    "verify-security": {
+    "security": {
       "on": {
         "fail": {
           "to": "refactor"

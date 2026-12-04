@@ -181,6 +181,45 @@ has 'confirmed is not a raw finding in severity counts' "$OUT" 'BLOCKER=1, IMPOR
 has 'a dropped finding does not make its class recurring or one-off' "$OUT" 'one-off classes: 0'
 has 'confirmed does not make a class recurring' "$OUT" 'missing-test (code-reviewer): 2 tasks, 2 findings'
 
+# --- 3b2. adjudication of disputed findings per workflow, and a bounded window -------------------
+A="$T/adj"
+mkdir -p "$A/a1" "$A/a2"
+cat > "$A/a1/retro.jsonl" <<'EOF'
+{"ts":100,"task":"a1","workflow":"build-test-review","event":"finding","role":"code-reviewer","severity":"IMPORTANT","id":"REV-1"}
+{"ts":101,"task":"a1","workflow":"build-test-review","event":"finding","role":"code-reviewer","severity":"BLOCKER","id":"REV-2"}
+{"ts":102,"task":"a1","workflow":"build-test-review","event":"finding","role":"code-reviewer","severity":"BLOCKER","id":"REV-3"}
+{"ts":103,"task":"a1","workflow":"build-test-review","event":"answer","id":"REV-1","disposition":"rejected","detail":{"reason":"r","evidence":"e"}}
+{"ts":104,"task":"a1","workflow":"build-test-review","event":"answer","id":"REV-2","disposition":"holds","detail":{"reason":"r","evidence":"e","severity":"OPTIONAL"}}
+{"ts":105,"task":"a1","workflow":"build-test-review","event":"answer","id":"REV-3","disposition":"rejected","detail":{"reason":"r","evidence":"e"}}
+{"ts":106,"task":"a1","workflow":"build-test-review","event":"dropped","role":"code-reviewer","id":"REV-1","detail":{"reason":"not-reproducible","evidence":"e"}}
+{"ts":107,"task":"a1","workflow":"build-test-review","event":"finding","role":"code-reviewer","severity":"OPTIONAL","id":"REV-2"}
+{"ts":108,"task":"a1","workflow":"build-test-review","event":"finding","role":"code-reviewer","severity":"BLOCKER","id":"REV-3"}
+{"ts":109,"task":"a1","workflow":"build-test-review","event":"complete","detail":{"rounds":{"review-fix":2}}}
+EOF
+cat > "$A/a2/retro.jsonl" <<'EOF'
+{"ts":500,"task":"a2","workflow":"bug-fix","event":"finding","role":"security-engineer","severity":"BLOCKER","id":"SEC-1"}
+{"ts":501,"task":"a2","workflow":"bug-fix","event":"answer","id":"SEC-1","disposition":"holds","detail":{"reason":"r","evidence":"e","severity":"IMPORTANT"}}
+{"ts":502,"task":"a2","workflow":"bug-fix","event":"finding","role":"security-engineer","severity":"BLOCKER","id":"SEC-1"}
+{"ts":503,"task":"a2","workflow":"bug-fix","event":"answer","id":"SEC-1","disposition":"rejected","detail":{"reason":"r","evidence":"e"}}
+{"ts":504,"task":"a2","workflow":"bug-fix","event":"complete","detail":{"rounds":{"review-fix":3}}}
+EOF
+run "$R" report --root "$A"
+has 'adjudication: withdrawn, kept and accepted per workflow' "$OUT" \
+  'build-test-review: rejected 2 (withdrawn 1, kept 1, unresolved 0), severity challenges 1 (accepted 1, declined 0, withdrawn 0, unresolved 0)'
+has 'adjudication: a declined challenge and a rejection no verdict answered yet' "$OUT" \
+  'bug-fix: rejected 1 (withdrawn 0, kept 0, unresolved 1), severity challenges 1 (accepted 0, declined 1, withdrawn 0, unresolved 0)'
+has 'adjudication: rounds per workflow sit beside it' "$OUT" 'bug-fix: tasks 1, complete 1, escalated 0, closed 0, rounds-to-pass mean 3 max 3'
+has 'noise counts a rejection the judge withdrew once, not twice' "$OUT" 'noise: 2/6 (33%)'
+run "$R" report --root "$A" --since 100 --until 500
+has 'report --since/--until bounds the window' "$OUT" 'fm-retro report: 1 task(s), 10 record(s), 0 skipped line(s)'
+lacks '... and leaves out records at or after --until' "$OUT" 'bug-fix:'
+run "$R" report --root "$A" --until soon
+check 'report --until must be an epoch' "$RC:$OUT" '1:fm-retro: --until must be an epoch in seconds'
+run "$R" report --root "$V"
+has 'adjudication with no disputed answer says none' "$OUT" "$(printf 'adjudication (disputed findings, judge re-evaluation):\n  none')"
+run "$R" record --event answer --task t-holds --id REV-9 --disposition holds --detail '{"severity":"OPTIONAL"}'
+check 'record accepts a severity challenge disposition' "$RC:$(jq -r .disposition "$D/t-holds/retro.jsonl")" '0:holds'
+
 # --- 3c. misc log and reverts, real-findings filter, odd rounds, id-less answers ------------
 M="$T/misc"; mkdir -p "$M/m1" "$M/retro"
 cat > "$M/m1/retro.jsonl" <<'EOF'
@@ -522,6 +561,10 @@ has '6: a window the route records do not cover is withheld, not guessed' "$OUT"
 lacks '6: ... and names no unused role' "$OUT" 'unused for >='
 run "$R" propose --root "$RT" --unused-days 0
 check '6: --unused-days must be a positive integer' "$RC" 1
+# --until bounds report windows only: the prune check measures unused roles up to now, so a view cut
+# off in the past would call a role routed after the cut unused
+run "$R" propose --root "$RT" --until "$((NOW - 20 * DAY))"
+check '6: propose refuses --until (the prune window ends now)' "$RC:$OUT" '1:fm-retro: --until applies to report only: propose measures unused roles up to now'
 run "$R" propose --root "$RT" --min-cases 5
 has '6: no recurring re-route is said, with what was seen' "$OUT" 'misroute: no re-route recurs in >= 5 units of work (5 re-route(s) over 7 unit(s) of work)'
 run "$R" propose --root "$H"

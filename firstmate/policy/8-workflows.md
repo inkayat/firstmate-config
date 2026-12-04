@@ -13,8 +13,10 @@ which has neither. Six workflows exist;
 `bin/fm-workflow list` prints each with its `when`:
 
 - Workflow `build-test-review`: implement, classify the risk of the change,
-  independent QA, a fresh-context review whose findings a second worker
-  verifies, a blocking security review when the change touches a sensitive
+  independent QA, a fresh-context review whose findings go straight to the
+  implementer, who reproduces or traces each one before acting on it (a
+  disputed finding returns to the reviewer), a blocking security review under
+  the same rule when the change touches a sensitive
   surface, a ship-readiness check, delivery. For a task that changes behavior
   or code and whose requirement is clear enough to implement without a plan.
 - Workflow `plan-build-test-review`: the same with a planner step first; every

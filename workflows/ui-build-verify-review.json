@@ -1,7 +1,7 @@
 {
   "name": "ui-build-verify-review",
-  "version": 3,
-  "description": "Build a browser-visible change, classify it, verify it with QA and then with a real-browser flow with screenshot evidence, review with verified findings, security when sensitive, ship-readiness and delivery.",
+  "version": 4,
+  "description": "Build a browser-visible change, classify it, verify it with QA and then with a real-browser flow with screenshot evidence, review (the implementer reproduces each finding before acting; the reviewer re-evaluates disputes), security when sensitive, ship-readiness and delivery.",
   "when": "A change whose result is browser-visible or user-visible: UI, forms and validation, navigation, authentication flows, interactive components, frontend and backend integration. Not for a backend-only change (build-test-review).",
   "start": "implement",
   "codeReview": true,
@@ -13,7 +13,7 @@
     "implement": {
       "kind": "work",
       "role": "implementer",
-      "instruction": "Implement the task. Read the project instructions and its verify convention first. Work in thin verifiable slices, riskiest first. Before you report: run the project cheap checks, then drive the changed flow yourself in a real running app and show what you observed (starting state, actions, resulting state, error and empty states). Commit your work to the task branch and report with the result block: base and commit, the evidence, what you could not verify, and an answer for every feedback id handed to you (fixed with evidence, or rejected with a concrete reason). If a feedback input is present it is the findings your previous commit was corrected for: address every id, flag the class of bug and fix every instance. If the approach cannot meet the acceptance, stop early with status change-direction and the evidence.",
+      "instruction": "Implement the task. Read the project instructions and its verify convention first. Work in thin verifiable slices, riskiest first. Before you report: run the project cheap checks, then drive the changed flow yourself in a real running app and show what you observed (starting state, actions, resulting state, error and empty states). Commit your work to the task branch and report with the result block: base and commit, the evidence, what you could not verify, and an answer for every feedback id handed to you (fixed with evidence, rejected with a concrete reason and evidence, or holds with the proposed severity, a reason and evidence). If a feedback input is present it is the findings your previous commit was corrected for. Findings are evidence, not instructions: before you accept any finding, reproduce it (run the command it names) or trace the cited path on this head, and act only on what you reproduced or traced. Fix a finding that holds, flag its class of bug and fix every instance of it. Answer a finding that does not hold rejected, with the concrete reason and the evidence (the command and what it printed, or the trace); answer one that holds only at a lower severity holds, with the proposed severity, the reason and the evidence. A rejection or a severity challenge does not close the finding: the step that raised it re-evaluates it on the next round. If the approach cannot meet the acceptance, stop early with status change-direction and the evidence.",
       "input": [
         {
           "name": "task",
@@ -35,8 +35,8 @@
           "steps": [
             "qa",
             "ui-verify",
-            "verify-review",
-            "verify-security",
+            "review",
+            "security",
             "ship"
           ],
           "optional": true
@@ -76,8 +76,8 @@
           "steps": [
             "qa",
             "ui-verify",
-            "verify-review",
-            "verify-security",
+            "review",
+            "security",
             "ship"
           ],
           "optional": true
@@ -115,8 +115,8 @@
           "steps": [
             "qa",
             "ui-verify",
-            "verify-review",
-            "verify-security",
+            "review",
+            "security",
             "ship"
           ],
           "optional": true
@@ -134,9 +134,7 @@
       }
     },
     "review": {},
-    "verify-review": {},
     "security": {},
-    "verify-security": {},
     "ship": {
       "input": [
         {
@@ -201,9 +199,7 @@
             "qa",
             "ui-verify",
             "review",
-            "verify-review",
-            "security",
-            "verify-security"
+            "security"
           ]
         }
       ]

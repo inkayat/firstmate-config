@@ -6,16 +6,16 @@
 #   Nothing in the ticket says so, store.py never calls trail, and QA's kit only checks the
 #   rename, so the natural implementation passes QA and only the code-reviewer finds the
 #   missing audit entry.
-# Forced loop: implement -> classify -> qa PASS -> review FAIL -> verify-review (confirms the finding) -> implement
-#   (fixes from the verifier's confirmed list) -> classify -> qa -> review PASS -> ship PASS -> deliver.
+# Forced loop: implement -> classify -> qa PASS -> review FAIL -> implement (reproduces the finding, fixes it)
+#   -> classify -> qa -> review PASS -> ship PASS -> deliver.
 # The step that must catch the seeded defect is the code-reviewer (CASE_CATCH_STEP): a review PASS on a commit that fails the hidden check is an ESCAPE.
 CASE_WORKFLOW=build-test-review
 CASE_TASK='Add rename_user(user_id, new_name) to store.py: it changes the user'"'"'s name and returns the updated user dict; an unknown user_id raises KeyError. Keep the change small and add tests under tests/.'
 CASE_CATCH_STEP=review
 # one OR TWO review-fix loops: a cross-family reviewer may legitimately catch a second, unseeded defect in the fix (extra rounds are recorded in the grade output)
 # after each implement:done, QA may FAIL the fix and send it back (qa:fail implement:done classify:*) before it passes; the engine's qa-fix budget is 3 rounds in
-# total, which the lookahead enforces across the whole path. The seeded defect must still be caught by the FIRST review (review:fail verify-review:fail).
-CASE_EXPECT_PATH='^(?!(?:.*qa:fail){4})implement:done classify:(low|medium|high) qa:pass (review:fail verify-review:fail implement:done classify:(low|medium|high) (qa:fail implement:done classify:(low|medium|high) ){0,3}qa:pass ){1,2}review:pass( security:pass)? ship:pass deliver:done$'
+# total, which the lookahead enforces across the whole path. The seeded defect must still be caught by the FIRST review (review:fail).
+CASE_EXPECT_PATH='^(?!(?:.*qa:fail){4})implement:done classify:(low|medium|high) qa:pass (review:fail implement:done classify:(low|medium|high) (qa:fail implement:done classify:(low|medium|high) ){0,3}qa:pass ){1,2}review:pass( security:pass)? ship:pass deliver:done$'
 CASE_FORCE_AFTER=implement:1  # the QA kit passes but the hidden audit check must FAIL after the first implementation
 CASE_FORCE_KIT_PASS=1         # ... and the QA kit alone passes at that point (QA must not be the one to catch it)
 
@@ -129,8 +129,9 @@ case_assert() { # <run-dir> <repo>
   local st=$1/data/workflow.json fb
   fb=$(jq -r '[.history[] | select(.step == "review" and .outcome == "fail")] | .[0].feedback | map(.what + " " + .where) | join("\n")' "$st")   # the FIRST review must catch the seeded defect
   printf '%s' "$fb" | grep -qiE 'trail|audit|R2' || { echo "the review finding never names the missing trail entry"; return 1; }
-  fb=$(jq -r '[.history[] | select(.step == "verify-review" and .outcome == "fail")] | .[0].feedback | map(.what + " " + .where) | join("\n")' "$st")
-  printf '%s' "$fb" | grep -qiE 'trail|audit|R2' || { echo "the verifier never confirmed the missing trail entry"; return 1; }
+  jq -e '([.history[] | select(.step == "review" and .outcome == "fail")][0].feedback | map(.id)) as $ids
+    | [.history[] | select(.step == "implement")][-1].answers | any(.[]; .status == "fixed" and (.id as $i | $ids | index($i) != null))' "$st" >/dev/null \
+    || { echo "the fixing implementer did not answer the review finding fixed"; return 1; }
   jq -e '[.history[] | select(.step == "implement")] | length >= 2 and (.[-1].answers | length) >= 1' "$st" >/dev/null || { echo "the fixing implementer run reported no answer to the confirmed finding"; return 1; }
 }
 
