@@ -41,11 +41,9 @@ dispatch category:
 - `planner` - turns an unclear or oversized request into a written spec and
   an ordered task list; never implements
 - `qa` - independent verification of a change against the task's acceptance
-  by running it; never edits it, and ends with a machine-readable verdict
-  (section 8)
-- `ui-qa` - independent verification of browser-visible behavior by driving
-  the real running app, with screenshot or snapshot evidence; ends with a
-  verdict
+  by running it, browser-visible behavior by driving the real running app in
+  a real browser with screenshot or snapshot evidence; never edits it, and
+  ends with a machine-readable verdict (section 8)
 - `test-engineer` - writes the verifiers (failing regression, property,
   differential, end-to-end tests) and proves they fail for the intended reason;
   never edits production source
