@@ -1082,18 +1082,23 @@ fork_view as $fork
         else "" end)
     else "" end)
   + ($st.deterministic.tier | if .rerunTests != null and .rerunTests == $st.current and .newHead == $st.change.head then
-      ([.mandatory.coverage // [] | .[] | select(.status == "pending")]) as $pending
+      ([.mandatory.coverage // [] | .[] | select(.status != "satisfied")]) as $pending
       | ([.mandatory.coverage // [] | .[] | select(.status == "satisfied") | .check]) as $satisfied
+      | ([.receipts // [] | .[] | select(.status == "FAIL")]) as $failed
       | "\n\nDeterministic rebase row \(.row): this is a test-only reentry; do not re-judge the rest of the change, whose carried verdicts stand. "
       + (if (.mandatory.coverage // []) == [] then
           "Mandatory coverage: \(.mandatory.reason // "no mandatory-check contract was read"), so no receipt can prove mandatory coverage: keep the standard QA and CI requirements and run every test the versioned project rules require on this exact head, reporting each check and its result"
+        elif $pending == [] then
+          "Every mandatory check the trusted base declares (.firstmate/precheck.json required) has passing exact-head evidence, but an isolated receipt on this head failed, so no approval is carried: run the tests on this exact head and report each check and its result"
         else
           "The trusted base declares its mandatory checks (.firstmate/precheck.json required); matching exact-head evidence is still pending for: "
-          + ([$pending[] | .check + (if .argv then " \(.argv | tojson)" else "" end) + (if .platform then " on platform \(.platform)" else "" end)] | join("; "))
+          + ([$pending[] | .check + (if .argv then " \(.argv | tojson)" else "" end) + (if .platform then " on platform \(.platform)" else "" end)
+              + (if .status == "failed" then " (failed in the \(.failedIn | join(" and ")) receipt)" else "" end)] | join("; "))
           + ". Run only those on this exact head" + (if any($pending[]; .platform != null) then ", on the required platform," else "" end)
           + " and report each with its result"
           + (if $satisfied == [] then "" else "; already satisfied by exact-head receipts: \($satisfied | join(", "))" end)
         end)
+      + (if $failed == [] then "" else ". Failed on this head: " + ([$failed[] | "\(.check) \(.argv | tojson) (\(.kind) receipt)"] | join("; ")) end)
       + "; report any you cannot run as unverified, never as passed. "
       + (if (.receipts // []) == [] then "No isolated receipt covers this head."
          else "Isolated receipts on this head, supporting evidence only: " + ([.receipts[] | "\(.check) \(.argv | tojson) (\(.kind) receipt \(.status)" + (if .reason then ": \(.reason)" else "" end) + ")"] | join("; ")) + "." end)

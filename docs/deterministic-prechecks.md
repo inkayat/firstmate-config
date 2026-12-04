@@ -117,12 +117,18 @@ Mandatory coverage is proved only against the project's versioned contract:
 the `required` map in `.firstmate/precheck.json` at the trusted new base (see
 Trusted declarations). Each named check needs a `PASS` receipt from the
 isolated runner on the exact new head, run with the argv the same base
-declares, and from the named platform when one is given (`mandatory.coverage`).
-Only then are QA and ship carried (`tested`). `checks` and `shipChecks` alone
-are optional runner declarations, not a mandatory inventory: a passing lint
-beside an empty ship receipt proves nothing. Without a contract, with an
-invalid one, or with any mandatory check pending (no runner, `NOT_RUN`, another
-platform), QA reenters for tests only (`rerunTests`). It runs alone, never in
+declares, and from the named platform when one is given, and no stage may
+report `FAIL` for it: a fast-stage pass never masks a ship-stage failure
+(`mandatory.coverage`, status `failed` with `failedIn`). Any `FAIL` in an
+exact-head receipt, required or not, also blocks the carry, so ship approval
+is never carried over a failed ship check. Only with every mandatory check
+satisfied and no failure are QA and ship carried (`tested`). `checks` and
+`shipChecks` alone are optional runner declarations, not a mandatory inventory:
+a passing lint beside an empty ship receipt proves nothing. Without a contract,
+with an invalid one, with a failure, or with any mandatory check pending (no
+runner, `NOT_RUN`, another platform), QA reenters for tests only
+(`rerunTests`) and ship judges the head with its receipts, a failed one
+included. QA runs alone, never in
 the parallel review fork, and it is told why: with a contract, only the pending
 checks and their platforms; without one, the standard QA and CI requirements of
 the versioned project rules. Anything it cannot run is reported unverified,

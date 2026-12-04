@@ -464,6 +464,13 @@ row1_refresh() {
   pass_runner
 }
 coverage() { jq -r '.deterministic.tier.mandatory.coverage | map("\(.check):\(.status)") | join(",")' "$S"; }
+# Receipts that differ by stage: the ship request names fixture-ship-test.
+stage_runner() { # <fast receipt json> <ship receipt json>
+  local runner="$HOME/.local/libexec/firstmate-precheck-vz"
+  printf '%s\n' '#!/bin/sh' 'request=$(cat)' 'case $request in' \
+    "  *fixture-ship-test*) printf '%s\\n' '$2' ;;" "  *) printf '%s\\n' '$1' ;;" 'esac' > "$runner"
+  chmod +x "$runner"
+}
 # A trusted frozen-core authority on main, under the topic.
 frozen_authority() {
   on_main 'frozen-core authority' firstmate/frozen-core.json \
@@ -762,6 +769,40 @@ topic notes'
   has 'invalid contract: QA is told the declaration is invalid' "$(view .spec)" \
     'mandatory-check declaration (.firstmate/precheck.json required) is invalid'
 
+  # QA-11: a required check failing in the ship stage is never masked by a fast-stage pass.
+  setup tier-required-ship-fail
+  declare_on_main '{"checks":{"test":["fixture-test"]},"shipChecks":{"test":["fixture-ship-test"]},"required":{"test":{}}}'
+  row1_refresh stage_runner '{"test":"PASS"}' '{"test":"FAIL"}'
+  check 'required ship FAIL: the stages disagree on the exact head' \
+    "$(jq -r '[.deterministic.checks.results.test.status,.deterministic.shipChecks.results.test.status] | join(" ")' "$S")" 'PASS FAIL'
+  expect 'required ship FAIL: a fast pass does not mask the ship failure' \
+    '[.deterministic.tier.row,.deterministic.tier.tested,.step] | join(" ")' '1 false qa'
+  check 'required ship FAIL: the mandatory check is recorded as failed' "$(coverage)" 'test:failed'
+  check 'required ship FAIL: neither QA nor ship is carried' "$(carried)" 'classify review'
+  has 'required ship FAIL: QA is sent the failed mandatory check' "$(view .spec)" \
+    'test ["fixture-ship-test"] (failed in the ship receipt)'
+  stage_runner '{"test":"PASS"}' '{"test":"FAIL"}'
+  verdict "$HEAD"
+  pass_runner
+  expect 'required ship FAIL: ship judges the exact head instead of delivery' '[.step,.deliveryReady] | join(" ")' 'ship false'
+  has 'required ship FAIL: ship sees the failed receipt' "$(view .spec)" 'test: FAIL (argv ["fixture-ship-test"])'
+  write_verdict "$HEAD" FAIL '[{"id":"SHIP-1","severity":"BLOCKER","what":"required test failed in isolation","where":"fixture-ship-test"}]'
+  record
+  expect 'required ship FAIL: the failure returns to the implementer' .step implement
+
+  # QA-12: a declared but not required ship check failing on the exact head blocks the ship carry.
+  setup tier-ship-fail-unrequired
+  declare_on_main '{"checks":{"test":["fixture-test"]},"shipChecks":{"build":["fixture-build"],"test":["fixture-ship-test"]},"required":{"test":{}}}'
+  row1_refresh stage_runner '{"test":"PASS"}' '{"build":"FAIL","test":"PASS"}'
+  expect 'unrequired ship FAIL: a failed ship receipt blocks the carry though every mandatory check passed' \
+    '[.deterministic.tier.row,.deterministic.tier.tested,.step] | join(" ")' '1 false qa'
+  check 'unrequired ship FAIL: the mandatory check itself is satisfied' "$(coverage)" 'test:satisfied'
+  check 'unrequired ship FAIL: neither QA nor ship is carried' "$(carried)" 'classify review'
+  has 'unrequired ship FAIL: QA is told which receipt failed' "$(view .spec)" \
+    'Failed on this head: build ["fixture-build"] (ship receipt)'
+  verdict "$HEAD"
+  expect 'unrequired ship FAIL: ship judges the exact head' '[.step,.deliveryReady] | join(" ")' 'ship false'
+
   setup tier-parallel-untested fm/ parallel
   implement "$BASE"
   OLD=$HEAD
@@ -936,7 +977,7 @@ ten-upstream"
   mkdir -p "$T/tier-retro"
   cp -R "$T/data"/tier-* "$T/tier-retro/"
   has 'retro reports rebase tiers, including checker fallbacks and rises' "$("$FIX_SRC/bin/fm-retro" report --root "$T/tier-retro")" \
-    'rebase tiers: row 1 9, row 2 9, row 3 3, full path 5 (checker fallback 2); classification rose 3'
+    'rebase tiers: row 1 11, row 2 9, row 3 3, full path 5 (checker fallback 2); classification rose 3'
 }
 
 # --- the merge ask: exact head, live target and hosted CI ---------------------

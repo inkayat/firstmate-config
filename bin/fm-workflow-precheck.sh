@@ -356,15 +356,20 @@ precheck_apply_tier() { # stdin: proposed state; <previous state> <tier> <target
     | ([$receipts[] | (if .mode == "ship" then "ship" else "fast" end) as $kind | .results | to_entries[]
         | select(.value.argv != null) | {kind:$kind, check:.key, status:.value.status, argv:.value.argv}
           + (if .value.reason then {reason:.value.reason} else {} end)]) as $declared
-    # Mandatory coverage: each contract check needs a passing exact-head receipt from its platform.
+    # Mandatory coverage: each contract check needs a passing exact-head receipt from its
+    # platform and no FAIL for it in any stage; a pass in one stage never masks a FAIL in another.
     | ([$required.checks // {} | to_entries[] | .key as $k | .value.platform as $p
         | ([$receipts[] | select(.results[$k].status == "PASS" and .results[$k].argv != null
               and ($p == null or .platform == $p))] | first) as $hit
+        | ([$receipts[] | select(.results[$k].status == "FAIL") | if .mode == "ship" then "ship" else "fast" end]) as $failed
         | {check:$k, argv:([$receipts[].results[$k].argv | select(. != null)] | first)}
           + (if $p != null then {platform:$p} else {} end)
-          + (if $hit != null then {status:"satisfied", kind:(if $hit.mode == "ship" then "ship" else "fast" end)}
+          + (if $failed != [] then {status:"failed", failedIn:$failed}
+             elif $hit != null then {status:"satisfied", kind:(if $hit.mode == "ship" then "ship" else "fast" end)}
              else {status:"pending"} end)]) as $coverage
-    | ($required.checks != null and ($coverage | length) > 0 and all($coverage[]; .status == "satisfied")) as $tested
+    # Any FAIL on this head, required or not, keeps QA and ship fresh: no approval is carried over it.
+    | ($required.checks != null and ($coverage | length) > 0 and all($coverage[]; .status == "satisfied")
+       and all($declared[]; .status != "FAIL")) as $tested
     | (if $tested then ["qa"] else [] end) as $tests
     | (["review", "verify-review", "security", "verify-security"] + (if $tested then ["ship"] else [] end)) as $judged_later
     | (if $t.row == 1 then ["classify"] + $tests + ["ui-verify"] + $judged_later
