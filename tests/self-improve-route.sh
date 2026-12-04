@@ -23,6 +23,7 @@ mkdir -p "$CFG/firstmate" "$CFG/bin" "$CFG/roles/qa"
 cp "$FIX_SRC/firstmate/frozen-core.json" "$CFG/firstmate/frozen-core.json"
 cp "$FIX_SRC/bin/fm-frozen-core" "$CFG/bin/fm-frozen-core"
 cp "$FIX_SRC/REVIEW.md" "$CFG/REVIEW.md"
+mkdir -p "$CFG/workflows" && cp "$FIX_SRC/workflows/selection.json" "$CFG/workflows/selection.json"
 printf 'qa role\n' > "$CFG/roles/qa/ROLE.md"
 printf 'engine\n' > "$CFG/bin/fm-workflow"
 printf 'readme\n' > "$CFG/README.md"
@@ -91,6 +92,13 @@ git -C "$CFG" fetch -q "$T/notiers" main
 run "$ROUTE" route --report "$T/reports/ok.md" --repo "$CFG" --target "$NOTIERS" --root "$D"
 check '1: a target without REVIEW.md risk tiers is unknown' "$RC" 2
 has '1: ... named' "$OUT" 'REVIEW.md'
+git clone -q "$CFG" "$T/nocatalog"
+git -C "$T/nocatalog" rm -q workflows/selection.json && git -C "$T/nocatalog" commit -qm 'no selection catalog'
+NOCATALOG=$(git -C "$T/nocatalog" rev-parse HEAD)
+git -C "$CFG" fetch -q "$T/nocatalog" main
+run "$ROUTE" route --report "$T/reports/ok.md" --repo "$CFG" --target "$NOCATALOG" --root "$D"
+check '1: a target without its selection catalog is unknown' "$RC" 2
+has '1: ... named' "$OUT" 'workflows/selection.json'
 
 # --- 2. per-proposal decisions --------------------------------------------------------------
 before_repo=$(find "$CFG/.git" -type f -exec cksum {} + | sort)
@@ -157,6 +165,45 @@ has '2: ... named' "$(dec PROP-22 .reason)" 'research-decide cannot end in a PR'
 check '2: the summary counts each action' "$(o '.summary | [.open, .report, .rejected, .duplicate] | join(" ")')" '1 19 1 1'
 check '2: routing wrote nothing to the trusted repository' "$(find "$CFG/.git" -type f -exec cksum {} + | sort)" "$before_repo"
 check '2: routing wrote nothing to the data root' "$(find "$D" | sort)" "$before_data"
+
+# --- 2b. workflow selection: a trusted catalog kind, a checked selector, allowlisted identifiers ----
+KP="[$(prop PROP-1 c-pathkind ../workflows/build-test-review '["docs/a.md"]'),
+  $(prop PROP-2 c-optionkind --none '["docs/b.md"]'),
+  $(prop PROP-3 c-goodkind feature '["docs/c.md"]')]"
+mkreport "$T/reports/kinds.md" "$KP"
+route "$T/reports/kinds.md"
+for id in PROP-1 PROP-2; do
+  check "2b: $id (a kind outside the trusted catalog) stays a report" "$(dec "$id" '[.action, .reason] | join(": ")')" \
+    'report: the kind is not in the trusted selection catalog'
+done
+lacks '2b: ... and no decision carries path input as a workflow' "$(o '[.decisions[] | .workflow // empty] | join(",")')" '/'
+check '2b: a catalog kind still opens its allowlisted workflow' "$(dec PROP-3 '[.action, .workflow] | join(" ")')" 'open build-test-review'
+git clone -q "$CFG" "$T/badcatalog"
+jq '.kinds.feature.workflow = "../build-test-review"' "$CFG/workflows/selection.json" > "$T/badcatalog/workflows/selection.json"
+git -C "$T/badcatalog" commit -qam 'catalog names a path'
+git -C "$CFG" fetch -q "$T/badcatalog" main
+run "$ROUTE" route --report "$T/reports/ok.md" --repo "$CFG" --target "$(git -C "$T/badcatalog" rev-parse HEAD)" --root "$D"
+check '2b: a catalog workflow that is not an identifier stays a report' "$(dec PROP-1 '[.action, .reason] | join(": ")')" \
+  'report: the trusted catalog does not name an allowlisted workflow identifier for this kind'
+# a selector that fails, prints a path, or disagrees with the catalog: a router copy beside a fake selector
+mkdir -p "$T/fakeroot/bin"
+cp "$ROUTE" "$T/fakeroot/bin/fm-self-improve-route"
+cat > "$T/fakeroot/bin/fm-workflow" <<'EOF'
+#!/bin/bash
+case $FAKE_SELECT in
+  fail) printf 'selector diagnostic: /tmp/elsewhere\n' >&2; exit 1 ;;
+  path) printf 'workflow: ../../elsewhere\nkind: feature - x\n' ;;
+  other) printf 'workflow: bug-fix\nkind: feature - x\n' ;;
+esac
+EOF
+chmod +x "$T/fakeroot/bin/fm-workflow"
+for mode in fail path other; do
+  run env FAKE_SELECT=$mode "$T/fakeroot/bin/fm-self-improve-route" route --report "$T/reports/ok.md" --repo "$CFG" --target "$TARGET" --root "$D"
+  case $mode in fail) want='the workflow selector failed' ;; *) want='the workflow selector output does not match the trusted catalog' ;; esac
+  check "2b: a selector that answers $mode stays a report" "$RC $(dec PROP-1 '[.action, .reason] | join(": ")')" "0 report: $want"
+  lacks "2b: ... repeating no selector diagnostic or path ($mode)" "$OUT" 'elsewhere'
+done
+route "$T/reports/mixed.md"
 mkdir -p "$D/$(dec PROP-1 .task)"
 route "$T/reports/mixed.md"
 check '2: an existing task folder makes the proposal a duplicate' "$(dec PROP-1 .action)" duplicate

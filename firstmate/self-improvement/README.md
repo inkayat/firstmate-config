@@ -163,7 +163,8 @@ each decision:
 
 - **open**: fewer than two of three tenth-man helpers refuted it, it cites two
   or more tasks, its whole scope is clear and outside every automation surface,
-  and its kind resolves to a workflow that commits and delivers. Before
+  and its kind, a key of the target's `workflows/selection.json`, resolves to
+  an allowlisted workflow identifier whose workflow commits and delivers. Before
   starting it, apply section 1's intake: a change that still installs,
   schedules, invokes or configures merge, revert, approval or self-improvement
   automation is an amendment and stays a report. Otherwise, without asking,

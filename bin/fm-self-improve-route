@@ -26,7 +26,9 @@
 # each scope path on top of the target, built in a temporary repository borrowing the trusted
 # objects read-only. A path the checker clears is still an automation surface when the TARGET's
 # REVIEW.md places it in its high or medium risk tier (the gates, the army, installation): paths
-# cannot rule out an R-13 change there, so a human directs it. Runs under bash 3.2.
+# cannot rule out an R-13 change there, so a human directs it. A proposal kind must be a key of the
+# TARGET's workflows/selection.json; the selector's output must name exactly that catalog's workflow
+# identifier, and only such an allowlisted identifier is ever resolved. Runs under bash 3.2.
 set -u
 set -o pipefail
 
@@ -100,6 +102,37 @@ tier_paths() { # paths on stdin, one per line: prints each path a high or medium
   done
 }
 TIER_REASON='the scope reaches surfaces the trusted REVIEW.md places in its high or medium tier (the gates, the army, installation): paths cannot rule out an R-13 automation change there, so a human directs it'
+
+CATALOG=''
+load_catalog() { # the target workflows/selection.json, reduced to {kind: workflow identifier or null}
+  local entry regular
+  entry=$(git_binary -C "$repo" ls-tree --full-tree "$target" -- workflows/selection.json) || unknown 'cannot read the target tree'
+  regular='^100(644|755) blob ([0-9a-f]{40})'$'\t''workflows/selection\.json$'
+  [[ $entry =~ $regular ]] || unknown 'the target has no regular workflows/selection.json, so no kind can be resolved'
+  CATALOG=$(git_binary -C "$repo" cat-file blob "${BASH_REMATCH[2]}" | "$JQ" -ce '
+    select(type == "object" and (.kinds | type == "object"))
+    | .kinds | with_entries(.value |= (if type == "object" then (.workflow // null) else null end))') \
+    || unknown 'the target workflows/selection.json is not a selection catalog'
+}
+# resolve_workflow <kind>: sets WF to an allowlisted workflow identifier, or WF_REASON (fixed text, never
+# the proposal input or the selector diagnostics). The kind must be a key of the trusted catalog; the
+# selector, run with this checkout pinned, must exit 0 and print exactly the catalog workflow.
+resolve_workflow() {
+  local kind=$1 want out id_re='^[a-z0-9]+(-[a-z0-9]+)*$'
+  WF='' WF_REASON=''
+  "$JQ" -e --arg k "$kind" 'has($k)' <<<"$CATALOG" >/dev/null 2>&1 \
+    || { WF_REASON='the kind is not in the trusted selection catalog'; return; }
+  want=$("$JQ" -r --arg k "$kind" '.[$k] | if type == "string" then . else "" end' <<<"$CATALOG") \
+    || { WF_REASON='the trusted selection catalog cannot be read for this kind'; return; }
+  [ -n "$want" ] || { WF_REASON="kind $kind runs no workflow in the trusted selection catalog"; return; }
+  [[ $want =~ $id_re ]] || { WF_REASON='the trusted catalog does not name an allowlisted workflow identifier for this kind'; return; }
+  out=$(FM_CONFIG_ROOT="$SELF_ROOT" FM_WORKFLOWS_ROOT="$SELF_ROOT/workflows" \
+    "$SELF_ROOT/bin/fm-workflow" select "$kind" --delivery direct-pr 2>/dev/null </dev/null) \
+    || { WF_REASON='the workflow selector failed'; return; }
+  [ "$(printf '%s\n' "$out" | head -1)" = "workflow: $want" ] \
+    || { WF_REASON='the workflow selector output does not match the trusted catalog'; return; }
+  WF=$want
+}
 
 cmd_check_head() {
   local head=''
@@ -230,6 +263,7 @@ cmd_route() {
     || unknown 'the proposals block must be a JSON object with a proposals array'
   load_checker
   load_tiers
+  load_catalog
 
   TMP=$(mktemp -d "${TMPDIR:-/tmp}/fm-self-improve-route.XXXXXX") || unknown 'cannot create the probe directory'
   trap 'rm -rf -- "$TMP"' EXIT
@@ -274,15 +308,14 @@ cmd_route() {
             '. + {action: "report", classification: $c, reason: $why}
              + (if $out == null then {} else {protected_paths: ($out.protected_paths // []), checker: $out} end)' <<<"$d")
         else
-          sel=$("$SELF_ROOT/bin/fm-workflow" select "$("$JQ" -r .kind <<<"$p")" --delivery direct-pr 2>&1)
-          wf=$(printf '%s\n' "$sel" | sed -n 's/^workflow: //p' | head -1)
+          resolve_workflow "$("$JQ" -r .kind <<<"$p")"
+          wf=$WF
           if [ -z "$wf" ]; then
-            d=$("$JQ" -c --arg why "$(printf '%s\n' "$sel" | head -1)" \
-              '. + {action: "report", classification: "clear", reason: "kind \(.kind) runs no workflow: \($why)"}' <<<"$d")
-          elif ! "$SELF_ROOT/bin/fm-workflow" show "$wf" 2>/dev/null \
+            d=$("$JQ" -c --arg why "$WF_REASON" '. + {action: "report", classification: "clear", reason: $why}' <<<"$d")
+          elif ! FM_CONFIG_ROOT="$SELF_ROOT" FM_WORKFLOWS_ROOT="$SELF_ROOT/workflows" "$SELF_ROOT/bin/fm-workflow" show "$wf" 2>/dev/null </dev/null \
               | "$JQ" -e '([.steps[] | select(.commits == true)] | length > 0) and ([.steps[] | select(.kind == "deliver")] | length > 0)' >/dev/null 2>&1; then
             d=$("$JQ" -c --arg wf "$wf" \
-              '. + {action: "report", classification: "clear", reason: "kind \(.kind) resolves to workflow \($wf), and workflow \($wf) cannot end in a PR: it has no committing step and no delivery step"}' <<<"$d")
+              '. + {action: "report", classification: "clear", reason: "workflow \($wf) cannot end in a PR: it has no committing step and no delivery step"}' <<<"$d")
           else
             d=$("$JQ" -c --arg wf "$wf" --arg target "$target" --arg report "$report" --argjson p "$p" --argjson r "$refutes" '
               . + {action: "open", classification: "clear", workflow: $wf, delivery: "direct-pr",
