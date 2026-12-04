@@ -476,7 +476,7 @@ When a workflow completes, the Captain runs
 `fm-retro propose --min-cases 2` and records an `improver` queue row
 for each `[PROP-n]` class proposal whose class and tasks the log backs, at most
 once per completion. Each row asks for one proposals-only improver task and
-names its id (`improve-<class>-<n>`); the report is kept in that task's data folder. The
+names its id (`improve-<stem>-<hash>-<n>`, a valid FirstMate task id); the report is kept in that task's data folder. The
 improver writes nothing to the ledger: the Captain records each outcome with
 [`$FM_CONFIG_ROOT/bin/fm-self-improve-ledger`](bin/fm-self-improve-ledger), which
 refuses any write from a task session and accepts only verifiable evidence:

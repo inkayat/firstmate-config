@@ -8,11 +8,11 @@
 # one that recurred after its merge commit's time, marking that proposal `ineffective` (the fix did not
 # work). A proposed pattern is in flight and skipped. A queue row is an `improver` record
 # with outcome `queued` in the misc retro log: a request for one improver task, scoped to
-# that class and those tasks and named by the row's attempt, improve-<class>-<n> (the n-th
-# queue row of the class): the Captain opens the task under that id, and the ledger takes
-# the report only from the data folder of an attempt queued since the last outcome. The
-# same completion never queues a pattern twice. It approves, applies, admits or merges
-# nothing. Proposals other than [PROP-n] class blocks are not queued.
+# that class and those tasks and named by the row's attempt, a FirstMate task id: the Captain
+# opens the task under that id, and the ledger takes the report only from the data folder of
+# an attempt queued since the last outcome. The same completion never queues a pattern twice.
+# It approves, applies, admits or merges nothing. Proposals other than [PROP-n] class blocks
+# are not queued.
 #
 # Usage:
 #   $FM_CONFIG_ROOT/bin/fm-self-improve-trigger <task-id>
@@ -39,6 +39,16 @@ die() { printf 'fm-self-improve-trigger: %s\n' "$*" >&2; exit 1; }
 command -v jq >/dev/null 2>&1 || die 'jq is required'
 # shellcheck source=bin/fm-self-improve-lib.sh
 . "$SELF_ROOT/bin/fm-self-improve-lib.sh"
+
+# attempt_id <class> <n>: the improver task id of the class's n-th queue row, one FirstMate can
+# create ([A-Za-z0-9._-], at most 64): improve-<stem>-<hash>-<n>, the stem the class with any other
+# character as '-' cut to 30, the hash 10 hex of the class's SHA-256 so classes sharing a stem stay apart
+attempt_id() {
+  local h
+  h=$(printf '%s' "$1" | { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi; } | cut -c1-10)
+  printf '%s' "$h" | grep -Eq '^[0-9a-f]{10}$' || die "cannot hash class $1; nothing was queued"
+  printf 'improve-%s-%s-%s' "$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '-' | cut -c1-30)" "$h" "$2"
+}
 
 task=$1
 case $task in ''|*/*|.*) die "task id must be non-empty, without '/' and not start with '.': $task" ;; esac
@@ -67,7 +77,7 @@ printf 'fm-self-improve-trigger: task %s complete; ran fm-retro propose --min-ca
 # fm-retro's order with its case key (a misc revert is revert-<commit>, or
 # revert-rec<read position> without a commit). A case is new after time t when its first
 # backing record is later than t. A row is `skip<TAB>message` or
-# `queue<TAB>class<TAB>tasks<TAB>new cases<TAB>merged proposal<TAB>merged commit<TAB>attempt` (- when none).
+# `queue<TAB>class<TAB>tasks<TAB>new cases<TAB>merged proposal<TAB>merged commit<TAB>n` (- when none; n numbers the class's queue rows).
 rows=$(
   set -o pipefail
   {
@@ -96,7 +106,7 @@ rows=$(
     def reopen: 2;
     def skip($m): "skip\t\($m)";
     def queue($c; $ts; $f; $p; $k): "queue\t\($c)\t\($ts | join(", "))\t\(if $f == [] then "-" else $f | join(",") end)\t\($p)\t\($k)\t"
-      + "improve-\($c)-\([$led[] | select(.event == "improver" and .outcome == "queued" and .class == $c)] | length + 1)";
+      + "\([$led[] | select(.event == "improver" and .outcome == "queued" and .class == $c)] | length + 1)";
   ($out | split("\n")) as $l
   | range(0; $l | length) as $i
   | ($l[$i] | capture("^\\[(?<n>PROP-[0-9]+)\\] class (?<c>.*)$")) as $h
@@ -119,12 +129,12 @@ rows=$(
 ) || die 'could not read the proposals or the retro logs'
 
 queued=0 seen=$'\n'
-while IFS=$'\t' read -r kind cls tasks fresh prop commit attempt; do
+while IFS=$'\t' read -r kind cls tasks fresh prop commit nth; do
   case $kind in
     skip) printf '%s\n' "$cls" ;;
     queue)
       case $seen in *$'\n'"$cls"$'\n'*) printf 'skipped: class %s already queued for completion %s\n' "$cls" "$completion"; continue ;; esac
-      note=''
+      note='' attempt=$(attempt_id "$cls" "$nth") || exit 1
       if [ "$prop" != - ]; then
         si_append ineffective "$cls" "$(jq -nc --arg p "$prop" --arg c "$commit" --arg f "$fresh" '{proposal: $p, commit: $c, recurrence: ($f | split(","))}')"
         note="; merged [$prop] marked: fix did not work"

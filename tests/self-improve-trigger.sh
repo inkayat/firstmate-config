@@ -32,8 +32,12 @@ rows() { # <home> <outcome>: improver rows with that outcome
 }
 queued() { rows "$1" queued; }
 misc() { cat "$1/data/retro/misc.jsonl" 2>/dev/null; }
-attempt() { # <home> <class>: the improver task the class's latest queue row opened
-  jq -sr --arg c "$2" '[.[] | select(.event == "improver" and .outcome == "queued" and .class == $c)] | last | .detail.attempt' "$1/data/retro/misc.jsonl"
+attempt() { # <home> <class> [n]: the improver task the class's n-th (default: latest) queue row named
+  jq -sr --arg c "$2" --argjson n "${3:-0}" '[.[] | select(.event == "improver" and .outcome == "queued" and .class == $c)]
+    | if $n > 0 then .[$n - 1] else last end | .detail.attempt' "$1/data/retro/misc.jsonl"
+}
+creatable() { # <id>: a FirstMate task id: [A-Za-z0-9._-], at most 64 characters
+  printf '%s' "$1" | grep -Eq '^[A-Za-z0-9._-]{1,64}$'
 }
 into() { # <home> <task> <file>: the report saved in that improver task's data folder; prints its path
   mkdir -p "$1/data/$2" && cp "$3" "$1/data/$2/" && printf '%s/data/%s/%s' "$1" "$2" "$(basename "$3")"
@@ -84,10 +88,12 @@ has 'the trigger names the command it ran' "$OUT" 'fm-retro propose --min-cases 
 has 'a new class proposal is queued with its tasks' "$OUT" 'queued: class stale-verdict (tasks t1, t2)'
 lacks 'a queued run does not say nothing queued' "$OUT" 'nothing queued'
 check 'one queue row was written' "$(queued "$H")" 1
-check 'the queue row carries the pattern, the source completion, the scope and its improver task' \
-  "$(jq -r 'select(.event == "improver") | [.outcome, .class, .detail.source, .detail.completion, (.detail.tasks | join(",")), .detail.minCases, .detail.attempt] | join("|")' "$H/data/retro/misc.jsonl")" \
-  'queued|stale-verdict|t2|t2#2|t1,t2|2|improve-stale-verdict-1'
-has 'the queued line names the improver task to open' "$OUT" '; improver task improve-stale-verdict-1'
+check 'the queue row carries the pattern, the source completion and the scope' \
+  "$(jq -r 'select(.event == "improver") | [.outcome, .class, .detail.source, .detail.completion, (.detail.tasks | join(",")), .detail.minCases] | join("|")' "$H/data/retro/misc.jsonl")" \
+  'queued|stale-verdict|t2|t2#2|t1,t2|2'
+A1=$(attempt "$H" stale-verdict)
+creatable "$A1" && ok "the queue row names a creatable improver task id ($A1)" || bad "the queue row's improver task id is not creatable: $A1"
+has 'the queued line names the improver task to open' "$OUT" "; improver task $A1"
 [ ! -e "$H/data/.improver-trigger.lock" ] && ok 'the trigger releases its lock' || bad 'the trigger left its lock behind'
 
 # --- 3. replay and re-evaluation: the same completion never queues twice; an improver run that
@@ -165,7 +171,7 @@ check 'refused proposals wrote nothing' "$(misc "$H")" "$snap"
 FM_HOME="$H" run "$LED" proposed stale-verdict --report "$T/imp-ok.md"
 check 'a report outside an improver task folder records nothing' "$RC" 1
 has 'the refusal names the attempt folders' "$OUT" 'not in the data folder of an improver task opened for the current queue rows'
-FM_HOME="$H" run "$LED" proposed stale-verdict --report "$(into "$H" improve-stale-verdict-1 "$T/imp-ok.md")"
+FM_HOME="$H" run "$LED" proposed stale-verdict --report "$(into "$H" "$A1" "$T/imp-ok.md")"
 check 'a done report proposing the queued pattern is recorded' "$RC" 0
 has 'the ledger names the proposal' "$OUT" 'proposed: class stale-verdict [PROP-1]'
 check 'the proposed row binds the proposal id to the report digest' \
@@ -236,10 +242,10 @@ has 'the replay refusal names the report' "$OUT" 'already recorded'
 # a duplicate improver task opened for an earlier cycle's queue row finishes after the requeue
 report "$T/imp-dup.md" 'status: done' '[PROP-1] class stale-verdict'
 { head -n 1 "$T/imp-dup.md"; printf '\nDuplicate task.\n'; tail -n +2 "$T/imp-dup.md"; } > "$T/imp-dup.tmp" && mv "$T/imp-dup.tmp" "$T/imp-dup.md"
-DUP=$(into "$H" improve-stale-verdict-2 "$T/imp-dup.md")
+DUP=$(into "$H" "$(attempt "$H" stale-verdict 2)" "$T/imp-dup.md")
 FM_HOME="$H" run "$LED" proposed stale-verdict --report "$DUP"
 check "an earlier cycle's improver task does not propose the requeued pattern" "$RC" 1
-has 'the earlier-cycle refusal names the current improver task' "$OUT" "(improve-stale-verdict-4)"
+has 'the earlier-cycle refusal names the current improver task' "$OUT" "($(attempt "$H" stale-verdict))"
 # the next attempt reuses the positional id [PROP-1]
 report "$T/imp-2.md" 'status: done' '[PROP-1] class stale-verdict'
 { head -n 1 "$T/imp-2.md"; printf '\nSecond attempt.\n'; tail -n +2 "$T/imp-2.md"; } > "$T/imp-2.tmp" && mv "$T/imp-2.tmp" "$T/imp-2.md"
@@ -274,7 +280,7 @@ refuted() { # <file> <status line>: a report whose one thin-check entry 2 of 3 h
     "$1" > "$1.tmp" && mv "$1.tmp" "$1"
 }
 refuted "$T/ref-1.md" 'status: done'
-R1=$(into "$Q" improve-thin-check-1 "$T/ref-1.md")
+R1=$(into "$Q" "$(attempt "$Q" thin-check)" "$T/ref-1.md")
 refuted "$T/ref-blocked.md" 'status: blocked'
 report "$T/ref-survived.md" 'status: done' '[PROP-3] class thin-check'
 report "$T/ref-noid.md" 'status: done'
@@ -310,7 +316,7 @@ FM_HOME="$Q" run "$LED" rejected thin-check --by tenth-man --verdict "$R1" --rep
 check 'the improver report is not its own tenth-man evidence' "$RC" 1
 FM_HOME="$Q" run "$LED" rejected thin-check --by captain --reason 'elsewhere' --report "$T/ref-1.md"
 check 'a refuted report outside its improver task folder is not this attempt' "$RC" 1
-has 'the outside-folder refusal names the improver task' "$OUT" '(improve-thin-check-1)'
+has 'the outside-folder refusal names the improver task' "$OUT" "($(attempt "$Q" thin-check))"
 sed 's/{"verdict":"FAIL",/{"verdict":"FAIL","commit":"0123456789abcdef0123456789abcdef01234567",/' "$T/rtm-ok.md" > "$T/rreview.md"
 FM_HOME="$Q" run "$LED" rejected thin-check --by tenth-man --verdict "$T/rreview.md" --report "$R1"
 check 'a FAIL on a change head does not reject the refuted id' "$RC" 1
@@ -346,7 +352,7 @@ log "$M" g1 "$(finding lost-update)" "$COMPLETE"
 log "$M" g2 "$(finding lost-update)" "$COMPLETE"
 FM_HOME="$M" run "$TRIG" g2
 report "$T/imp-m.md" 'status: done' '[PROP-2] class lost-update'
-FM_HOME="$M" run "$LED" proposed lost-update --report "$(into "$M" improve-lost-update-1 "$T/imp-m.md")"
+FM_HOME="$M" run "$LED" proposed lost-update --report "$(into "$M" "$(attempt "$M" lost-update)" "$T/imp-m.md")"
 check 'the merge fixture has a pending proposal' "$RC" 0
 # the ledger runs from a configuration checkout cloned from its forge (here a local bare remote)
 O="$T/remotes/config.git"
@@ -499,6 +505,46 @@ check 'the synthetic logs exceed 1 MiB' "$(cat "$B"/data/*/retro.jsonl | wc -c |
 FM_HOME="$B" run "$TRIG" b2
 check 'logs past 1 MiB still exit 0' "$RC" 0
 has 'logs past 1 MiB still queue a new class' "$OUT" 'queued: class stale-verdict (tasks b1, b2)'
+
+# --- 9c2. attempt ids: every queued class names an improver task FirstMate can create, the same
+#          class keeps its stem, and classes that differ only past the readable part stay apart ----
+I="$T/ids"
+LONG=c23456789-123456789-123456789-123456789-123456789-12345
+n=0
+for c in 'scope:drift' "$LONG" "${LONG}x"; do
+  n=$((n + 1))
+  log "$I" "i$n-a" "$(finding "$c")" "$COMPLETE"
+  log "$I" "i$n-b" "$(finding "$c")" "$COMPLETE"
+done
+FM_HOME="$I" run "$TRIG" i3-b
+check 'the id fixture queues three classes' "$(queued "$I")" 3
+for c in 'scope:drift' "$LONG" "${LONG}x"; do
+  a=$(attempt "$I" "$c")
+  creatable "$a" && ok "class $c gets a creatable improver task id ($a)" || bad "class $c gets an uncreatable improver task id: $a"
+done
+[ "$(attempt "$I" "$LONG")" != "$(attempt "$I" "${LONG}x")" ] && ok 'classes sharing a long prefix get distinct ids' \
+  || bad "classes sharing a long prefix collide: $(attempt "$I" "$LONG")"
+log "$I" i3 "$COMPLETE"
+FM_HOME="$I" run "$TRIG" i3
+a1=$(attempt "$I" "$LONG" 1) a2=$(attempt "$I" "$LONG" 2)
+[ "${a1%-*}" = "${a2%-*}" ] && [ "$a1" != "$a2" ] && ok 'a class keeps its id stem and numbers each queue row' \
+  || bad "the second queue row of a class is not numbered on the same stem: $a1, $a2"
+report "$T/imp-long.md" 'status: done' "[PROP-1] class $LONG"
+FM_HOME="$I" run "$LED" proposed "$LONG" --report "$(into "$I" "$a2" "$T/imp-long.md")"
+check 'a long class is proposed from its improver task folder' "$RC" 0
+# a queue row written before this id scheme keeps its attempt: its folder still binds, and the
+# next row of the class is numbered after it
+I2="$T/ids-existing"
+log "$I2" e1 "$(finding stale-verdict)" "$COMPLETE"
+log "$I2" e2 "$(finding stale-verdict)" "$COMPLETE"
+mkdir -p "$I2/data/retro"
+jq -nc --argjson ts "$(date +%s)" '{ts: $ts, event: "improver", outcome: "queued", class: "stale-verdict",
+  detail: {source: "e2", completion: "e2#1", tasks: ["e1", "e2"], minCases: 2, attempt: "improve-stale-verdict-1"}}' > "$I2/data/retro/misc.jsonl"
+FM_HOME="$I2" run "$TRIG" e1
+a=$(attempt "$I2" stale-verdict)
+check 'the next queue row is numbered after the existing one' "${a##*-}" 2
+FM_HOME="$I2" run "$LED" proposed stale-verdict --report "$(into "$I2" improve-stale-verdict-1 "$T/imp-ok.md")"
+check 'an existing queue row still binds its improver task folder' "$RC" 0
 
 # --- 9d. unreadable or malformed logs: the trigger and the ledger stop before any write ------------
 U="$T/unreadable"
