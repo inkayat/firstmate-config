@@ -115,11 +115,14 @@ The verification stamp marks it as carried and not rerun.
 
 Mandatory coverage is proved only against the project's versioned contract:
 the `required` map in `.firstmate/precheck.json` at the trusted new base (see
-Trusted declarations). Each named check needs a `PASS` receipt from the
-isolated runner on the exact new head, run with the argv the same base
-declares, and from the named platform when one is given, and no stage may
-report `FAIL` for it: a fast-stage pass never masks a ship-stage failure
-(`mandatory.coverage`, status `failed` with `failedIn`). Any `FAIL` in an
+Trusted declarations). A check's identity is its exact argv, the exact head it
+ran on and, when the contract names one, its platform; never its name. Each
+mandatory check needs a `PASS` receipt from the isolated runner on the exact
+new head whose argv is exactly the contract's argv, from the named platform
+when one is given, and no stage may report `FAIL` for that argv: a fast-stage
+pass never masks a ship-stage failure (`mandatory.coverage`, status `failed`
+with `failedIn`), and a same-named check with other argv (a fast `test` beside
+a mandatory full `test`) never stands in. Any `FAIL` in an
 exact-head receipt, required or not, also blocks the carry, so ship approval
 is never carried over a failed ship check. Only with every mandatory check
 satisfied and no failure are QA and ship carried (`tested`). `checks` and
@@ -187,20 +190,23 @@ files. Include both paths in a rename when needed. Example:
     "test": ["npm", "test"]
   },
   "required": {
-    "test": {},
-    "build": { "platform": "linux-arm64" }
+    "test": { "argv": ["npm", "test"] },
+    "build": { "argv": ["npm", "run", "build"], "platform": "linux-arm64" }
   },
   "dependencies": { "src/client.ts": ["src/protocol.ts"] }
 }
 ```
 
 `required` is the project's versioned mandatory-check contract: each key
-(`build`, `lint`, `typecheck`, `test`) is a check the project requires, with an
-optional `platform` its evidence must come from. It names checks declared in
-`checks` or `shipChecks`; a required check no runner can produce stays pending.
-An invalid map (another key, a non-object value, an empty platform) is treated
-as no contract. No host path, installed tool or launcher is ever the source of
-what a project requires: the contract is read only from the trusted base.
+(`build`, `lint`, `typecheck`, `test`) labels a check the project requires,
+with the exact `argv` that is its identity and an optional `platform` its
+evidence must come from. The label is not the identity: in the example the fast
+`checks.test` (`npm run test:fast`) shares the name `test` but never satisfies
+the mandatory `npm test`. A required argv no runner declares stays pending
+until QA runs it. An invalid map (another key, a non-object value, a missing or
+empty argv, an empty platform) is treated as no contract. No host path,
+installed tool or launcher is ever the source of what a project requires: the
+contract is read only from the trusted base.
 
 The deterministic layer runs declared checks only through the approved
 isolated runner, never on the host. A successful rebase with a changed base
@@ -215,7 +221,7 @@ Who runs the tests is separate from the gates that consume the results:
 | Runs the tests | Where | Consumed by |
 | --- | --- | --- |
 | The operator's isolated launcher, when installed | A disposable guest, from a `git archive` of the exact candidate tree, using argv from the trusted base | The rebase tier (mandatory coverage) and ship (receipts) |
-| The QA worker | Its own exact-head checkout, under the versioned project rules and the workflow's QA instructions | QA verdict, then ship (exact-head QA stamp) |
+| The QA worker | Its own exact-head checkout, under the versioned project rules and the workflow's QA instructions, each check through `fm-workflow receipt` | QA verdict, then ship (executed QA receipts) |
 | The project's hosted CI | The forge, on the pushed exact head | The merge ask (`--ci passed`) |
 
 The engine itself executes no test. A missing launcher or contract never turns
@@ -229,10 +235,18 @@ project's regular cheap ship commands there (`build`, `lint`, `typecheck`,
 proposed merge, even when the project requires tests. Those requirements call
 for evidence at ship, not a host rerun. Ship prefers approved isolated receipts
 bound to the exact head. For a check that did not run there, including in
-local-only and older workflow runs without isolation, the recorded QA PASS
-stamp is sufficient only if it matches the exact head and names the check and
-its result. A bare or stale PASS does not prove coverage, and a QA stamp does
-not override an isolated FAIL. Missing mandatory evidence blocks ship; an
+local-only and older workflow runs without isolation, only an executed QA
+receipt counts: `fm-workflow receipt <state> --check <name> -C <checkout> --
+<argv...>` runs the argv in the QA worker's clean checkout, prints its output
+and appends `{mode:"qa", base, head, platform, at, results:{<name>:{status,
+argv, exit, outputDigest}}}` (the ship receipt shape) to
+`<state>.receipts.jsonl`. It matches a check only by exact argv, head and any
+required platform; a check named in report prose, a same-named check with
+other argv, a stale head or another platform does not count, and a QA receipt
+does not override an isolated FAIL. On a repository-bound run the engine
+records a ship `PASS` as `BLOCKED` (`MANDATORY-1`, routed to the captain)
+while any check of the trusted base's `required` contract lacks such a passing
+record on the exact head. Otherwise missing mandatory evidence blocks ship; an
 uncovered advisory check is `NOT_RUN` with its reason, not a pass and not by
 itself a blocker. This does not change independent QA's execution instructions,
 including authorized host runs. The conflict guard on repository-bound runs,

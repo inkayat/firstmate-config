@@ -724,8 +724,8 @@ check '3a: qa PASS -> review' "$(o .step)" review
 st_vd $BTR "$st" PASS bbbbbbb
 check '3a: review PASS with no security need -> ship (the security gate is skipped)' "$(o .step)" ship
 check '3a: ship is a work step bound to release-engineer' "$(o '"\(.kind) \(.roleName)"')" 'work release-engineer'
-has '3a: local ship accepts only the exact-head QA PASS stamp when isolation is unavailable' \
-  "$(o .spec)" 'recorded QA PASS stamp for this exact head'
+has '3a: local ship accepts only an executed exact-identity QA receipt when isolation is unavailable' \
+  "$(o .spec)" 'accept only an executed QA receipt (recorded by fm-workflow receipt) whose argv, head and required platform match exactly'
 has '3a: local ship never runs candidate commands on the host' "$(o .spec)" \
   'Do not run candidate commands on the host'
 lacks '3a: local ship does not require the shipper to rerun checks' "$(o .spec)" \
@@ -739,7 +739,7 @@ legacy_spec=$(jq -r .spec "$T/old-ship-handoff.json")
 lacks '3a: pinned engine-2 ship handoff suppresses the obsolete rerun instruction' "$legacy_spec" \
   'run the project cheap checks again on the head'
 has '3a: pinned engine-2 ship still receives exact-head evidence rules' "$legacy_spec" \
-  'recorded QA PASS stamp for this exact head'
+  'accept only an executed QA receipt (recorded by fm-workflow receipt) whose argv, head and required platform match exactly'
 st_vd $BTR "$st" PASS bbbbbbb
 check '3a: ship PASS -> deliver' "$(o .step)" deliver
 check '3a: deliver is a step kind with no role' "$(o '"\(.kind) \(.role) \(.handoff)"')" 'deliver null null'

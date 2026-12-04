@@ -53,24 +53,89 @@ precheck_run_checks() ( # <object-only git dir> <source archive> <trusted base> 
 )
 
 # The project's versioned mandatory-check contract: `required` in the trusted
-# base's .firstmate/precheck.json, each a declared check name with an optional
-# platform its evidence must come from. Prints {checks} or {reason}: no host
-# path or installed tool is ever the source of what a project requires.
+# base's .firstmate/precheck.json. A check's identity is its exact argv (plus
+# the head it ran on and, when named, its platform), never its name: each entry
+# carries that argv and an optional platform. Prints {checks} or {reason}: no
+# host path or installed tool is ever the source of what a project requires.
 precheck_required() { # <object-only git dir> <trusted base>
   local config
   config=$(precheck_config "$1" "$2") || config='{}'
   jq -c '
     def invalid: {reason:"the trusted base mandatory-check declaration (.firstmate/precheck.json required) is invalid"};
+    def argv: type == "array" and length > 0 and all(.[]; type == "string" and (contains("\u0000") | not)) and .[0] != "";
     if type != "object" or (has("required") | not) then
       {reason:"the trusted base declares no mandatory checks (.firstmate/precheck.json required)"}
     else .required
       | if type == "object" and length > 0 and all(to_entries[];
             (.key | IN("build", "lint", "typecheck", "test")) and (.value | type == "object")
-            and all(.value | to_entries[]; .key == "platform" and (.value | type == "string" and length > 0)))
+            and (.value.argv | argv)
+            and all(.value | to_entries[]; .key == "argv" or (.key == "platform" and (.value | type == "string" and length > 0))))
         then {checks:.} else invalid end
     end' <<<"$config" 2>/dev/null \
     || printf '%s\n' '{"reason":"the trusted base mandatory-check declaration (.firstmate/precheck.json required) is invalid"}'
 }
+
+# Mandatory coverage over executed records. Isolated receipts (fast, ship) and
+# QA receipts written by `fm-workflow receipt` share one shape:
+# {mode, base, head, platform?, results:{<name>:{status, argv, ...}}}. A record
+# matches a mandatory check only by exact argv, the exact head and, when the
+# contract names one, the platform: a same-named check with other argv never
+# stands in. Any FAIL of the exact argv on the head marks the check failed.
+PRECHECK_JQ_COVERAGE='
+def receipt_runs($receipts; $head):
+  [$receipts[] | select(. != null and .head == $head)
+   | (if .mode == "ship" or .mode == "qa" then .mode else "fast" end) as $kind
+   | (.platform // null) as $platform
+   | .results | to_entries[] | select(.value.argv != null)
+   | {kind:$kind, check:.key, status:.value.status, argv:.value.argv}
+     + (if $platform != null then {platform:$platform} else {} end)
+     + (if .value.reason then {reason:.value.reason} else {} end)];
+def mandatory_coverage($required; $runs):
+  [$required.checks // {} | to_entries[] | .key as $k | .value.argv as $a | .value.platform as $p
+   | [$runs[] | select(.argv == $a)] as $same
+   | ([$same[] | select(.status == "FAIL") | .kind] | unique) as $failed
+   | ([$same[] | select(.status == "PASS" and ($p == null or .platform == $p))] | first) as $hit
+   | {check:$k, argv:$a} + (if $p != null then {platform:$p} else {} end)
+     + (if $failed != [] then {status:"failed", failedIn:$failed}
+        elif $hit != null then {status:"satisfied", kind:$hit.kind}
+        else {status:"pending"} end)];
+def coverage_line: "\(.check) \(.argv | tojson)" + (if .platform then " on platform \(.platform)" else "" end);
+'
+
+# The executed QA records beside the state file (fm-workflow receipt), as one array.
+precheck_qa_receipts() { # <state-file>
+  if [ -f "$1.receipts.jsonl" ]; then
+    jq -cR 'fromjson? | select(type == "object" and .mode == "qa")' "$1.receipts.jsonl" | jq -cs .
+  else printf '[]\n'; fi
+}
+
+# Run argv in the clean checkout at <head>, print its output and append the
+# executed record: exact argv, head, platform, exit code and output digest.
+# Exits with the command's exit code; a command that moves HEAD records nothing.
+precheck_receipt() ( # <state-file> <check name> <checkout> <head> <argv...>
+  local state=$1 name=$2 dir=$3 head=$4 base machine platform log rc digest a argv='' record
+  shift 4
+  base=$(jq -r '.change.base // empty' "$state")
+  machine=$(uname -m)
+  case $machine in aarch64) machine=arm64 ;; esac
+  platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$machine"
+  log=$(mktemp "${TMPDIR:-/tmp}/fm-receipt.XXXXXX") || die 'cannot capture the command output'
+  trap 'rm -f -- "$log"' EXIT
+  ( cd "$dir" && exec "$@" ) 2>&1 | tee "$log"
+  rc=${PIPESTATUS[0]}
+  [ "$(git -C "$dir" rev-parse --verify 'HEAD^{commit}')" = "$head" ] || die 'the command moved HEAD; nothing recorded'
+  digest=$( { shasum -a 256 "$log" 2>/dev/null || sha256sum "$log"; } | cut -d' ' -f1)
+  [ -n "$digest" ] || die 'cannot digest the command output'
+  for a in "$@"; do argv="$argv$(jq -cn --arg a "$a" '$a')"$'\n'; done
+  record=$(printf '%s' "$argv" | jq -cs --arg name "$name" --arg base "$base" --arg head "$head" --arg platform "$platform" \
+    --argjson rc "$rc" --arg digest "$digest" --argjson at "$(date +%s)" '
+    {mode:"qa", base:(if $base == "" then null else $base end), head:$head, platform:$platform, at:$at,
+     results:{($name):{status:(if $rc == 0 then "PASS" else "FAIL" end), argv:., exit:$rc, outputDigest:("sha256:" + $digest)}}}') \
+    || die 'cannot build the receipt'
+  printf '%s\n' "$record" >> "$state.receipts.jsonl" || die "cannot append to $state.receipts.jsonl"
+  printf 'fm-workflow: receipt %s %s at %s on %s (exit %s)\n' "$name" "$([ "$rc" -eq 0 ] && echo PASS || echo FAIL)" "$head" "$platform" "$rc" >&2
+  exit "$rc"
+)
 
 # Upstream paths (old base..new base) that the change touches on either side
 # or directly uses. Writes NUL lists to <out>: old-paths, new-paths, selected.
@@ -337,13 +402,14 @@ def gates_pass($head):
 # Row 1 carries classification too; rows 2 and 3 classify again (QA entry then
 # applies precheck_tier_route). QA and ship carry only when the project's
 # versioned contract (precheck_required) declares its mandatory checks and an
-# exact-head receipt on the trusted base passes each, on its required platform
-# when one is named. Runner declarations alone are optional, not a mandatory
+# exact-head receipt on the trusted base passes each exact argv, on its
+# required platform when one is named; a same-named check with other argv is
+# not that check. Runner declarations alone are optional, not a mandatory
 # inventory: without that proof QA runs the tests on the exact new head and
 # ship judges it. A missing verdict, an isolated fast-check FAIL or a further
 # target move takes the full path.
 precheck_apply_tier() { # stdin: proposed state; <previous state> <tier> <target tip> <new base> <ship receipt|null> <required>
-  jq --argjson old "$1" --argjson tier "$2" --arg tip "$3" --arg nb "$4" --argjson receipt "$5" --argjson required "$6" "$PRECHECK_JQ_GATES"'
+  jq --argjson old "$1" --argjson tier "$2" --arg tip "$3" --arg nb "$4" --argjson receipt "$5" --argjson required "$6" "$PRECHECK_JQ_GATES$PRECHECK_JQ_COVERAGE"'
     def demote($why): .rationale = "\($why); the checker proposed row \(.row): \(.rationale)" | .row = 4 | .gates = "full";
     $old.change.head as $oh | $old.change.base as $ob | .change.head as $nh
     | (.deterministic.checks // {} | .head == $nh and any(.results[]?; .status == "FAIL")) as $fast_fail
@@ -353,20 +419,9 @@ precheck_apply_tier() { # stdin: proposed state; <previous state> <tier> <target
         elif $tip != $nb then demote("the target moved to \($tip) during the rebase")
         else . end) as $t
     | ([$receipt, .deterministic.checks] | map(select(. != null and .head == $nh and .base == $nb))) as $receipts
-    | ([$receipts[] | (if .mode == "ship" then "ship" else "fast" end) as $kind | .results | to_entries[]
-        | select(.value.argv != null) | {kind:$kind, check:.key, status:.value.status, argv:.value.argv}
-          + (if .value.reason then {reason:.value.reason} else {} end)]) as $declared
-    # Mandatory coverage: each contract check needs a passing exact-head receipt from its
-    # platform and no FAIL for it in any stage; a pass in one stage never masks a FAIL in another.
-    | ([$required.checks // {} | to_entries[] | .key as $k | .value.platform as $p
-        | ([$receipts[] | select(.results[$k].status == "PASS" and .results[$k].argv != null
-              and ($p == null or .platform == $p))] | first) as $hit
-        | ([$receipts[] | select(.results[$k].status == "FAIL") | if .mode == "ship" then "ship" else "fast" end]) as $failed
-        | {check:$k, argv:([$receipts[].results[$k].argv | select(. != null)] | first)}
-          + (if $p != null then {platform:$p} else {} end)
-          + (if $failed != [] then {status:"failed", failedIn:$failed}
-             elif $hit != null then {status:"satisfied", kind:(if $hit.mode == "ship" then "ship" else "fast" end)}
-             else {status:"pending"} end)]) as $coverage
+    | receipt_runs($receipts; $nh) as $declared
+    # A pass in one stage never masks a FAIL of the same argv in another.
+    | mandatory_coverage($required; $declared) as $coverage
     # Any FAIL on this head, required or not, keeps QA and ship fresh: no approval is carried over it.
     | ($required.checks != null and ($coverage | length) > 0 and all($coverage[]; .status == "satisfied")
        and all($declared[]; .status != "FAIL")) as $tested
@@ -388,6 +443,7 @@ precheck_apply_tier() { # stdin: proposed state; <previous state> <tier> <target
              + (if $tested then {} else {rerunTests:"qa"} end)
            else {} end)
         + (if $t.row == 2 or $t.row == 3 then {previous:($old.attrs | {tier, security, commit})} else {} end))
+    | (if $t.row < 4 then .deterministic.required = ($required + {base:$nb}) else . end)
     | .emit += [{event:"rebase-tier", step:$old.current, run:$old.runs[$old.current], commit:$nh,
                  detail:(.deterministic.tier + {carried:[$carried[].step]})}]
     | if $t.row == 4 then .
@@ -522,7 +578,7 @@ precheck_advance() (
     new=$(jq --arg b "$merge_base" --argjson previous "$(jq -c .change <<<"$old")" '
       if $previous != null and $previous.base != $b then .deterministic.rebaseFrom=$previous else . end
       | .change.base=$b | .history[-1].base=$b | .attrs={} | .deterministic.deltas={}
-      | .deterministic.delivery=null | del(.deterministic.shipChecks)
+      | .deterministic.delivery=null | del(.deterministic.shipChecks) | del(.deterministic.required)
       | if .engine >= 6 then .deterministic.tier=null | .deterministic.mergeAsk=null else . end' <<<"$new") || return
     if [ "$step" != classify ]; then printf '%s\n' "$new"; return; fi
     local old_base
@@ -585,7 +641,9 @@ precheck_advance() (
   if [ "$action" = ship ] && [ "$mode" = advance ] &&
      jq -e '.status == "running" and .current == "ship"' <<<"$new" >/dev/null; then
     check=$(precheck_run_checks "$work" "$work/source.tar" "$merge_base" "$head" shipChecks) || return
-    jq --argjson receipt "$check" '.deterministic.shipChecks=$receipt' <<<"$new"
+    required=$(precheck_required "$work" "$merge_base")
+    jq --argjson receipt "$check" --argjson required "$required" --arg base "$merge_base" \
+      '.deterministic.shipChecks=$receipt | .deterministic.required=($required + {base:$base})' <<<"$new"
   elif [ "$action" = commit ] && [ -z "$issue" ] && [ "$step" = classify ]; then
     if [ "$tier" != null ]; then
       new=$(precheck_apply_tier "$old" "$tier" "$tip" "$merge_base" "$receipt" "$required" <<<"$new") || return

@@ -425,10 +425,12 @@ for what blocks, rebase tiers, the merge ask, and Mac runner setup. Local-only
 runs do not use this precheck.
 
 For the code-review workflows, ship never executes candidate commands on the
-host, even when the project requires tests. Ship uses exact-head isolated
-receipts or, for checks that did not run in isolation, a recorded exact-head QA
-PASS stamp that names the check and its result. Missing mandatory evidence
-blocks ship; uncovered advisory checks are `NOT_RUN` with reasons.
+host, even when the project requires tests. A check's identity is its exact
+argv, head and any required platform, never its name. Ship uses exact-head
+isolated receipts or, for checks that did not run in isolation, an executed QA
+receipt (`fm-workflow receipt`) whose argv, head and platform match exactly.
+Missing mandatory evidence blocks ship (a contract check without it turns a
+ship PASS into BLOCKED); uncovered advisory checks are `NOT_RUN` with reasons.
 
 The engine launches or steers nothing. New repository-bound runs use engine 6,
 in either review mode; engine-5 runs already in flight keep the full

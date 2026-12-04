@@ -26,6 +26,10 @@
 #                                            4 CHANGE-DIRECTION, 2 usage
 #   fm-workflow result <report-file>         strict parse of the final fenced `result` block; exit 0 valid, 1 not
 #   fm-workflow risk <report-file>           strict parse of the final fenced `risk` block; exit 0 valid, 1 not
+#   fm-workflow receipt <state-file> --check <name> -C <checkout> -- <argv...>
+#                                            QA evidence: run argv in the clean checkout, print its output, append
+#                                            the executed record (argv, head, platform, exit code, output digest)
+#                                            to <state-file>.receipts.jsonl; exits with the command's exit code
 #   fm-workflow next <workflow> <state-file> [--task <text>] [--role <alias>=<role>]... [--parallel] [--spec]
 #                    [--repo <project-root> --base-ref <full-target-ref> [--branch-prefix <prefix>]] [--prepare-delivery]
 #                    [--merge-ask --head <live-pr-head-sha> --ci <passed|failed|pending>]
@@ -967,6 +971,22 @@ JQ
 # The object `next` prints. $handoff is bin/fm-role-handoff's output for the
 # current step's role ("" for a step without a role); $roleName its role.
 JQ_VIEW=$(cat <<'JQ'
+# Executed QA records on this head, matched like any receipt: by argv, head and platform.
+def qa_receipts_text($st; $qa):
+  receipt_runs($qa; $st.change.head) as $runs
+  | if $runs == [] then "Executed QA receipts on this head: none."
+    else "Executed QA receipts on this head (fm-workflow receipt):\n"
+      + ([$runs[] | "- \(.check) \(.argv | tojson) on \(.platform // "an unknown platform"): \(.status)"] | join("\n")) end;
+def mandatory_text($st; $qa):
+  ($st.deterministic.required // null) as $r
+  | if $r == null then ""
+    elif $r.checks == null then "\n\nMandatory checks: \($r.reason)."
+    else "\n\nMandatory checks (trusted base .firstmate/precheck.json required; identity is the exact argv, this exact head and any required platform, never the name):\n"
+      + ([mandatory_coverage($r; receipt_runs([$st.deterministic.shipChecks] + $qa; $st.change.head))[]
+          | "- \(coverage_line): \(.status)"
+            + (if .kind then " (\(.kind) record)" elif .failedIn then " (failed in the \(.failedIn | join(" and ")) record)" else "" end)] | join("\n"))
+      + "\nA ship PASS while any mandatory check is not satisfied is recorded BLOCKED."
+    end;
 def approvals_text($st):
   if ($st.attrs | length) > 0 then "Required human approvals before merge: \($st.attrs.approvals) (risk tier \($st.attrs.tier), set by the change). An agent verdict - QA, review, security, release, or your own - never satisfies one. This workflow never merges."
   else "Required human approvals before merge: none recorded (no risk classification ran in this workflow). This workflow never merges." end;
@@ -1106,9 +1126,14 @@ fork_view as $fork
 | (if $ship_check_policy then
       "\n\nShip check policy: Do not run candidate commands on the host, including on a proposed merge, even when the project requires tests."
       + " Apply trusted base rules and task acceptance to determine which checks require evidence. Prefer approved isolated deterministic receipts for this exact head."
-      + " Where a check did not run in isolation, accept only the recorded QA PASS stamp for this exact head if it names the check and its result; a bare or stale PASS does not count. A QA stamp does not replace an isolated FAIL."
-      + " If evidence for a mandatory check is missing, report BLOCKED and name what is missing. Mark an uncovered advisory check NOT_RUN with the reason; it is not a pass and does not by itself block delivery."
+      + " A check's identity is its exact argv, the exact head and, when it requires one, its platform, never its name. Where a check did not run in isolation, accept only an executed QA receipt (recorded by fm-workflow receipt) whose argv, head and required platform match exactly; a same-named check with other argv, another head or another platform, and a check named only in report prose, do not count. A QA receipt does not replace an isolated FAIL."
+      + " If evidence for a mandatory check is missing, report BLOCKED and name what is missing. Mark an uncovered advisory check NOT_RUN with the reason; it is not a pass and does not by itself block delivery.\n\n"
+      + qa_receipts_text($st; $qaReceipts) + mandatory_text($st; $qaReceipts)
    else "" end) as $ship_check_note
+| (if any($d.steps[] | .input[]?; .from == "report" and .name == "qa-report" and .step == $st.current) then
+      "\n\nCheck evidence: run every check you report through `\($engine) receipt \($statePath | @sh) --check <name> -C <your exact-head checkout> -- <argv...>`."
+      + " It runs that exact argv, prints its output and records argv, head, platform, exit code and an output digest. Ship accepts only these executed records, matched by exact argv, head and any required platform; a check named in report prose is not evidence."
+   else "" end) as $qa_note
 | (if $st | special_ship then
       "\n\nAn independent ship check that ran and failed follows the normal ship verdict rules.\n" + ship_checks_text($st)
       + "\n\nDeterministic observations are separate: their FAIL or NOT_RUN is neither a pass nor by itself a reason to block. If current-head review or security raised findings and its same-head verifier passed, read the verification report to establish closure. \(checks_text($st))"
@@ -1155,7 +1180,7 @@ fork_view as $fork
      + "\n\nStep instruction: "
      + (if $report_retry then "Address the report refusal below. Use the original round base and the verified current HEAD. Reuse evidence that covers this HEAD and gather any missing evidence without changing the work."
         else $instruction end)
-     + $parallel_note + $stepbacknote + $redonote + $gatenote + $rebasenote + $risk_delta_note + $ship_check_note + $prechecknote + "\n\nInputs:\n"
+     + $parallel_note + $stepbacknote + $redonote + $gatenote + $rebasenote + $risk_delta_note + $qa_note + $ship_check_note + $prechecknote + "\n\nInputs:\n"
      + ($inputs | map(render_input) | join("\n"))
      + "\n\nOutput: " + contract_text($step; $strict_note; $st.deterministic != null) + "\n\n" + $handoff
    elif $step.kind == "decision" then
@@ -1465,7 +1490,9 @@ render() { # <state-file> <spec-only 0|1> [<claim action>] [<claim round>] [<mer
     fi
   fi
   out=$(jq --slurpfile schema "$SCHEMA" --arg handoff "$handoff" --arg roleName "$rolename" --arg action "${3:-}" \
-    --arg targetRound "$target_round" --argjson asked "$asked" "$JQ_LIB $JQ_VIEW" "$st") || die 'cannot describe the state'
+    --arg targetRound "$target_round" --argjson asked "$asked" \
+    --argjson qaReceipts "$(precheck_qa_receipts "$st")" --arg statePath "$(abs_path "$st")" --arg engine "$SELF_DIR/fm-workflow" \
+    "$JQ_LIB $PRECHECK_JQ_COVERAGE $JQ_VIEW" "$st") || die 'cannot describe the state'
   if [ "$spec_only" -eq 1 ]; then printf '%s' "$out" | jq -r .spec; else printf '%s\n' "$out"; fi
 }
 
@@ -1473,6 +1500,54 @@ abs_path() { # <file>
   [ -f "$1" ] || die "no such file: $1"
   printf '%s/%s\n' "$(cd "$(dirname "$1")" && pwd -P)" "$(basename "$1")"
 }
+
+# A ship PASS on a repository-bound run stands only when every mandatory check
+# of the trusted base contract has a passing executed record of its exact argv
+# on this head, from its platform when one is required; otherwise it is BLOCKED.
+JQ_MANDATORY=$(cat <<'JQ'
+.definition.steps[$cur].on.pass as $to
+| if $ev.outcome != "pass" or ($to | type) != "string" or .definition.steps[$to].kind != "deliver"
+     or (.deterministic.required.checks // null) == null then $ev
+  else [mandatory_coverage(.deterministic.required; receipt_runs([.deterministic.shipChecks] + $qa; .change.head))[]
+        | select(.status != "satisfied")] as $open
+  | if $open == [] then $ev
+    else [$open[] | select(.status == "pending") | coverage_line] as $pending
+    | [$open[] | select(.status == "failed") | coverage_line + " (\(.failedIn | join(" and ")) record)"] as $failed
+    | ([(if $pending == [] then empty else "no exact-head record of the mandatory command: " + ($pending | join("; ")) end),
+        (if $failed == [] then empty else "the mandatory command failed on this head: " + ($failed | join("; ")) end)] | join("; ")
+       + "; a same-named check with other argv, another head or another platform never stands in") as $why
+    | $ev + {outcome: "blocked", workerFailure: "ship PASS recorded BLOCKED: \($why)", reason: $why,
+             parsed: ($ev.parsed + {outcome: "blocked",
+                      feedback: (($ev.parsed.feedback // []) + [{id: "MANDATORY-1", severity: "BLOCKER", what: $why,
+                                                                 where: "the trusted base .firstmate/precheck.json required"}])})}
+    end
+  end
+JQ
+)
+
+# QA evidence is the record of a command that actually ran, never a name in
+# prose (precheck_receipt builds it in the shape of the isolated ship receipts).
+cmd_receipt() (
+  [ "$#" -ge 1 ] || usage
+  local state=$1 name='' dir='' head
+  shift
+  while [ "$#" -gt 0 ]; do
+    case $1 in
+      --check) [ "$#" -ge 2 ] || usage; name=$2; shift 2 ;;
+      -C) [ "$#" -ge 2 ] || usage; dir=$2; shift 2 ;;
+      --) shift; break ;;
+      *) usage ;;
+    esac
+  done
+  [ -n "$name" ] && [ -n "$dir" ] && [ "$#" -ge 1 ] && [ -n "$1" ] || usage
+  case $name in *[!A-Za-z0-9._-]*) die "invalid check name: $name" ;; esac
+  jq -e '.workflow and .status == "running"' "$state" >/dev/null 2>&1 || die "no running workflow state at $state"
+  dir=$(cd "$dir" 2>/dev/null && pwd -P) || die "no such checkout: $dir"
+  head=$(git -C "$dir" rev-parse --verify 'HEAD^{commit}' 2>/dev/null) || die "$dir is not a Git checkout with a HEAD commit"
+  [ -z "$(git -C "$dir" status --porcelain=v1 --untracked-files=all --ignore-submodules=none)" ] \
+    || die "the checkout $dir is not clean: a receipt must describe exactly its head; nothing recorded"
+  precheck_receipt "$state" "$name" "$dir" "$head" "$@"
+)
 
 cmd_next() (
   [ "$#" -ge 2 ] || usage
@@ -1691,6 +1766,10 @@ EOF
     fi
     ev=$(jq -n --arg o "$outcome" --arg r "$rep" --arg why "$reason" --argjson p "$parsed" --arg worker "$worker" --arg session "$session" \
       '{outcome: (if $o == "" then null else $o end), report: (if $r == "" then null else $r end), reason: (if $why == "" then null else $why end), parsed: $p, worker: $worker, session: $session}')
+    if [ "$active" = true ] && [ "$outcome" = pass ]; then
+      ev=$(jq --argjson ev "$ev" --argjson qa "$(precheck_qa_receipts "$state")" --arg cur "$cur" \
+        "$PRECHECK_JQ_COVERAGE $JQ_MANDATORY" "$state") || die 'cannot check mandatory evidence'
+    fi
     local at
     at=$(date +%s)
     new=$(jq --arg round "$round" --argjson ev "$ev" --argjson at "$at" "$JQ_LIB $JQ_APPLY $JQ_APPLY_MAIN" "$state") || die 'cannot apply the result'
@@ -1721,6 +1800,7 @@ case $cmd in
   verdict) cmd_block verdict "$@" ;;
   result) cmd_block result "$@" ;;
   risk) cmd_block risk "$@" ;;
+  receipt) cmd_receipt "$@" ;;
   next) cmd_next "$@" ;;
   *) usage ;;
 esac

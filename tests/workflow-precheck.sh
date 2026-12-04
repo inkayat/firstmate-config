@@ -464,6 +464,7 @@ row1_refresh() {
   pass_runner
 }
 coverage() { jq -r '.deterministic.tier.mandatory.coverage | map("\(.check):\(.status)") | join(",")' "$S"; }
+ship_outcome() { jq -r '[.status,(.history | last | .step + ":" + .outcome)] | join(" ")' "$S"; }
 # Receipts that differ by stage: the ship request names fixture-ship-test.
 stage_runner() { # <fast receipt json> <ship receipt json>
   local runner="$HOME/.local/libexec/firstmate-precheck-vz"
@@ -722,7 +723,7 @@ topic notes'
   has 'lint only: the disclosure reports QA and ship as judged on this head' "$(view .spec)" 'Judged on this head: qa, ship.'
 
   setup tier-required-met
-  declare_on_main '{"checks":{"test":["fixture-test"]},"shipChecks":{"test":["fixture-ship-test"]},"required":{"test":{}}}'
+  declare_on_main '{"checks":{"test":["fixture-test"]},"shipChecks":{"test":["fixture-ship-test"]},"required":{"test":{"argv":["fixture-ship-test"]}}}'
   row1_refresh pass_runner
   expect 'versioned contract met: exact-head evidence for every mandatory check carries QA' \
     '[.deterministic.tier.row,.deterministic.tier.tested,.step] | join(" ")' '1 true ship'
@@ -734,8 +735,29 @@ topic notes'
   has 'versioned contract met: the disclosure names the carried QA' "$(view .spec)" \
     "Carried from the judged head $OLD, not rerun: classify, qa, review."
 
+  # REV-7: a same-named fast check never stands in for the mandatory full command.
+  setup tier-same-name-fast-only
+  declare_on_main '{"checks":{"test":["fixture-test"]},"shipChecks":{"test":["fixture-ship-test"]},"required":{"test":{"argv":["fixture-ship-test"]}}}'
+  row1_refresh stage_runner '{"test":"PASS"}' '{}'
+  expect 'same name, fast only: a passing fast check with the same name proves nothing for the full command' \
+    '[.deterministic.tier.row,.deterministic.tier.tested,.step] | join(" ")' '1 false qa'
+  check 'same name, fast only: the mandatory full command stays pending' "$(coverage)" 'test:pending'
+  has 'same name, fast only: QA is sent the exact mandatory argv' "$(view .spec)" \
+    'matching exact-head evidence is still pending for: test ["fixture-ship-test"]'
+  check 'same name, fast only: neither QA nor ship is carried' "$(carried)" 'classify review'
+  stage_runner '{"test":"PASS"}' '{}'
+  verdict "$HEAD"
+  pass_runner
+  expect 'same name, fast only: ship judges the exact head' .step ship
+  has 'same name, fast only: ship sees the mandatory check as pending' "$(view .spec)" \
+    '- test ["fixture-ship-test"]: pending'
+  verdict "$HEAD"
+  check 'same name, fast only: a ship PASS without an exact argv record is BLOCKED' "$(ship_outcome)" 'escalated ship:blocked'
+  has 'same name, fast only: the block names the missing exact argv' "$(view .spec)" \
+    'no exact-head record of the mandatory command: test ["fixture-ship-test"]'
+
   setup tier-required-platform
-  declare_on_main '{"checks":{"test":["fixture-test"]},"required":{"test":{"platform":"linux-arm64"}}}'
+  declare_on_main '{"checks":{"test":["fixture-test"]},"required":{"test":{"argv":["fixture-test"],"platform":"linux-arm64"}}}'
   row1_refresh platform_runner linux-x64
   expect 'required platform: a receipt from another platform does not satisfy the check' \
     '[.deterministic.tier.row,.deterministic.tier.tested,.step,.deterministic.checks.platform] | join(" ")' '1 false qa linux-x64'
@@ -745,7 +767,7 @@ topic notes'
   check 'required platform: neither QA nor ship is carried' "$(carried)" 'classify review'
 
   setup tier-required-platform-met
-  declare_on_main '{"checks":{"test":["fixture-test"]},"required":{"test":{"platform":"linux-arm64"}}}'
+  declare_on_main '{"checks":{"test":["fixture-test"]},"required":{"test":{"argv":["fixture-test"],"platform":"linux-arm64"}}}'
   row1_refresh platform_runner linux-arm64
   expect 'required platform met: a receipt from the required platform satisfies the check' \
     '[.deterministic.tier.row,.deterministic.tier.tested,.step] | join(" ")' '1 true ship'
@@ -753,7 +775,7 @@ topic notes'
     "$(jq -r '.deterministic.tier.mandatory.coverage | map("\(.check):\(.status):\(.platform)") | join(",")' "$S")" 'test:satisfied:linux-arm64'
 
   setup tier-required-norunner
-  declare_on_main '{"checks":{"test":["fixture-test"]},"required":{"test":{}}}'
+  declare_on_main '{"checks":{"test":["fixture-test"]},"required":{"test":{"argv":["fixture-test"]}}}'
   row1_refresh no_runner
   expect 'declared contract, no runner: the mandatory check stays pending and QA runs' \
     '[.deterministic.tier.row,.deterministic.tier.tested,.step] | join(" ")' '1 false qa'
@@ -769,9 +791,17 @@ topic notes'
   has 'invalid contract: QA is told the declaration is invalid' "$(view .spec)" \
     'mandatory-check declaration (.firstmate/precheck.json required) is invalid'
 
+  setup tier-required-nameonly
+  declare_on_main '{"checks":{"test":["fixture-test"]},"required":{"test":{}}}'
+  row1_refresh pass_runner
+  expect 'name-only contract: a mandatory check without its exact argv has no identity and proves nothing' \
+    '[.deterministic.tier.row,.deterministic.tier.tested,.step] | join(" ")' '1 false qa'
+  has 'name-only contract: QA is told the declaration is invalid' "$(view .spec)" \
+    'mandatory-check declaration (.firstmate/precheck.json required) is invalid'
+
   # QA-11: a required check failing in the ship stage is never masked by a fast-stage pass.
   setup tier-required-ship-fail
-  declare_on_main '{"checks":{"test":["fixture-test"]},"shipChecks":{"test":["fixture-ship-test"]},"required":{"test":{}}}'
+  declare_on_main '{"checks":{"test":["fixture-test"]},"shipChecks":{"test":["fixture-ship-test"]},"required":{"test":{"argv":["fixture-ship-test"]}}}'
   row1_refresh stage_runner '{"test":"PASS"}' '{"test":"FAIL"}'
   check 'required ship FAIL: the stages disagree on the exact head' \
     "$(jq -r '[.deterministic.checks.results.test.status,.deterministic.shipChecks.results.test.status] | join(" ")' "$S")" 'PASS FAIL'
@@ -792,7 +822,7 @@ topic notes'
 
   # QA-12: a declared but not required ship check failing on the exact head blocks the ship carry.
   setup tier-ship-fail-unrequired
-  declare_on_main '{"checks":{"test":["fixture-test"]},"shipChecks":{"build":["fixture-build"],"test":["fixture-ship-test"]},"required":{"test":{}}}'
+  declare_on_main '{"checks":{"test":["fixture-test"]},"shipChecks":{"build":["fixture-build"],"test":["fixture-ship-test"]},"required":{"test":{"argv":["fixture-ship-test"]}}}'
   row1_refresh stage_runner '{"test":"PASS"}' '{"build":"FAIL","test":"PASS"}'
   expect 'unrequired ship FAIL: a failed ship receipt blocks the carry though every mandatory check passed' \
     '[.deterministic.tier.row,.deterministic.tier.tested,.step] | join(" ")' '1 false qa'
@@ -977,7 +1007,7 @@ ten-upstream"
   mkdir -p "$T/tier-retro"
   cp -R "$T/data"/tier-* "$T/tier-retro/"
   has 'retro reports rebase tiers, including checker fallbacks and rises' "$("$FIX_SRC/bin/fm-retro" report --root "$T/tier-retro")" \
-    'rebase tiers: row 1 11, row 2 9, row 3 3, full path 5 (checker fallback 2); classification rose 3'
+    'rebase tiers: row 1 13, row 2 9, row 3 3, full path 5 (checker fallback 2); classification rose 3'
 }
 
 # --- the merge ask: exact head, live target and hosted CI ---------------------
@@ -1075,6 +1105,75 @@ merge_asks() {
   has 'the implementer receives the CI finding' "$(view .spec)" 'CI-1'
   no_runner
 }
+
+# --- mandatory check identity: exact argv, head and platform, never the name --
+# Two checks share the name test: a fast and a full command. Only the full one
+# is mandatory. QA evidence is the record the receipt command writes when it
+# actually runs the argv in a clean checkout; the commands only echo.
+FAST='["sh","-c","echo fast suite"]' FULL='["sh","-c","echo full suite"]'
+run_receipt() { # <checkout> <check name> <argv...>
+  local dir=$1 name=$2
+  shift 2
+  "$W" receipt "$S" --check "$name" -C "$dir" -- "$@"
+}
+identity_to_ship() { # <name> <required test entry json> <receipt command>
+  setup "$1"
+  declare_on_main "{\"checks\":{\"test\":$FAST},\"shipChecks\":{\"test\":$FULL},\"required\":{\"test\":$2}}"
+  no_runner
+  implement "$BASE"
+  classify
+  "$3"
+  verdict "$HEAD"
+  verdict "$HEAD"
+  expect "$1: QA and review pass on the exact head, ship judges it" .step ship
+  verdict "$HEAD"
+}
+full_on_head() { run_receipt "$R" test sh -c 'echo full suite' >/dev/null || bad 'receipt: the full command ran'; }
+fast_on_head() { run_receipt "$R" test sh -c 'echo fast suite' >/dev/null || bad 'receipt: the fast command ran'; }
+full_on_base() { g checkout -q --detach "$BASE"; full_on_head; g checkout -q "$TOPIC"; }
+receipts() { jq -sr --arg h "$HEAD" "$1" "$S.receipts.jsonl"; }
+check_identity() {
+  identity_to_ship identity-fast-only "{\"argv\":$FULL}" fast_on_head
+  check 'identity, only fast ran: the receipt records the fast argv under the shared name' \
+    "$(receipts '[.[] | .results.test | "\(.status) \(.argv | tojson)"] | join(",")')" "PASS $FAST"
+  check 'identity, only fast ran: the mandatory full command is BLOCKED at ship' "$(ship_outcome)" 'escalated ship:blocked'
+  has 'identity, only fast ran: the block names the exact full argv' "$(view .spec)" \
+    "no exact-head record of the mandatory command: test $FULL"
+
+  identity_to_ship identity-full-head "{\"argv\":$FULL}" full_on_head
+  check 'identity, full ran on the exact commit: ship PASS stands' "$(ship_outcome) $(view .step)" 'running ship:pass deliver'
+  check 'identity, full ran on the exact commit: the record binds argv, head, exit code and platform' \
+    "$(receipts '.[0] | [.mode,(.head == $h),(.results.test.argv | tojson),.results.test.exit,(.platform | length > 0)] | map(tostring) | join(" ")')" \
+    "qa true $FULL 0 true"
+  check 'identity, full ran on the exact commit: the digest is of the output the command printed' \
+    "$(receipts '.[0].results.test.outputDigest')" "sha256:$(printf 'full suite\n' | shasum -a 256 | cut -d' ' -f1)"
+  OUT=$(next --prepare-delivery)
+  expect 'identity, full ran on the exact commit: the exact head is prepared' .deliveryReady true
+
+  identity_to_ship identity-full-other-commit "{\"argv\":$FULL}" full_on_base
+  check 'identity, full ran on another commit: the record names that commit' "$(receipts '.[0].head')" "$BASE"
+  check 'identity, full ran on another commit: BLOCKED' "$(ship_outcome)" 'escalated ship:blocked'
+
+  identity_to_ship identity-other-platform "{\"argv\":$FULL,\"platform\":\"fixture-elsewhere\"}" full_on_head
+  check 'identity, platform-bound check ran on another platform: the record names the host platform' \
+    "$(receipts '.[0].platform == "fixture-elsewhere"')" false
+  check 'identity, platform-bound check ran on another platform: BLOCKED' "$(ship_outcome)" 'escalated ship:blocked'
+  has 'identity, platform-bound check ran on another platform: the block names the required platform' "$(view .spec)" \
+    "test $FULL on platform fixture-elsewhere"
+
+  setup identity-receipt-refusals
+  implement "$BASE"
+  local rc=0
+  run_receipt "$R" test sh -c 'echo failing suite; exit 3' >/dev/null || rc=$?
+  check 'receipt: a failing command keeps its exit code and is recorded FAIL' \
+    "$rc $(receipts '.[0].results.test | "\(.status) \(.exit)"')" '3 FAIL 3'
+  printf '%s\n' dirty > "$R/untracked.txt"
+  expect_refused 'receipt: a dirty checkout records nothing' 1 'not clean' run_receipt "$R" test sh -c 'echo full suite'
+  check 'receipt: the refused run added no record' "$(receipts 'length')" 1
+  rm -f "$R/untracked.txt"
+}
+
+if [ "${1:-}" = check-identity ]; then check_identity; finish; fi
 
 if [ "${1:-}" = rebase-tiers ]; then rebase_tiers; merge_asks; finish; fi
 if [ "${1:-}" = required-judges ]; then required_judges_after_rebase; finish; fi
@@ -1192,8 +1291,8 @@ has 'project test requirements do not authorize a ship host run' "$(view .spec)"
   'Do not run candidate commands on the host, including on a proposed merge, even when the project requires tests.'
 has 'the direct ship instruction defers cheap checks to its evidence policy' "$(view .instruction)" \
   'Use the ship check policy below'
-has 'direct ship is explicit about exact-head QA fallback' "$(view .spec)" \
-  'recorded QA PASS stamp for this exact head'
+has 'direct ship is explicit about the exact-identity QA receipt fallback' "$(view .spec)" \
+  'accept only an executed QA receipt (recorded by fm-workflow receipt) whose argv, head and required platform match exactly'
 has 'uncovered advisory checks are disclosed, not delivery blockers by themselves' "$(view .spec)" \
   'Mark an uncovered advisory check NOT_RUN with the reason; it is not a pass and does not by itself block delivery.'
 has 'missing evidence blocks ship only for a mandatory check' "$(view .spec)" \
@@ -1296,6 +1395,7 @@ required_judges_after_rebase
 post_rebase_patch
 rebase_tiers
 merge_asks
+check_identity
 
 # Canned VM result only; the fixture executable never invokes the supplied argv.
 runner="$HOME/.local/libexec/firstmate-precheck-vz"
