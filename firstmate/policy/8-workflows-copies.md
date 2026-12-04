@@ -21,19 +21,29 @@ definition, `$FM_HOME/config/archive-remotes`).
   Never keep a judge for a later round.
 - A run is terminal when it is complete, closed, escalated or stopped. Stop a
   run you abandon or replace with `next ... --stop --reason <why>`, naming the
-  new state file when it is superseded. Every task of a terminal run is released.
+  new state file when it is superseded. Every judge of a terminal run is
+  released. A ship is released only when its run is closed or stopped: an
+  escalated run's ship waits for the captain, a complete run's ship for merge.
+- A released id is acted on only while its live record carries the session the
+  run recorded for it (`spawn_gen`); a reused task id belongs to another task.
 
 ### Merge-pending ships
 
-Delivery completes the run; the merge stays with the merge authority. The
-delivered ship is released like every other task, so merge-pending work holds
-no copy: reconcile archives its head first when no remote holds it, then tears
-it down. Retirement is not completion: it neither merges nor closes the work,
-and the state keeps the carried head. If the delivered change needs more work
-before merge, `next ... --reopen --reason <why>` reopens the run at its
-committing step with the slots cleared; the engine offers a fresh ship launch
-whose Round checkout creates the branch at the carried head. Make that commit
-available in the project first, from origin or from its `fm-archive` remote.
+Delivery completes the run; the merge stays with the merge authority. Official
+teardown of a merge-pending ship closes its backlog item and its merge poll,
+which would record the work as finished, so the engine lists such a ship under
+`mergePending`, never `released`, and reconcile retires it only through the
+official public path, `fm-park.sh park <task>`: the agent stops, and the task,
+PR, merge poll and copy stay. Retirement is not completion. Official review
+activity resumes a parked ship in the same copy, and official landing tears it
+down after the merge. A parked copy stays leased until then: releasing it
+while the work stays open needs an upstream FirstMate change, so report that
+gap rather than tearing the ship down. If a delivered change needs more work
+after its ship is gone, `next ... --reopen --reason <why>` reopens the run at
+its committing step with the slots cleared; the engine offers a fresh ship
+launch whose Round checkout creates the branch at the carried head. Make that
+commit available in the project first, from origin or from its `fm-archive`
+remote.
 
 ### Reconcile
 
@@ -44,14 +54,17 @@ captain; never retry with force or clean by hand. Reconcile
 never passes `--force` to `fm-teardown.sh` and never touches a copy that a
 live task record or a lease holds. It:
 
-1. Tears down each released task that still has a live record through official
-   `fm-teardown.sh <task>`. A ship head on no remote is first pushed without
-   force to `refs/heads/fm-archive/<task>` on the archive remote, verified (the
-   ref holds the exact head and every object is reachable from it) and fetched
-   into the project's `fm-archive` remote, so ordinary teardown sees it landed.
+1. Tears down each released task through official `fm-teardown.sh <task>`. A
+   ship head on no remote is first pushed without force to
+   `refs/heads/fm-archive/<task>` on the archive remote, verified (the ref holds
+   the exact head and every object is reachable from it) and fetched into the
+   project's `fm-archive` remote, so ordinary teardown sees it landed. It parks
+   each merge-pending ship as above, and reports a refused park as `kept`.
 2. Archives and returns each unowned dirty copy (no live record, no lease, no
-   running process): its tracked and untracked files, and every nested
-   repository with all its refs and uncommitted files, are pushed under
+   running process): its tracked and untracked files over HEAD (never the
+   branches, tags or stashes it shares with other lanes), and every nested
+   repository with its uncommitted files and, when it has its own Git
+   directory, all its ref tips, are pushed under
    `refs/heads/fm-archive/unowned/<project>/<slot>-<time>/` and verified. It
    then takes the slot's lease, confirms ownership and the copy's content
    again, runs `git clean -ffdq`, and returns the slot with
@@ -59,10 +72,13 @@ live task record or a lease holds. It:
    call. Ignored files are not archived: they are regenerable or seeded, and can
    hold credentials.
 3. Leaves untouched, reported as `kept`, a copy whose HEAD carries commits that
-   are on no remote and not in the archive, or one with a running process.
+   are on no remote and not in the archive, one with a running process, a task
+   whose live record has another session, and the tasks of a run this engine
+   cannot read (an older engine's state): reconcile those by hand.
 
-It refuses, with the reason, an archive remote that is origin or any URL origin
-fetches from or pushes to; a push or verification that fails; an unreadable
+It refuses, with the reason, an archive remote that is origin by any spelling,
+alias (`insteadOf`/`pushInsteadOf`), fetch or push URL, before anything is
+pushed; a push or verification that fails; an unreadable
 nested repository (its history would be unchecked); an `fm-archive` remote that
 names another repository (a mismatched destination); a lease or owner that
 appeared after the scan; a copy that changed after its archive; uncommitted or

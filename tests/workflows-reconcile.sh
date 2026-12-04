@@ -47,6 +47,7 @@ case $1 in
   *) echo "fake treehouse: unsupported $1" >&2; exit 1 ;;
 esac
 SH
+  # Fake official teardown: its contract, plus the backlog close it performs (logged as tasks-axi done).
   cat > "$FAKE/bin/fm-teardown.sh" <<'SH'
 #!/bin/bash
 set -u
@@ -63,8 +64,18 @@ elif [ -n "$(git -C "$wt" status --porcelain --untracked-files=all)" ] || [ -n "
 fi
 (cd "$(get project)" && treehouse return "$wt" --force) || exit 1
 rm -f "$meta"
+printf 'tasks-axi done %s\n' "$1" >> "$TH/backlog.log"
 SH
-  chmod +x "$TH/bin/treehouse" "$FAKE/bin/fm-teardown.sh"
+  # Fake official park: stops the agent and keeps the copy, the task record and the PR poll.
+  cat > "$FAKE/bin/fm-park.sh" <<'SH'
+#!/bin/bash
+set -u
+printf '%s\n' "$*" >> "$TH/park.log"
+[ "$1" = park ] || { echo "fake park: unsupported $1" >&2; exit 2; }
+[ ! -e "$TH/park-refuse" ] || { echo 'unclean: CI has not reported on the head' >&2; exit 3; }
+printf 'pr=https://example.invalid/pr/1\n' > "$FM_HOME/state/$2.review-park"
+SH
+  chmod +x "$TH/bin/treehouse" "$FAKE/bin/fm-teardown.sh" "$FAKE/bin/fm-park.sh"
   local p
   for p in alpha beta-svc; do
     git init -q --bare -b main "$T/origins/$p.git" && git clone -q "$T/origins/$p.git" "$RH/projects/$p" 2>/dev/null \
@@ -84,92 +95,129 @@ slot_add() {
     && mv "$TH/slots.new" "$TH/slots.json" && printf '%s\n' "$path"
 }
 slot_status() { (cd "$RH/projects/$1" && PATH="$TH/bin:$PATH" treehouse status --json) | jq -r --arg n "$2" '.[] | select(.name == $n) | .status'; }
-task_meta() { printf 'worktree=%s\nproject=%s\nkind=%s\n' "$3" "$(cd "$RH/projects/$2" && pwd -P)" "$4" > "$RH/state/$1.meta"; }
+# <task> <project> <worktree> <kind> <spawn_gen>: a live task record as official spawn writes it
+task_meta() { printf 'worktree=%s\nproject=%s\nkind=%s\nspawn_gen=%s\n' "$3" "$(cd "$RH/projects/$2" && pwd -P)" "$4" "$5" > "$RH/state/$1.meta"; }
 reconcile() { RECON=$(PATH="$TH/bin:$PATH" FM_HOME="$RH" FIRSTMATE_ROOT="$FAKE" "$FIX_SRC/bin/fm-reconcile" "$@" 2>&1); RRC=$?; }
+logged() { cat "$TH/$1.log" 2>/dev/null; }
+# <definition> <state> <task> <session> <base> <head>: start a run and record its ship's committed result
+ship_run() {
+  "$W" next "$1" "$2" --task "run of $3" >/dev/null \
+    && "$W" next "$1" "$2" --worker "$3" --round 'implement#1' >/dev/null \
+    && "$W" next "$1" "$2" --worker "$3" --round 'implement#1' --session "$4" >/dev/null \
+    && rres "$T/$3.md" done "$5" "$6" \
+    && "$W" next "$1" "$2" --worker "$3" --round 'implement#1' --session "$4" --report "$T/$3.md" >/dev/null
+}
+# <worktree> <content>: commit a change that is on no remote; prints the commit
+local_commit() { printf '%s\n' "$2" >> "$1/app.txt" && git -C "$1" commit -qam "$2" && git -C "$1" rev-parse HEAD; }
+present() { [ -e "$1" ] && echo present || echo gone; }
 
 reconcile_cases() {
-  local wfd="$T/fx/reconcile" b sa sb ship_sha impl_wt cls_wt qa_wt nested_wt kept_wt kept_sha race_wt bad_wt busy_wt owned_wt arch
+  local wfd="$T/fx/reconcile" bd btr b sa sb sc sd se a_sha c_sha impl_wt cls_wt qa_wt c_wt e_wt
+  local nested_wt kept_wt kept_sha race_wt bad_wt busy_wt owned_wt old_wt xcls_wt late_wt changed_wt arch base_a base_b
   reconcile_world || { bad 'reconcile: cannot build the fixture world'; return; }
   mkdir -p "$wfd" && cp "$BUILD_DELIVER" "$wfd/build-deliver.json" && cp "$FEATURE_DEF" "$wfd/build-test-review.json" \
     || { bad 'reconcile: cannot copy definitions'; return; }
+  bd="$wfd/build-deliver.json" btr="$wfd/build-test-review.json"
+  base_a=$(git -C "$RH/projects/alpha" rev-parse origin/main) base_b=$(git -C "$RH/projects/beta-svc" rev-parse origin/main)
 
-  # Run A (project alpha) delivered: its ship holds an unpublished commit.
-  impl_wt=$(slot_add alpha 1) || { bad 'reconcile: slot alpha/1'; return; }
-  printf 'feature\n' >> "$impl_wt/app.txt" && git -C "$impl_wt" commit -qam feature || { bad 'reconcile: ship commit'; return; }
-  ship_sha=$(git -C "$impl_wt" rev-parse HEAD)
-  task_meta a-ship alpha "$impl_wt" ship
+  # Run A (alpha) delivered, its merge pending: the ship holds an unpublished commit.
+  impl_wt=$(slot_add alpha 1) && a_sha=$(local_commit "$impl_wt" 'a feature') || { bad 'reconcile: run A copy'; return; }
+  task_meta a-ship alpha "$impl_wt" ship a-s
   sa="$RH/data/run-a/workflow.json"
-  "$W" next "$wfd/build-deliver.json" "$sa" --task 'run a' >/dev/null
-  "$W" next "$wfd/build-deliver.json" "$sa" --worker a-ship --round 'implement#1' >/dev/null
-  "$W" next "$wfd/build-deliver.json" "$sa" --worker a-ship --round 'implement#1' --session a-s >/dev/null
-  rres "$T/ra.md" done "$(git -C "$RH/projects/alpha" rev-parse origin/main)" "$ship_sha"
-  "$W" next "$wfd/build-deliver.json" "$sa" --worker a-ship --round 'implement#1' --session a-s --report "$T/ra.md" >/dev/null
-  "$W" next "$wfd/build-deliver.json" "$sa" --outcome done >/dev/null
+  ship_run "$bd" "$sa" a-ship a-s "$base_a" "$a_sha" && "$W" next "$bd" "$sa" --outcome done >/dev/null
   check 'reconcile: fixture run A is complete' "$(jq -r .status "$sa")" complete
 
-  # Run B (project beta-svc) is running: a recorded judge, a judge awaiting its report, the ship.
+  # Run B (beta-svc) running: the ship, a recorded judge, a judge awaiting its report.
   sb="$RH/data/run-b/workflow.json"
   b=$(slot_add beta-svc 1) && cls_wt=$(slot_add beta-svc 2) && qa_wt=$(slot_add beta-svc 3) || { bad 'reconcile: beta slots'; return; }
-  task_meta b-ship beta-svc "$b" ship; task_meta b-cls beta-svc "$cls_wt" scout; task_meta b-qa beta-svc "$qa_wt" scout
-  mkdir -p "$RH/data/b-cls" && printf 'classified\n' > "$RH/data/b-cls/report.md"
-  printf 'judge scratch\n' > "$cls_wt/scratch.txt"
-  "$W" next "$wfd/build-test-review.json" "$sb" --task 'run b' >/dev/null
-  "$W" next "$wfd/build-test-review.json" "$sb" --worker b-ship --round 'implement#1' >/dev/null
-  "$W" next "$wfd/build-test-review.json" "$sb" --worker b-ship --round 'implement#1' --session b-ship-s >/dev/null
-  rres "$T/rb.md" done aaaaaaa bbbbbbb
-  "$W" next "$wfd/build-test-review.json" "$sb" --worker b-ship --round 'implement#1' --session b-ship-s --report "$T/rb.md" >/dev/null
-  "$W" next "$wfd/build-test-review.json" "$sb" --worker b-cls --round 'classify#1' >/dev/null
-  "$W" next "$wfd/build-test-review.json" "$sb" --worker b-cls --round 'classify#1' --session b-cls-s >/dev/null
+  task_meta b-ship beta-svc "$b" ship b-ship-s; task_meta b-cls beta-svc "$cls_wt" scout b-cls-s; task_meta b-qa beta-svc "$qa_wt" scout b-qa-s
+  mkdir -p "$RH/data/b-cls" && printf 'classified\n' > "$RH/data/b-cls/report.md" && printf 'judge scratch\n' > "$cls_wt/scratch.txt"
+  ship_run "$btr" "$sb" b-ship b-ship-s aaaaaaa bbbbbbb
+  "$W" next "$btr" "$sb" --worker b-cls --round 'classify#1' >/dev/null
+  "$W" next "$btr" "$sb" --worker b-cls --round 'classify#1' --session b-cls-s >/dev/null
   krisk "$T/rk.md" low not-required bbbbbbb
-  "$W" next "$wfd/build-test-review.json" "$sb" --worker b-cls --round 'classify#1' --session b-cls-s --report "$T/rk.md" >/dev/null
-  "$W" next "$wfd/build-test-review.json" "$sb" --worker b-qa --round 'qa#1' >/dev/null
+  "$W" next "$btr" "$sb" --worker b-cls --round 'classify#1' --session b-cls-s --report "$T/rk.md" >/dev/null
+  "$W" next "$btr" "$sb" --worker b-qa --round 'qa#1' >/dev/null
+  "$W" next "$btr" "$sb" --worker b-qa --round 'qa#1' --session b-qa-s >/dev/null
+
+  # Run C (alpha) stopped: its ship carries an unpublished commit and, first, a nested repository.
+  c_wt=$(slot_add alpha 6) && c_sha=$(local_commit "$c_wt" 'c feature') || { bad 'reconcile: run C copy'; return; }
+  task_meta c-ship alpha "$c_wt" ship c-s
+  sc="$RH/data/run-c/workflow.json"
+  ship_run "$bd" "$sc" c-ship c-s "$base_a" "$c_sha" && "$W" next "$bd" "$sc" --stop --reason 'superseded' >/dev/null
+  mkdir -p "$c_wt/ignored/vendor" && git -C "$c_wt/ignored/vendor" init -q
+
+  # Run D (beta-svc) stopped long ago; two live tasks now reuse its task ids under new sessions.
+  old_wt=$(slot_add beta-svc 7) && xcls_wt=$(slot_add beta-svc 8) || { bad 'reconcile: reused-id copies'; return; }
+  sd="$RH/data/run-d/workflow.json"
+  ship_run "$btr" "$sd" old-ship g-old-ship aaaaaaa bbbbbbb
+  "$W" next "$btr" "$sd" --worker x-cls --round 'classify#1' >/dev/null
+  "$W" next "$btr" "$sd" --worker x-cls --round 'classify#1' --session g-old-cls >/dev/null
+  "$W" next "$btr" "$sd" --worker x-cls --round 'classify#1' --session g-old-cls --report "$T/rk.md" >/dev/null
+  "$W" next "$btr" "$sd" --stop --reason 'abandoned' >/dev/null
+  task_meta old-ship beta-svc "$old_wt" ship gen-NEW-ship; task_meta x-cls beta-svc "$xcls_wt" scout gen-NEW-cls
+  mkdir -p "$RH/data/x-cls" && printf 'new report\n' > "$RH/data/x-cls/report.md" && printf 'wip\n' > "$xcls_wt/wip.txt"
+
+  # A run this engine cannot read (an older engine's marker) with a live task, and one with none.
+  mkdir -p "$RH/data/run-legacy" "$RH/data/run-legacy-quiet"
+  jq -n '{workflow: "build-deliver", status: "complete", current: "deliver", history: [{step: "implement", worker: "legacy-1", session: "l-s"}], slots: {}, definition: {}}' \
+    > "$RH/data/run-legacy/workflow.json"
+  jq -n '{workflow: "build-deliver", status: "complete", current: "deliver", history: [], definition: {}}' > "$RH/data/run-legacy-quiet/workflow.json"
+  task_meta legacy-1 alpha "$T/nowhere" ship l-s
 
   # Unowned copies: archivable with a nested repository; unpublished history; a lease race;
   # an unreadable nested repository; a running process; and a dirty copy a live task owns.
   nested_wt=$(slot_add alpha 2) && kept_wt=$(slot_add alpha 3) && race_wt=$(slot_add beta-svc 4) \
     && bad_wt=$(slot_add beta-svc 5) && busy_wt=$(slot_add alpha 4) && owned_wt=$(slot_add beta-svc 6) \
     || { bad 'reconcile: unowned slots'; return; }
+  git -C "$RH/projects/alpha" branch live-lane "$a_sha" || { bad 'reconcile: live lane branch'; return; }
   printf 'edited\n' >> "$nested_wt/app.txt" && printf 'note\n' > "$nested_wt/untracked.txt" \
     && mkdir -p "$nested_wt/scratch/fixture" "$nested_wt/ignored" && printf 'cache\n' > "$nested_wt/ignored/cache.bin" \
     && git -C "$nested_wt/scratch/fixture" init -q && printf 'nested\n' > "$nested_wt/scratch/fixture/n.txt" \
     && git -C "$nested_wt/scratch/fixture" add -A && git -C "$nested_wt/scratch/fixture" commit -qm nested \
-    && printf 'nested dirt\n' > "$nested_wt/scratch/fixture/dirt.txt" || { bad 'reconcile: nested fixture'; return; }
+    && git -C "$nested_wt/scratch/fixture" branch side && printf 'nested dirt\n' > "$nested_wt/scratch/fixture/dirt.txt" \
+    || { bad 'reconcile: nested fixture'; return; }
   local nested_sha; nested_sha=$(git -C "$nested_wt/scratch/fixture" rev-parse HEAD)
-  printf 'local\n' >> "$kept_wt/app.txt" && git -C "$kept_wt" commit -qam 'unpublished' && printf 'x\n' > "$kept_wt/x.txt"
-  kept_sha=$(git -C "$kept_wt" rev-parse HEAD)
+  kept_sha=$(local_commit "$kept_wt" 'unpublished') && printf 'x\n' > "$kept_wt/x.txt"
   printf 'race\n' > "$race_wt/race.txt"
   mkdir -p "$bad_wt/broken" && git -C "$bad_wt/broken" init -q && printf 'not a ref\n' > "$bad_wt/broken/.git/HEAD" \
     && printf 'dirt\n' > "$bad_wt/dirt.txt"
   printf 'busy\n' > "$busy_wt/busy.txt"
   jq --arg p "$busy_wt" 'map(if .path == $p then .processes = [{"pid": 42}] else . end)' "$TH/slots.json" > "$TH/s.new" && mv "$TH/s.new" "$TH/slots.json"
-  printf 'owned\n' > "$owned_wt/owned.txt"; task_meta live-owner beta-svc "$owned_wt" ship
+  printf 'owned\n' > "$owned_wt/owned.txt"; task_meta live-owner beta-svc "$owned_wt" ship live-s
 
   # Round 1: beta-svc's archive remote is configured to its own origin and must be refused.
   printf 'beta-svc %s\n' "$T/origins/beta-svc.git" > "$RH/config/archive-remotes"
   reconcile run
   check 'reconcile: refusals make the run exit 1' "$RRC" 1
-  has 'reconcile: the unpublished ship head is archived under its task' "$RECON" "archived a-ship: $RH/archive/alpha.git refs/heads/fm-archive/a-ship=$ship_sha"
-  arch="$RH/archive/alpha.git"
-  check 'reconcile: the archive ref holds the exact ship head' "$(git --git-dir="$arch" rev-parse refs/heads/fm-archive/a-ship)" "$ship_sha"
-  check 'reconcile: the project sees the archive as a remote-tracking ref' \
-    "$(git -C "$RH/projects/alpha" rev-parse refs/remotes/fm-archive/fm-archive/a-ship)" "$ship_sha"
-  has 'reconcile: the complete run ship is torn down' "$RECON" 'teardown a-ship: done'
-  check 'reconcile: the torn-down ship record is gone' "$([ -e "$RH/state/a-ship.meta" ] && echo kept || echo gone)" gone
-  check 'reconcile: the delivered run leaves no copy in the pool' "$(slot_status alpha 1)" available
+  has 'reconcile: a merge-pending ship is retired through official fm-park.sh' "$RECON" 'parked a-ship: merge pending'
+  check 'reconcile: the merge-pending ship is never torn down, so its work stays open' "$(logged teardown | grep -c '^a-ship$')/$(logged backlog | grep -c a-ship)" '0/0'
+  check 'reconcile: the merge-pending ship keeps its record, copy and commit' "$(present "$RH/state/a-ship.meta") $(git -C "$impl_wt" rev-parse HEAD)" "present $a_sha"
   has 'reconcile: the recorded judge of a running run is torn down' "$RECON" 'teardown b-cls: done'
   check 'reconcile: the judge copy returns to the pool' "$(slot_status beta-svc 2)" available
-  check 'reconcile: the running ship keeps its task' "$([ -e "$RH/state/b-ship.meta" ] && echo kept || echo gone)" kept
-  check 'reconcile: the judge awaiting its report keeps its task' "$([ -e "$RH/state/b-qa.meta" ] && echo kept || echo gone)" kept
-  lacks 'reconcile: fm-teardown.sh never receives --force' "$(cat "$TH/teardown.log")" '--force'
+  check 'reconcile: the running ship and the judge awaiting its report keep their tasks' \
+    "$(present "$RH/state/b-ship.meta") $(present "$RH/state/b-qa.meta")" 'present present'
+  has 'reconcile: a nested repository in a stopped ship copy is refused' "$RECON" 'refused c-ship: nested Git repository ignored/vendor'
+  check 'reconcile: the refused ship keeps its task' "$(present "$RH/state/c-ship.meta")" present
+  has 'reconcile: a reused task id with another session is left alone (ship)' "$RECON" 'kept old-ship: its live record (spawn_gen gen-NEW-ship)'
+  has 'reconcile: a reused task id with another session is left alone (judge)' "$RECON" 'kept x-cls: its live record (spawn_gen gen-NEW-cls)'
+  check 'reconcile: reused ids are never torn down and keep their work' \
+    "$(logged teardown | grep -cE '^(old-ship|x-cls)$') $(cat "$xcls_wt/wip.txt")" '0 wip'
+  has 'reconcile: a run this engine cannot read is reported, not refused' "$RECON" 'kept legacy-1: its run'
+  lacks 'reconcile: an unreadable run is never a refusal' "$RECON" "refused $RH/data/run-legacy"
+  lacks 'reconcile: fm-teardown.sh never receives --force' "$(logged teardown)" '--force'
   has 'reconcile: a dirty unowned copy with a nested repository is reclaimed' "$RECON" "reclaimed $nested_wt"
   check 'reconcile: the reclaimed copy is clean and available' "$(slot_status alpha 2)" available
-  check 'reconcile: the nested repository left the copy' "$([ -e "$nested_wt/scratch" ] && echo present || echo removed)" removed
+  check 'reconcile: the nested repository left the copy' "$(present "$nested_wt/scratch")" gone
+  arch="$RH/archive/alpha.git"
   local copy_ref nested_ref
   copy_ref=$(git --git-dir="$arch" for-each-ref --format='%(refname)' 'refs/heads/fm-archive/unowned/alpha/2-*/copy')
   nested_ref=$(git --git-dir="$arch" for-each-ref --format='%(refname)' 'refs/heads/fm-archive/unowned/alpha/2-*/nested/*')
   check 'reconcile: the archived copy keeps the tracked edit' "$(git --git-dir="$arch" show "$copy_ref:app.txt" | tail -n 1)" edited
   check 'reconcile: the archived copy keeps the untracked file' "$(git --git-dir="$arch" show "$copy_ref:untracked.txt")" note
   check 'reconcile: ignored files are not archived' "$(git --git-dir="$arch" cat-file -e "$copy_ref:ignored/cache.bin" 2>/dev/null && echo archived || echo skipped)" skipped
+  check 'reconcile: the archive takes no other lane commit from the shared refs' \
+    "$(git --git-dir="$arch" cat-file -e "$a_sha" 2>/dev/null && echo archived || echo absent)" absent
   check 'reconcile: the archived nested snapshot keeps its uncommitted file' "$(git --git-dir="$arch" show "$nested_ref:dirt.txt")" 'nested dirt'
   check 'reconcile: the nested commit is reachable from the archive' \
     "$(git --git-dir="$arch" merge-base --is-ancestor "$nested_sha" "$nested_ref" && echo reachable)" reachable
@@ -184,7 +232,7 @@ reconcile_cases() {
   check 'reconcile: the owned copy is untouched' "$(cat "$owned_wt/owned.txt")" owned
 
   # Round 2: a shared archive remote; a lease taken during the run, an unreadable nested repository,
-  # a judge without its report, and a ship whose fm-archive remote names another repository.
+  # a judge without its report, a ship whose fm-archive remote names another repository, uncommitted ship work.
   git init -q --bare "$T/shared-archive.git"
   cat > "$TH/before-lease" <<SH
 #!/bin/bash
@@ -192,13 +240,14 @@ jq --arg p "$race_wt" 'map(if .path == \$p then .lease_holder = "another-captain
 SH
   chmod +x "$TH/before-lease"
   printf '* %s\n' "$T/shared-archive.git" > "$RH/config/archive-remotes"
-  "$W" next "$wfd/build-test-review.json" "$sb" --worker b-qa --round 'qa#1' --session b-qa-s >/dev/null
   vreport "$T/rq.md" PASS bbbbbbb
-  "$W" next "$wfd/build-test-review.json" "$sb" --worker b-qa --round 'qa#1' --session b-qa-s --report "$T/rq.md" >/dev/null
-  "$W" next "$wfd/build-test-review.json" "$sb" --stop --reason 'superseded by run-c' >/dev/null
-  printf 'beta\n' >> "$b/app.txt" && git -C "$b" commit -qam beta-feature
+  "$W" next "$btr" "$sb" --worker b-qa --round 'qa#1' --session b-qa-s --report "$T/rq.md" >/dev/null
+  "$W" next "$btr" "$sb" --stop --reason 'superseded by run-c' >/dev/null
+  local_commit "$b" 'beta feature' >/dev/null
   git -C "$RH/projects/beta-svc" remote add fm-archive "$T/elsewhere.git"
+  rm -rf "$c_wt/ignored/vendor" && printf 'uncommitted\n' > "$c_wt/wip.txt"
   reconcile run
+  check 'reconcile: an already parked ship is not parked again' "$(logged park | grep -c 'park a-ship')" 1
   has 'reconcile: a lease taken after the scan is refused' "$RECON" "refused $race_wt: lease changed before cleanup"
   check 'reconcile: the raced copy keeps its file and the other lease' \
     "$(cat "$race_wt/race.txt") $(jq -r --arg p "$race_wt" '.[] | select(.path == $p) | .lease_holder' "$TH/slots.json")" 'race another-captain'
@@ -206,32 +255,94 @@ SH
   check 'reconcile: the unreadable nested repository is preserved' "$(cat "$bad_wt/broken/.git/HEAD")" 'not a ref'
   has 'reconcile: a judge without its report is refused by teardown, with the reason' "$RECON" 'refused b-qa: fm-teardown.sh refused: refusing: scout b-qa has no report'
   has 'reconcile: a mismatched archive destination is refused' "$RECON" "refused b-ship: mismatched destination: remote fm-archive is $T/elsewhere.git"
-  check 'reconcile: the refused ship keeps its task and head' \
-    "$([ -e "$RH/state/b-ship.meta" ] && echo kept) $(git --git-dir="$T/shared-archive.git" for-each-ref 'refs/heads/fm-archive/b-ship' | wc -l | tr -d ' ')" 'kept 0'
-
-  # Round 3: ownership appears under the reconcile lease; the copy must stay uncleaned.
+  check 'reconcile: the mismatched ship keeps its task and pushes nothing' \
+    "$(present "$RH/state/b-ship.meta") $(git --git-dir="$T/shared-archive.git" for-each-ref 'refs/heads/fm-archive/b-ship' | wc -l | tr -d ' ')" 'present 0'
+  has 'reconcile: uncommitted work in a stopped ship copy is refused' "$RECON" 'refused c-ship: uncommitted work in'
+  check 'reconcile: the uncommitted ship work is preserved' "$(cat "$c_wt/wip.txt")" uncommitted
   rm -f "$TH/before-lease"
-  local late_wt; late_wt=$(slot_add alpha 5) && printf 'late\n' > "$late_wt/late.txt"
+
+  # Round 3: an archive that loses an object on receive fails verification; nothing is torn down.
+  rm -f "$c_wt/wip.txt"
+  git init -q --bare "$T/lossy-archive.git"
+  cat > "$T/lossy-archive.git/hooks/post-receive" <<'SH'
+#!/bin/sh
+while read -r old new ref; do
+  blob=$(git rev-parse --verify -q "$new:app.txt") || continue
+  rm -f "objects/$(printf '%s' "$blob" | cut -c1-2)/$(printf '%s' "$blob" | cut -c3-)"
+done
+SH
+  chmod +x "$T/lossy-archive.git/hooks/post-receive"
+  printf 'alpha %s\n* %s\n' "$T/lossy-archive.git" "$T/shared-archive.git" > "$RH/config/archive-remotes"
+  reconcile run
+  has 'reconcile: an archive missing an object is refused before release' "$RECON" "refused c-ship: archive ref refs/heads/fm-archive/c-ship at $T/lossy-archive.git does not hold $c_sha"
+  check 'reconcile: the unverified ship is not torn down' "$(logged teardown | grep -c '^c-ship$') $(present "$RH/state/c-ship.meta")" '0 present'
+
+  # Round 4: a verified archive releases the stopped ship; a failed fetch-back keeps another; an owner
+  # that appears under the reconcile lease keeps an unowned copy uncleaned.
+  e_wt=$(slot_add alpha 9) && local e_sha && e_sha=$(local_commit "$e_wt" 'e feature') || { bad 'reconcile: run E copy'; return; }
+  task_meta e-ship alpha "$e_wt" ship e-s
+  se="$RH/data/run-e/workflow.json"
+  ship_run "$bd" "$se" e-ship e-s "$base_a" "$e_sha" && "$W" next "$bd" "$se" --stop --reason 'closed by the captain' >/dev/null
+  git -C "$RH/projects/alpha" update-ref refs/remotes/fm-archive/fm-archive/e-ship/blocker "$base_a"
+  late_wt=$(slot_add alpha 5) && printf 'late\n' > "$late_wt/late.txt"
   cat > "$TH/after-lease" <<SH
 #!/bin/bash
-printf 'worktree=%s\nkind=ship\n' "$late_wt" > "$RH/state/late-owner.meta"
+printf 'worktree=%s\nkind=ship\nspawn_gen=late-s\n' "$late_wt" > "$RH/state/late-owner.meta"
 SH
   chmod +x "$TH/after-lease"
+  printf '* %s\n' "$T/shared-archive.git" > "$RH/config/archive-remotes"
   reconcile run
+  has 'reconcile: the stopped ship head is archived under its task' "$RECON" "archived c-ship: $T/shared-archive.git refs/heads/fm-archive/c-ship=$c_sha"
+  check 'reconcile: the archive ref holds the exact ship head' "$(git --git-dir="$T/shared-archive.git" rev-parse refs/heads/fm-archive/c-ship)" "$c_sha"
+  has 'reconcile: the verified stopped ship is torn down' "$RECON" 'teardown c-ship: done'
+  check 'reconcile: the stopped run leaves no copy in the pool' "$(slot_status alpha 6)" available
+  check 'reconcile: the carried head is available from the archive remote' \
+    "$(git -C "$RH/projects/alpha" rev-parse refs/remotes/fm-archive/fm-archive/c-ship)" "$c_sha"
+  has 'reconcile: a failed fetch-back is refused' "$RECON" 'refused e-ship: cannot fetch refs/heads/fm-archive/e-ship back'
+  check 'reconcile: the ship whose fetch-back failed is not torn down' "$(logged teardown | grep -c '^e-ship$') $(present "$RH/state/e-ship.meta")" '0 present'
   has 'reconcile: ownership is confirmed again under the lease' "$RECON" "refused $late_wt: task late-owner claimed it before cleanup"
   check 'reconcile: the late-owned copy is not cleaned' "$(cat "$late_wt/late.txt")" late
   rm -f "$TH/after-lease" "$RH/state/late-owner.meta"
 
-  # The merge-pending run keeps no copy and reopens from the carried head, which the archive holds.
-  "$W" next "$wfd/build-deliver.json" "$sa" --reopen --reason 'conflict with main' > "$T/reopen.json"
-  check 'reconcile: the reopened ship launches fresh' "$(jq -r '.assignment.next + " " + (.assignment.worker // "none")' "$T/reopen.json")" 'launch none'
-  has 'reconcile: the reopened ship starts at the archived head' "$(jq -r .spec "$T/reopen.json")" "git checkout -b \"\$1\" $ship_sha --"
-  check 'reconcile: the carried head is available from the archive remote' \
-    "$(git -C "$RH/projects/alpha" fetch -q fm-archive && git -C "$RH/projects/alpha" cat-file -t "$ship_sha")" commit
-  reconcile archive-remote alpha
+  # Round 5: a copy whose content changes after its archive, under the reconcile lease, is not cleaned.
+  changed_wt=$(slot_add alpha 7) && printf 'first\n' > "$changed_wt/first.txt"
+  cat > "$TH/after-lease" <<SH
+#!/bin/bash
+[ -e "$changed_wt/first.txt" ] && printf 'arrived late\n' > "$changed_wt/late-write.txt"
+SH
+  chmod +x "$TH/after-lease"
+  reconcile run
+  has 'reconcile: content written after the archive is refused' "$RECON" "refused $changed_wt: it changed after the archive"
+  check 'reconcile: the changed copy keeps both files' "$(cat "$changed_wt/first.txt") $(cat "$changed_wt/late-write.txt")" 'first arrived late'
+  rm -f "$TH/after-lease"
+
+  # Archive identity: origin under any spelling, alias or push URL is never an archive, checked before a push.
+  local guard_wt
+  guard_wt=$(slot_add alpha 8) && printf 'guard\n' > "$guard_wt/guard.txt"
+  git -C "$RH/projects/alpha" config url."$T/origins/alpha.git".insteadOf qa-arch:
+  printf 'alpha qa-arch:\n' > "$RH/config/archive-remotes"
+  reconcile run
+  has 'reconcile: an alias that resolves to origin is refused' "$RECON" "refused $guard_wt: archive remote qa-arch: is origin"
+  check 'reconcile: nothing was pushed onto origin' "$(git --git-dir="$T/origins/alpha.git" for-each-ref refs/heads/fm-archive | wc -l | tr -d ' ')" 0
+  git -C "$RH/projects/beta-svc" remote set-url --push origin "$T/push-target.git"
+  printf 'beta-svc %s\n' "$T/push-target.git" > "$RH/config/archive-remotes"
+  reconcile archive-remote beta-svc
+  check 'reconcile: origin push URL as archive exits 1' "$RRC" 1
+  has 'reconcile: origin push URL as archive is refused' "$RECON" 'is origin; origin is never an archive'
+  git -C "$RH/projects/beta-svc" config --unset remote.origin.pushurl
+  git -C "$RH/projects/beta-svc" remote set-url origin https://Example.invalid/org/beta-svc.git
+  local spelling
+  for spelling in ssh://git@example.invalid/org/beta-svc git@example.invalid:org/beta-svc.git https://example.invalid/org/beta-svc/; do
+    printf 'beta-svc %s\n' "$spelling" > "$RH/config/archive-remotes"
+    reconcile archive-remote beta-svc
+    check "reconcile: origin spelled $spelling is refused" "$RRC" 1
+  done
+  printf 'beta-svc %s\n' "$T/shared-archive.git" > "$RH/config/archive-remotes"
+  reconcile archive-remote beta-svc
   check 'reconcile: archive-remote prints the configured shared remote' "$RECON" "$T/shared-archive.git"
-  local pending; pending=$(jq -r '.[] | .path' "$TH/slots.json" | while read -r p; do
-    [ "$(cd "$p" && git status --porcelain --untracked-files=all)" ] && echo "$p"; done | sort | tr '\n' ' ')
-  check 'reconcile: only preserved work, refused copies and live tasks still hold a dirty copy' "$pending" \
-    "$(printf '%s\n' "$kept_wt" "$busy_wt" "$race_wt" "$bad_wt" "$owned_wt" "$late_wt" | sort | tr '\n' ' ')"
+
+  # The merge-pending run reopens from the carried head with a fresh ship.
+  "$W" next "$bd" "$sa" --reopen --reason 'conflict with main' > "$T/reopen.json"
+  check 'reconcile: the reopened ship launches fresh' "$(jq -r '.assignment.next + " " + (.assignment.worker // "none")' "$T/reopen.json")" 'launch none'
+  has 'reconcile: the reopened ship starts at the carried head' "$(jq -r .spec "$T/reopen.json")" "git checkout -b \"\$1\" $a_sha --"
 }

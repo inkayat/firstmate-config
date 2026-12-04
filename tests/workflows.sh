@@ -378,12 +378,14 @@ lifecycle_cases() {
   refuse_assignment 'reopening without a reason' 'needs --reason' "$BUILD_DELIVER" "$db" --reopen
   adv "$BUILD_DELIVER" "$db" --outcome done
   check 'lifecycle: delivery completes the run' "$(o .status)" complete
-  check 'lifecycle: every worker of a complete run is released' "$(o '.released | join(" ")')" 'fixture-implementer'
+  check 'lifecycle: a complete run never releases its ship, it lists it as merge pending' \
+    "$(o '[(.released | join(" ")),(.mergePending | join(" "))] | join("/")')" '/fixture-implementer'
   adv "$BUILD_DELIVER" "$db" --reopen --reason 'merge conflict with main'
   check 'lifecycle: reopening returns to the ship step at the carried head with a fresh launch' \
     "$(o '[.status,.step,.iteration,.change.head,.assignment.next,(.assignment.worker // "none"),(.slots | length)] | join(" ")')" \
     'running implement 2 bbbbbbb launch none 0'
-  check 'lifecycle: the torn-down ship stays released after reopening' "$(o '.released | join(" ")')" 'fixture-implementer'
+  check 'lifecycle: after reopening, the old ship is neither released nor merge pending' \
+    "$(o '[(.released | join(" ")),(.mergePending | join(" "))] | join("/")')" '/'
   has 'lifecycle: the reopened ship is told why' "$(o .spec)" 'merge conflict with main'
   has 'lifecycle: the reopened ship branches at the carried head' "$(o .spec)" 'git checkout -b "$1" bbbbbbb --'
   has 'lifecycle: the reopened ship replaces the Setup branch line' "$(o .shipSetup)" 'Round checkout'
@@ -405,11 +407,19 @@ lifecycle_cases() {
   adv "$BUILD_DELIVER" "$sp" --stop --reason "superseded by $S/other/workflow.json"
   check 'lifecycle: a stopped run is terminal' "$(o .status)" stopped
   has 'lifecycle: the stop reason is shown' "$(o .spec)" "superseded by $S/other/workflow.json"
-  check 'lifecycle: every worker of a stopped run is released' "$(o '.released | join(" ")')" 'stop-impl'
+  check 'lifecycle: every worker of a stopped run is released, the ship included' "$(o '.released | join(" ")')" 'stop-impl'
   check 'lifecycle: a stopped run offers no assignment' "$(o .assignment)" null
   refuse_assignment 'recording on a stopped run' 'the workflow is stopped' "$BUILD_DELIVER" "$sp" --outcome done
   refuse_assignment 'stopping twice' 'only a running run stops' "$BUILD_DELIVER" "$sp" --stop --reason again
   check 'lifecycle: the stop is in the retro log' "$(jq -rc 'select(.event == "stopped") | .detail.reason' "$(dirname "$sp")/retro.jsonl")" "superseded by $S/other/workflow.json"
+
+  # An escalated run waits for the captain: its judges are released, its ship is kept.
+  local es="$S/lifecycle-escalated/workflow.json"
+  st_start "$wf" "$es" 'escalated'
+  st_impl "$wf" "$es" aaaaaaa bbbbbbb
+  st_risk "$wf" "$es" blocked not-required bbbbbbb
+  check 'lifecycle: an escalated run releases its judges only' \
+    "$(o '[.status,(.released | join(" ")),(.mergePending | join(" "))] | join("/")')" 'escalated/fixture-classifier/'
 }
 
 assignment_scope_case() {

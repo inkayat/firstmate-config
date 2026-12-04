@@ -492,6 +492,8 @@ has 'publication proof keeps the missing launcher reason' "$(view .spec)" \
   'lint: NOT_RUN (argv ["fixture-ship-lint"]) (isolated launcher unavailable)'
 OUT=$(next --outcome 'done')
 expect 'delivery can be recorded after the guard' .status complete
+OUT=$(next --reopen --reason 'merge conflict after delivery')
+expect 'reopening clears the delivery authorization' '[.status,.step,.deliveryReady,(.deterministic.delivery == null)] | join(" ")' 'running implement false true'
 
 for route in serial serial-security parallel; do
   setup "verifier-$route" fm/ "$route"

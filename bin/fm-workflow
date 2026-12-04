@@ -39,8 +39,9 @@
 #       report; the committing alias keeps its task. A launch never reuses a task or session that
 #       already served this run. After launch, bind its original spawn_gen with --session before
 #       recording. Continuations and work results require that same session and exact round.
-#       `released` lists the tasks that hold no open round of this run: a judge whose round is
-#       recorded, and every task once the run is no longer running.
+#       `released` lists the tasks reconcile may tear down: a judge whose round is recorded or whose
+#       run ended, and a ship only of a closed or stopped run. `mergePending` lists the ships of a
+#       complete run: their merge is pending, and tearing them down would complete the work.
 #       --parallel starts a build-test-review run with a same-head QA/review fork.
 #       While open, claim each fork.members round separately and record its report.
 #         result, verdict, risk step   --report <file>   the outcome is parsed from the final block
@@ -503,16 +504,23 @@ def assignment_for($n):
          session: (if $next == "launch" then null else $slot.session end),
          commits: $commits, next: $next}
     end;
+def all_workers: [.history[].worker, ((.slots // {})[] | .worker)] | map(select(type == "string" and . != "")) | unique;
+# A ship is a task that served an alias whose steps commit.
+def is_ship($w):
+  . as $st
+  | any((.history[] | select(.worker == $w) | $st.definition.steps[.step].role),
+        ((.slots // {}) | to_entries[] | select(.value.worker == $w) | .key);
+        . as $a | $a != null and any($st.definition.steps[]; .role == $a and .commits == true));
+# Tasks reconcile may tear down. A judge once its round is recorded or the run is no longer
+# running; a ship only when the run is closed or stopped: a complete run's ship awaits its
+# merge, an escalated run's ship awaits the captain, and teardown would complete the work.
 def released:
   . as $st
-  | ([.history[].worker, ((.slots // {})[] | .worker)] | map(select(type == "string" and . != "")) | unique) as $all
-  | if .status != "running" then $all
-    else [ $all[] | . as $w
-           | ([($st.slots // {}) | to_entries[] | select(.value.worker == $w)] | first) as $s
-           | select($s == null
-               or ((any($st.definition.steps[]; .role == $s.key and .commits == true) | not)
-                   and ($st | round_recorded($s.value)))) ]
-    end;
+  | [ all_workers[] | . as $w
+      | ([($st.slots // {}) | to_entries[] | select(.value.worker == $w)] | first) as $s
+      | if ($st | is_ship($w)) then select($st.status == "closed" or $st.status == "stopped")
+        else select($st.status != "running" or $s == null or ($st | round_recorded($s.value))) end ];
+def merge_pending: . as $st | if .status == "complete" then [all_workers[] | select(. as $w | $st | is_ship($w))] else [] end;
 def parallel_steps: .definition.parallel.steps;
 def parallel_verifier: . as $st | parallel_steps[1] | $st.definition.steps[.].on.fail;
 def packet_for($n):
@@ -1160,7 +1168,7 @@ fork_view as $fork
     escalation: $st.escalation, spec: $spec,
     assignment: (if $action == "" then $assignment else $assignment + {next: $action} end),
     shipSetup: (if $first_ship then "1. First action: use Round checkout in Firstmate spec to create the task branch; do not create it separately." else null end),
-    slots: $st.slots, branchOwner: $st.branchOwner, released: ($st | released)
+    slots: $st.slots, branchOwner: $st.branchOwner, released: ($st | released), mergePending: ($st | merge_pending)
   } + $fork + (if $st.deterministic == null then {} else {engine:$st.engine, deterministic:$st.deterministic, deliveryReady:$ready} end)
 JQ
 )

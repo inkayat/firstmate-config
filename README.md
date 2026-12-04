@@ -439,8 +439,9 @@ exact head. The state and report snapshots live in the task's data folder
 beside the retro log. Existing engine-2 runs keep their original behavior.
 [`bin/fm-reconcile run`](bin/fm-reconcile), at every session start and after a
 round or run releases a task, tears released tasks down through official
-`fm-teardown.sh` (never forced), archives unpublished ship heads, and archives
-then returns unowned dirty pool copies; see
+`fm-teardown.sh` (never forced) after archiving unpublished ship heads, parks
+merge-pending ships through official `fm-park.sh` (their work stays open), and
+archives then returns unowned dirty pool copies; see
 [policy §8, copies](firstmate/policy/8-workflows-copies.md#reconcile).
 
 Only an explicit per-task `--parallel` on the initial `build-test-review`
