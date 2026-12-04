@@ -836,6 +836,26 @@ topic notes'
   has 'required ship FAIL, ship PASS: the block names the failed mandatory command' "$(view .spec)" \
     'the mandatory command failed on this head: test ["fixture-ship-test"] (ship receipt)'
 
+  # QA-10: a required argv that failed in the fast stage on this head is never hidden by a
+  # ship-stage pass of the same argv. The fast FAIL takes the full path; the ship PASS is BLOCKED.
+  setup required-fast-fail-ship-pass
+  declare_on_main '{"checks":{"test":["fixture-ship-test"]},"shipChecks":{"build":["fixture-build"],"test":["fixture-ship-test"]},"required":{"test":{"argv":["fixture-ship-test"]}}}'
+  pass_to_ship_lag on_main 'unrelated upstream' unrelated.txt 'unrelated upstream'
+  rebase_onto_main
+  stage_runner '{"test":"FAIL"}' '{"test":"PASS"}' fixture-build
+  implement "$MAIN"
+  expect 'required fast FAIL, ship PASS: the fast failure takes the full path' '[.deterministic.tier.row,.step] | join(" ")' '4 classify'
+  classify; verdict "$HEAD"; verdict "$HEAD"
+  expect 'required fast FAIL, ship PASS: ship judges the exact head' .step ship
+  check 'required fast FAIL, ship PASS: the fast failure and the ship pass share the exact argv on this head' \
+    "$(jq -r --arg h "$HEAD" '[.deterministic.checks, .deterministic.shipChecks | select(.head == $h) | .results.test | .status, (.argv | tojson)] | join(" ")' "$S")" \
+    'FAIL ["fixture-ship-test"] PASS ["fixture-ship-test"]'
+  verdict "$HEAD"
+  pass_runner
+  check 'required fast FAIL, ship PASS: the ship PASS is recorded BLOCKED' "$(ship_outcome)" 'escalated ship:blocked'
+  has 'required fast FAIL, ship PASS: the block names the fast failure' "$(view .spec)" \
+    'the mandatory command failed on this head: test ["fixture-ship-test"] (fast receipt)'
+
   # QA-12: a declared but not required ship check failing on the exact head blocks the ship carry.
   setup tier-ship-fail-unrequired
   declare_on_main '{"checks":{"test":["fixture-test"]},"shipChecks":{"build":["fixture-build"],"test":["fixture-ship-test"]},"required":{"test":{"argv":["fixture-ship-test"]}}}'
