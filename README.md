@@ -426,11 +426,12 @@ runs do not use this precheck.
 
 For the code-review workflows, ship never executes candidate commands on the
 host, even when the project requires tests. A check's identity is its exact
-argv, head and any required platform, never its name. Ship uses exact-head
-isolated receipts or, for checks that did not run in isolation, an executed QA
-receipt (`fm-workflow receipt`) whose argv, head and platform match exactly.
-Missing mandatory evidence blocks ship (a contract check without it turns a
-ship PASS into BLOCKED); uncovered advisory checks are `NOT_RUN` with reasons.
+argv, head and any required platform, never its name. A mandatory check of the
+trusted base contract is proven only by an isolated receipt the engine captured
+from the operator's runner on the exact head; otherwise a ship PASS is recorded
+BLOCKED. Other checks that did not run in isolation need an executed QA receipt
+(`fm-workflow receipt`) whose argv, head and platform match exactly; it is
+worker-written supporting evidence. Uncovered advisory checks are `NOT_RUN`.
 
 The engine launches or steers nothing. New repository-bound runs use engine 6,
 in either review mode; engine-5 runs already in flight keep the full

@@ -202,11 +202,12 @@ files. Include both paths in a rename when needed. Example:
 with the exact `argv` that is its identity and an optional `platform` its
 evidence must come from. The label is not the identity: in the example the fast
 `checks.test` (`npm run test:fast`) shares the name `test` but never satisfies
-the mandatory `npm test`. A required argv no runner declares stays pending
-until QA runs it. An invalid map (another key, a non-object value, a missing or
-empty argv, an empty platform) is treated as no contract. No host path,
-installed tool or launcher is ever the source of what a project requires: the
-contract is read only from the trusted base.
+the mandatory `npm test`. Only the isolated runner proves a mandatory check, so
+declare each required argv under `checks` or `shipChecks` too: one no runner
+request carries stays pending and blocks ship. An invalid map (another key, a
+non-object value, a missing or empty argv, an empty platform) is treated as no
+contract. No host path, installed tool or launcher is ever the source of what a
+project requires: the contract is read only from the trusted base.
 
 The deterministic layer runs declared checks only through the approved
 isolated runner, never on the host. A successful rebase with a changed base
@@ -221,7 +222,7 @@ Who runs the tests is separate from the gates that consume the results:
 | Runs the tests | Where | Consumed by |
 | --- | --- | --- |
 | The operator's isolated launcher, when installed | A disposable guest, from a `git archive` of the exact candidate tree, using argv from the trusted base | The rebase tier (mandatory coverage) and ship (receipts) |
-| The QA worker | Its own exact-head checkout, under the versioned project rules and the workflow's QA instructions, each check through `fm-workflow receipt` | QA verdict, then ship (executed QA receipts) |
+| The QA worker | Its own exact-head checkout, under the versioned project rules and the workflow's QA instructions, each check through `fm-workflow receipt` | QA verdict, then ship (worker-recorded QA receipts; never mandatory coverage) |
 | The project's hosted CI | The forge, on the pushed exact head | The merge ask (`--ci passed`) |
 
 The engine itself executes no test. A missing launcher or contract never turns
@@ -234,19 +235,28 @@ project's regular cheap ship commands there (`build`, `lint`, `typecheck`,
 `test`). Ship never executes candidate commands on the host, including on a
 proposed merge, even when the project requires tests. Those requirements call
 for evidence at ship, not a host rerun. Ship prefers approved isolated receipts
-bound to the exact head. For a check that did not run there, including in
-local-only and older workflow runs without isolation, only an executed QA
-receipt counts: `fm-workflow receipt <state> --check <name> -C <checkout> --
-<argv...>` runs the argv in the QA worker's clean checkout, prints its output
-and appends `{mode:"qa", base, head, platform, at, results:{<name>:{status,
-argv, exit, outputDigest}}}` (the ship receipt shape) to
-`<state>.receipts.jsonl`. It matches a check only by exact argv, head and any
-required platform; a check named in report prose, a same-named check with
-other argv, a stale head or another platform does not count, and a QA receipt
-does not override an isolated FAIL. On a repository-bound run the engine
-records a ship `PASS` as `BLOCKED` (`MANDATORY-1`, routed to the captain)
-while any check of the trusted base's `required` contract lacks such a passing
-record on the exact head. Otherwise missing mandatory evidence blocks ship; an
+bound to the exact head.
+
+Provenance decides what can prove a mandatory check. The engine itself runs the
+operator's launcher and writes its stdout into the state (`shipChecks`, the fast
+`checks`); only those receipts cover a check of the trusted base's `required`
+contract. On a repository-bound run the engine records a ship `PASS` as
+`BLOCKED` (`MANDATORY-1`, routed to the captain) while any contract check lacks
+a passing isolated receipt of its exact argv on the exact head (and platform),
+or any stage failed that argv there, whatever the QA worker recorded.
+
+For other checks that did not run in isolation, including in local-only and
+older workflow runs, the QA stamp is an executed record, not a name:
+`fm-workflow receipt <state> --check <name> -C <checkout> -- <argv...>` runs
+the argv in the QA worker's clean checkout, prints its output and appends
+`{mode:"qa", base, head, platform, at, results:{<name>:{status, argv, exit,
+outputDigest}}}` (the ship receipt shape) to `<state>.receipts.jsonl`. Ship
+matches it only by exact argv, head and any required platform; a check named in
+report prose, a same-named check with other argv, a stale head or another
+platform does not count, and a QA receipt does not override an isolated FAIL.
+These records are worker-written: any process that can write the task data
+folder can add a line of the same shape, so they are supporting evidence and
+never mandatory coverage. Missing mandatory evidence blocks ship; an
 uncovered advisory check is `NOT_RUN` with its reason, not a pass and not by
 itself a blocker. This does not change independent QA's execution instructions,
 including authorized host runs. The conflict guard on repository-bound runs,

@@ -971,20 +971,20 @@ JQ
 # The object `next` prints. $handoff is bin/fm-role-handoff's output for the
 # current step's role ("" for a step without a role); $roleName its role.
 JQ_VIEW=$(cat <<'JQ'
-# Executed QA records on this head, matched like any receipt: by argv, head and platform.
+# Worker-recorded QA receipts on this head: structured, never provenance for a mandatory check.
 def qa_receipts_text($st; $qa):
   receipt_runs($qa; $st.change.head) as $runs
-  | if $runs == [] then "Executed QA receipts on this head: none."
-    else "Executed QA receipts on this head (fm-workflow receipt):\n"
+  | if $runs == [] then "Worker-recorded QA receipts on this head: none."
+    else "Worker-recorded QA receipts on this head (fm-workflow receipt; supporting evidence, never mandatory coverage):\n"
       + ([$runs[] | "- \(.check) \(.argv | tojson) on \(.platform // "an unknown platform"): \(.status)"] | join("\n")) end;
-def mandatory_text($st; $qa):
+def mandatory_text($st):
   ($st.deterministic.required // null) as $r
   | if $r == null then ""
     elif $r.checks == null then "\n\nMandatory checks: \($r.reason)."
-    else "\n\nMandatory checks (trusted base .firstmate/precheck.json required; identity is the exact argv, this exact head and any required platform, never the name):\n"
-      + ([mandatory_coverage($r; receipt_runs([$st.deterministic.shipChecks] + $qa; $st.change.head))[]
+    else "\n\nMandatory checks (trusted base .firstmate/precheck.json required; identity is the exact argv, this exact head and any required platform, never the name; only isolated receipts the engine captured from the runner count):\n"
+      + ([mandatory_coverage($r; receipt_runs($st | runner_receipts; $st.change.head))[]
           | "- \(coverage_line): \(.status)"
-            + (if .kind then " (\(.kind) record)" elif .failedIn then " (failed in the \(.failedIn | join(" and ")) record)" else "" end)] | join("\n"))
+            + (if .kind then " (\(.kind) receipt)" elif .failedIn then " (failed in the \(.failedIn | join(" and ")) receipt)" else "" end)] | join("\n"))
       + "\nA ship PASS while any mandatory check is not satisfied is recorded BLOCKED."
     end;
 def approvals_text($st):
@@ -1126,13 +1126,14 @@ fork_view as $fork
 | (if $ship_check_policy then
       "\n\nShip check policy: Do not run candidate commands on the host, including on a proposed merge, even when the project requires tests."
       + " Apply trusted base rules and task acceptance to determine which checks require evidence. Prefer approved isolated deterministic receipts for this exact head."
-      + " A check's identity is its exact argv, the exact head and, when it requires one, its platform, never its name. Where a check did not run in isolation, accept only an executed QA receipt (recorded by fm-workflow receipt) whose argv, head and required platform match exactly; a same-named check with other argv, another head or another platform, and a check named only in report prose, do not count. A QA receipt does not replace an isolated FAIL."
+      + " A check's identity is its exact argv, the exact head and, when it requires one, its platform, never its name. A mandatory check of the trusted base contract (.firstmate/precheck.json required) is covered only by an isolated receipt the engine captured from the operator's runner on this exact head; a worker-written record never covers it, even of a command that really ran."
+      + " For any other check that did not run in isolation, accept only an executed QA receipt (recorded by fm-workflow receipt) whose argv, head and required platform match exactly, as worker-recorded evidence; a same-named check with other argv, another head or another platform, and a check named only in report prose, do not count. A QA receipt does not replace an isolated FAIL."
       + " If evidence for a mandatory check is missing, report BLOCKED and name what is missing. Mark an uncovered advisory check NOT_RUN with the reason; it is not a pass and does not by itself block delivery.\n\n"
-      + qa_receipts_text($st; $qaReceipts) + mandatory_text($st; $qaReceipts)
+      + qa_receipts_text($st; $qaReceipts) + mandatory_text($st)
    else "" end) as $ship_check_note
 | (if any($d.steps[] | .input[]?; .from == "report" and .name == "qa-report" and .step == $st.current) then
       "\n\nCheck evidence: run every check you report through `\($engine) receipt \($statePath | @sh) --check <name> -C <your exact-head checkout> -- <argv...>`."
-      + " It runs that exact argv, prints its output and records argv, head, platform, exit code and an output digest. Ship accepts only these executed records, matched by exact argv, head and any required platform; a check named in report prose is not evidence."
+      + " It runs that exact argv, prints its output and records argv, head, platform, exit code and an output digest: your structured QA stamp. A check named in report prose is not evidence. Checks of the trusted base mandatory contract are proven only by the operator's isolated runner; your record supports them but never covers them."
    else "" end) as $qa_note
 | (if $st | special_ship then
       "\n\nAn independent ship check that ran and failed follows the normal ship verdict rules.\n" + ship_checks_text($st)
@@ -1502,18 +1503,20 @@ abs_path() { # <file>
 }
 
 # A ship PASS on a repository-bound run stands only when every mandatory check
-# of the trusted base contract has a passing executed record of its exact argv
-# on this head, from its platform when one is required; otherwise it is BLOCKED.
+# of the trusted base contract has a passing isolated receipt of its exact argv
+# on this head, from its platform when one is required, as the engine captured
+# it from the operator's runner; otherwise it is BLOCKED. Worker-written
+# records (fm-workflow receipt) never count: anything can write that file.
 JQ_MANDATORY=$(cat <<'JQ'
 .definition.steps[$cur].on.pass as $to
 | if $ev.outcome != "pass" or ($to | type) != "string" or .definition.steps[$to].kind != "deliver"
      or (.deterministic.required.checks // null) == null then $ev
-  else [mandatory_coverage(.deterministic.required; receipt_runs([.deterministic.shipChecks] + $qa; .change.head))[]
+  else [mandatory_coverage(.deterministic.required; receipt_runs(runner_receipts; .change.head))[]
         | select(.status != "satisfied")] as $open
   | if $open == [] then $ev
     else [$open[] | select(.status == "pending") | coverage_line] as $pending
-    | [$open[] | select(.status == "failed") | coverage_line + " (\(.failedIn | join(" and ")) record)"] as $failed
-    | ([(if $pending == [] then empty else "no exact-head record of the mandatory command: " + ($pending | join("; ")) end),
+    | [$open[] | select(.status == "failed") | coverage_line + " (\(.failedIn | join(" and ")) receipt)"] as $failed
+    | ([(if $pending == [] then empty else "no isolated exact-head receipt of the mandatory command: " + ($pending | join("; ")) end),
         (if $failed == [] then empty else "the mandatory command failed on this head: " + ($failed | join("; ")) end)] | join("; ")
        + "; a same-named check with other argv, another head or another platform never stands in") as $why
     | $ev + {outcome: "blocked", workerFailure: "ship PASS recorded BLOCKED: \($why)", reason: $why,
@@ -1767,7 +1770,7 @@ EOF
     ev=$(jq -n --arg o "$outcome" --arg r "$rep" --arg why "$reason" --argjson p "$parsed" --arg worker "$worker" --arg session "$session" \
       '{outcome: (if $o == "" then null else $o end), report: (if $r == "" then null else $r end), reason: (if $why == "" then null else $why end), parsed: $p, worker: $worker, session: $session}')
     if [ "$active" = true ] && [ "$outcome" = pass ]; then
-      ev=$(jq --argjson ev "$ev" --argjson qa "$(precheck_qa_receipts "$state")" --arg cur "$cur" \
+      ev=$(jq --argjson ev "$ev" --arg cur "$cur" \
         "$PRECHECK_JQ_COVERAGE $JQ_MANDATORY" "$state") || die 'cannot check mandatory evidence'
     fi
     local at

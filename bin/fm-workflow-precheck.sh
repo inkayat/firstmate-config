@@ -75,13 +75,17 @@ precheck_required() { # <object-only git dir> <trusted base>
     || printf '%s\n' '{"reason":"the trusted base mandatory-check declaration (.firstmate/precheck.json required) is invalid"}'
 }
 
-# Mandatory coverage over executed records. Isolated receipts (fast, ship) and
-# QA receipts written by `fm-workflow receipt` share one shape:
+# Mandatory coverage over executed records, all of one shape:
 # {mode, base, head, platform?, results:{<name>:{status, argv, ...}}}. A record
 # matches a mandatory check only by exact argv, the exact head and, when the
 # contract names one, the platform: a same-named check with other argv never
 # stands in. Any FAIL of the exact argv on the head marks the check failed.
+# Provenance: only runner_receipts, the isolated runner output the engine itself
+# captured into the state, may cover a mandatory check. Worker-written QA
+# receipts (fm-workflow receipt) are supporting evidence: the file they live in
+# is writable by anything, so a matching shape proves nothing about who ran what.
 PRECHECK_JQ_COVERAGE='
+def runner_receipts: [.deterministic.shipChecks, .deterministic.checks];
 def receipt_runs($receipts; $head):
   [$receipts[] | select(. != null and .head == $head)
    | (if .mode == "ship" or .mode == "qa" then .mode else "fast" end) as $kind
@@ -102,7 +106,7 @@ def mandatory_coverage($required; $runs):
 def coverage_line: "\(.check) \(.argv | tojson)" + (if .platform then " on platform \(.platform)" else "" end);
 '
 
-# The executed QA records beside the state file (fm-workflow receipt), as one array.
+# The worker-recorded QA receipts beside the state file (fm-workflow receipt), as one array.
 precheck_qa_receipts() { # <state-file>
   if [ -f "$1.receipts.jsonl" ]; then
     jq -cR 'fromjson? | select(type == "object" and .mode == "qa")' "$1.receipts.jsonl" | jq -cs .
