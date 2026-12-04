@@ -3,7 +3,8 @@
 # bin/fm-self-improve-ledger. Sourced, never run; the caller defines die.
 #
 # The ledger is the `improver` records in $FM_HOME/data/retro/misc.jsonl, one per event:
-#   queued       the trigger, at a workflow completion: a request for one improver task
+#   queued       the trigger, at a workflow completion: a request for one improver task, named
+#                by the row's attempt (the task id; its data folder holds the report)
 #   proposed     a done improver report names one [PROP-n] proposal for the pattern
 #   rejected     a tenth-man FAIL verdict naming that proposal, or the Captain; also for the id
 #                of a done report whose own helpers refuted it, so it was never proposed
@@ -49,13 +50,14 @@ si_append() {
 
 # jq definitions. ledger($recs; $c): the pattern's last evidenced state (new, proposed,
 # rejected, merged or ineffective) with its time, proposal and commit; pending is a queue
-# row after it, queuedAt the first such row's time. A merged state's time is its verified
-# commit time (mergedAt), never the time the merge was recorded. Read by the sourcing commands.
+# row after it, queuedAt the first such row's time, attempts their improver task ids. A merged
+# state's time is its verified commit time (mergedAt), never the time the merge was recorded.
+# Read by the sourcing commands.
 # shellcheck disable=SC2034
 SI_JQ='
 def evidenced: (.ts | type) == "number" and (.class | type) == "string" and (.detail | type) == "object"
   and (.detail as $d | .outcome
-    | if . == "queued" then ($d.completion | type) == "string"
+    | if . == "queued" then ($d.completion | type) == "string" and ($d.attempt | type) == "string"
       elif . == "proposed" then ($d.proposal | type == "string" and test("^PROP-[0-9]+$"))
         and ($d.reportSha256 | type == "string" and test("^[0-9a-f]{64}$"))
       elif . == "rejected" then ($d.proposal | type) == "string"
@@ -65,8 +67,8 @@ def evidenced: (.ts | type) == "number" and (.class | type) == "string" and (.de
       elif . == "ineffective" then ($d.proposal | type) == "string"
       else false end);
 def ledger($recs; $c): reduce ($recs[] | select(.event == "improver" and .class == $c and evidenced)) as $r
-  ({state: "new", pending: false};
-   if $r.outcome == "queued" then .pending = true | .queuedAt = (.queuedAt // $r.ts)
-   else {state: $r.outcome, ts: (if $r.outcome == "merged" then $r.detail.mergedAt else $r.ts end), pending: false,
+  ({state: "new", pending: false, attempts: []};
+   if $r.outcome == "queued" then .pending = true | .queuedAt = (.queuedAt // $r.ts) | .attempts += [$r.detail.attempt]
+   else {state: $r.outcome, ts: (if $r.outcome == "merged" then $r.detail.mergedAt else $r.ts end), pending: false, attempts: [],
          proposal: $r.detail.proposal, commit: $r.detail.commit} end);
 '

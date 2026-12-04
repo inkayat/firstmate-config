@@ -32,6 +32,12 @@ rows() { # <home> <outcome>: improver rows with that outcome
 }
 queued() { rows "$1" queued; }
 misc() { cat "$1/data/retro/misc.jsonl" 2>/dev/null; }
+attempt() { # <home> <class>: the improver task the class's latest queue row opened
+  jq -sr --arg c "$2" '[.[] | select(.event == "improver" and .outcome == "queued" and .class == $c)] | last | .detail.attempt' "$1/data/retro/misc.jsonl"
+}
+into() { # <home> <task> <file>: the report saved in that improver task's data folder; prints its path
+  mkdir -p "$1/data/$2" && cp "$3" "$1/data/$2/" && printf '%s/data/%s/%s' "$1" "$2" "$(basename "$3")"
+}
 # report <file> <status line> [header]...: an improver report as its role defines it; each
 # header is a proposal in the prose and an entry of the final proposals block, which one
 # tenth-man helper of three refuted (it survives)
@@ -78,9 +84,10 @@ has 'the trigger names the command it ran' "$OUT" 'fm-retro propose --min-cases 
 has 'a new class proposal is queued with its tasks' "$OUT" 'queued: class stale-verdict (tasks t1, t2)'
 lacks 'a queued run does not say nothing queued' "$OUT" 'nothing queued'
 check 'one queue row was written' "$(queued "$H")" 1
-check 'the queue row carries the pattern, the source completion and the scope' \
-  "$(jq -r 'select(.event == "improver") | [.outcome, .class, .detail.source, .detail.completion, (.detail.tasks | join(",")), .detail.minCases] | join("|")' "$H/data/retro/misc.jsonl")" \
-  'queued|stale-verdict|t2|t2#2|t1,t2|2'
+check 'the queue row carries the pattern, the source completion, the scope and its improver task' \
+  "$(jq -r 'select(.event == "improver") | [.outcome, .class, .detail.source, .detail.completion, (.detail.tasks | join(",")), .detail.minCases, .detail.attempt] | join("|")' "$H/data/retro/misc.jsonl")" \
+  'queued|stale-verdict|t2|t2#2|t1,t2|2|improve-stale-verdict-1'
+has 'the queued line names the improver task to open' "$OUT" '; improver task improve-stale-verdict-1'
 [ ! -e "$H/data/.improver-trigger.lock" ] && ok 'the trigger releases its lock' || bad 'the trigger left its lock behind'
 
 # --- 3. replay and re-evaluation: the same completion never queues twice; an improver run that
@@ -156,6 +163,9 @@ FM_HOME="$H" run "$LED" proposed stale-verdict --report "$T/imp-tail.md"
 check 'text after the proposals block records nothing' "$RC" 1
 check 'refused proposals wrote nothing' "$(misc "$H")" "$snap"
 FM_HOME="$H" run "$LED" proposed stale-verdict --report "$T/imp-ok.md"
+check 'a report outside an improver task folder records nothing' "$RC" 1
+has 'the refusal names the attempt folders' "$OUT" 'not in the data folder of an improver task opened for the current queue rows'
+FM_HOME="$H" run "$LED" proposed stale-verdict --report "$(into "$H" improve-stale-verdict-1 "$T/imp-ok.md")"
 check 'a done report proposing the queued pattern is recorded' "$RC" 0
 has 'the ledger names the proposal' "$OUT" 'proposed: class stale-verdict [PROP-1]'
 check 'the proposed row binds the proposal id to the report digest' \
@@ -223,17 +233,17 @@ check 'the requeue names its new cases' "$(jq -sr '[.[] | select(.outcome == "qu
 FM_HOME="$H" run "$LED" proposed stale-verdict --report "$T/imp-ok.md"
 check 'an earlier cycle report cannot propose again' "$RC" 1
 has 'the replay refusal names the report' "$OUT" 'already recorded'
-# a duplicate improver task of the earlier cycle left an unrecorded report: not this attempt's
+# a duplicate improver task opened for an earlier cycle's queue row finishes after the requeue
 report "$T/imp-dup.md" 'status: done' '[PROP-1] class stale-verdict'
 { head -n 1 "$T/imp-dup.md"; printf '\nDuplicate task.\n'; tail -n +2 "$T/imp-dup.md"; } > "$T/imp-dup.tmp" && mv "$T/imp-dup.tmp" "$T/imp-dup.md"
-touch -t 202001010000 "$T/imp-dup.md"
-FM_HOME="$H" run "$LED" proposed stale-verdict --report "$T/imp-dup.md"
-check "an earlier cycle's unrecorded report does not propose the requeued pattern" "$RC" 1
-has 'the earlier-cycle refusal names the queue row' "$OUT" "$T/imp-dup.md predates the queue row"
+DUP=$(into "$H" improve-stale-verdict-2 "$T/imp-dup.md")
+FM_HOME="$H" run "$LED" proposed stale-verdict --report "$DUP"
+check "an earlier cycle's improver task does not propose the requeued pattern" "$RC" 1
+has 'the earlier-cycle refusal names the current improver task' "$OUT" "(improve-stale-verdict-4)"
 # the next attempt reuses the positional id [PROP-1]
 report "$T/imp-2.md" 'status: done' '[PROP-1] class stale-verdict'
 { head -n 1 "$T/imp-2.md"; printf '\nSecond attempt.\n'; tail -n +2 "$T/imp-2.md"; } > "$T/imp-2.tmp" && mv "$T/imp-2.tmp" "$T/imp-2.md"
-FM_HOME="$H" run "$LED" proposed stale-verdict --report "$T/imp-2.md"
+FM_HOME="$H" run "$LED" proposed stale-verdict --report "$(into "$H" "$(attempt "$H" stale-verdict)" "$T/imp-2.md")"
 check 'a fresh report proposes the requeued pattern' "$RC" 0
 FM_HOME="$H" run "$LED" rejected stale-verdict --by tenth-man --verdict "$T/tm-left.md"
 check 'an unrecorded FAIL from an earlier attempt does not reject the new proposal' "$RC" 1
@@ -264,6 +274,7 @@ refuted() { # <file> <status line>: a report whose one thin-check entry 2 of 3 h
     "$1" > "$1.tmp" && mv "$1.tmp" "$1"
 }
 refuted "$T/ref-1.md" 'status: done'
+R1=$(into "$Q" improve-thin-check-1 "$T/ref-1.md")
 refuted "$T/ref-blocked.md" 'status: blocked'
 report "$T/ref-survived.md" 'status: done' '[PROP-3] class thin-check'
 report "$T/ref-noid.md" 'status: done'
@@ -287,27 +298,24 @@ has 'the id-less refusal names the missing id' "$OUT" 'no proposal id for class 
 FM_HOME="$Q" run "$LED" rejected thin-check --by captain --reason 'survived' --report "$T/ref-survived.md"
 check 'a surviving proposal is proposed first, not rejected from its report' "$RC" 1
 has 'the survivor refusal names the refutation count' "$OUT" '1 of 3 tenth-man helpers refuted [PROP-3] class thin-check'
-FM_HOME="$Q" run "$LED" rejected thin-check --by tenth-man --verdict "$T/rtm-pass.md" --report "$T/ref-1.md"
+FM_HOME="$Q" run "$LED" rejected thin-check --by tenth-man --verdict "$T/rtm-pass.md" --report "$R1"
 check 'a tenth-man PASS does not reject the refuted id' "$RC" 1
-FM_HOME="$Q" run "$LED" rejected thin-check --by tenth-man --verdict "$T/rtm-other.md" --report "$T/ref-1.md"
+FM_HOME="$Q" run "$LED" rejected thin-check --by tenth-man --verdict "$T/rtm-other.md" --report "$R1"
 check 'a FAIL on another id does not reject it' "$RC" 1
 has 'the other-id refusal names the reported proposal' "$OUT" 'does not name the pending proposal [PROP-3] class thin-check'
-FM_HOME="$Q" run "$LED" rejected thin-check --by tenth-man --verdict "$T/rtm-old.md" --report "$T/ref-1.md"
+FM_HOME="$Q" run "$LED" rejected thin-check --by tenth-man --verdict "$T/rtm-old.md" --report "$R1"
 check 'a FAIL older than the queue row is stale' "$RC" 1
 has 'the stale refusal names the queue row' "$OUT" 'predates the queue row'
-FM_HOME="$Q" run "$LED" rejected thin-check --by tenth-man --verdict "$T/ref-1.md" --report "$T/ref-1.md"
+FM_HOME="$Q" run "$LED" rejected thin-check --by tenth-man --verdict "$R1" --report "$R1"
 check 'the improver report is not its own tenth-man evidence' "$RC" 1
-refuted "$T/ref-old.md" 'status: done'
-{ head -n 1 "$T/ref-old.md"; printf '\nEarlier cycle.\n'; tail -n +2 "$T/ref-old.md"; } > "$T/ref-old.tmp" && mv "$T/ref-old.tmp" "$T/ref-old.md"
-touch -t 202001010000 "$T/ref-old.md"
-FM_HOME="$Q" run "$LED" rejected thin-check --by captain --reason 'old' --report "$T/ref-old.md"
-check 'a refuted report older than the queue row is not this attempt' "$RC" 1
-has 'the old-report refusal names the queue row' "$OUT" "$T/ref-old.md predates the queue row"
+FM_HOME="$Q" run "$LED" rejected thin-check --by captain --reason 'elsewhere' --report "$T/ref-1.md"
+check 'a refuted report outside its improver task folder is not this attempt' "$RC" 1
+has 'the outside-folder refusal names the improver task' "$OUT" '(improve-thin-check-1)'
 sed 's/{"verdict":"FAIL",/{"verdict":"FAIL","commit":"0123456789abcdef0123456789abcdef01234567",/' "$T/rtm-ok.md" > "$T/rreview.md"
-FM_HOME="$Q" run "$LED" rejected thin-check --by tenth-man --verdict "$T/rreview.md" --report "$T/ref-1.md"
+FM_HOME="$Q" run "$LED" rejected thin-check --by tenth-man --verdict "$T/rreview.md" --report "$R1"
 check 'a FAIL on a change head does not reject the refuted id' "$RC" 1
 check 'refused refutations wrote nothing' "$(misc "$Q")" "$snap"
-FM_HOME="$Q" run "$LED" rejected thin-check --by tenth-man --verdict "$T/rtm-ok.md" --report "$T/ref-1.md"
+FM_HOME="$Q" run "$LED" rejected thin-check --by tenth-man --verdict "$T/rtm-ok.md" --report "$R1"
 check 'a tenth-man FAIL on the refuted id is recorded' "$RC" 0
 has 'the refuted rejection names the id' "$OUT" 'rejected: class thin-check [PROP-3] by tenth-man'
 check 'the rejection binds the id to the report and the verdict' \
@@ -327,7 +335,7 @@ check 'an earlier attempt report cannot reject again' "$RC" 1
 has 'the replay refusal names the report' "$OUT" 'already recorded'
 refuted "$T/ref-2.md" 'status: done'
 { head -n 1 "$T/ref-2.md"; printf '\nSecond attempt.\n'; tail -n +2 "$T/ref-2.md"; } > "$T/ref-2.tmp" && mv "$T/ref-2.tmp" "$T/ref-2.md"
-FM_HOME="$Q" run "$LED" rejected thin-check --by captain --reason 'refuted again' --report "$T/ref-2.md"
+FM_HOME="$Q" run "$LED" rejected thin-check --by captain --reason 'refuted again' --report "$(into "$Q" "$(attempt "$Q" thin-check)" "$T/ref-2.md")"
 check 'the Captain records a fresh refuted attempt' "$RC" 0
 has 'the Captain refutation is recorded' "$OUT" 'rejected: class thin-check [PROP-3] by captain'
 
@@ -338,7 +346,7 @@ log "$M" g1 "$(finding lost-update)" "$COMPLETE"
 log "$M" g2 "$(finding lost-update)" "$COMPLETE"
 FM_HOME="$M" run "$TRIG" g2
 report "$T/imp-m.md" 'status: done' '[PROP-2] class lost-update'
-FM_HOME="$M" run "$LED" proposed lost-update --report "$T/imp-m.md"
+FM_HOME="$M" run "$LED" proposed lost-update --report "$(into "$M" improve-lost-update-1 "$T/imp-m.md")"
 check 'the merge fixture has a pending proposal' "$RC" 0
 # the ledger runs from a configuration checkout cloned from its forge (here a local bare remote)
 O="$T/remotes/config.git"

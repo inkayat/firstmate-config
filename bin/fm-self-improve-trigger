@@ -8,14 +8,16 @@
 # one that recurred after its merge commit's time, marking that proposal `ineffective` (the fix did not
 # work). A proposed pattern is in flight and skipped. A queue row is an `improver` record
 # with outcome `queued` in the misc retro log: a request for one improver task, scoped to
-# that class and those tasks. The same completion never queues a pattern twice. It
-# approves, applies, admits or merges nothing. Proposals other than [PROP-n] class blocks
-# are not queued.
+# that class and those tasks and named by the row's attempt, improve-<class>-<n> (the n-th
+# queue row of the class): the Captain opens the task under that id, and the ledger takes
+# the report only from the data folder of an attempt queued since the last outcome. The
+# same completion never queues a pattern twice. It approves, applies, admits or merges
+# nothing. Proposals other than [PROP-n] class blocks are not queued.
 #
 # Usage:
 #   $FM_CONFIG_ROOT/bin/fm-self-improve-trigger <task-id>
-#       Prints `queued: class <c> (tasks <a>, <b>)` per new row, `skipped: ...` per
-#       proposal not queued, and `nothing queued` when no row was written. Exit 0 also
+#       Prints `queued: class <c> (tasks <a>, <b>); improver task <attempt>` per new row,
+#       `skipped: ...` per proposal not queued, and `nothing queued` when no row was written. Exit 0 also
 #       when nothing is queued, 1 on a refusal (before any write: inside a task session,
 #       task not complete, lock held, a log unreadable, a malformed queue-log line; or
 #       propose or a write failed), 2 on usage.
@@ -65,7 +67,7 @@ printf 'fm-self-improve-trigger: task %s complete; ran fm-retro propose --min-ca
 # fm-retro's order with its case key (a misc revert is revert-<commit>, or
 # revert-rec<read position> without a commit). A case is new after time t when its first
 # backing record is later than t. A row is `skip<TAB>message` or
-# `queue<TAB>class<TAB>tasks<TAB>new cases<TAB>merged proposal<TAB>merged commit` (- when none).
+# `queue<TAB>class<TAB>tasks<TAB>new cases<TAB>merged proposal<TAB>merged commit<TAB>attempt` (- when none).
 rows=$(
   set -o pipefail
   {
@@ -93,7 +95,8 @@ rows=$(
       | ([$cs[] | select(.late) | .k] - [$cs[] | select(.late | not) | .k]) | unique;
     def reopen: 2;
     def skip($m): "skip\t\($m)";
-    def queue($c; $ts; $f; $p; $k): "queue\t\($c)\t\($ts | join(", "))\t\(if $f == [] then "-" else $f | join(",") end)\t\($p)\t\($k)";
+    def queue($c; $ts; $f; $p; $k): "queue\t\($c)\t\($ts | join(", "))\t\(if $f == [] then "-" else $f | join(",") end)\t\($p)\t\($k)\t"
+      + "improve-\($c)-\([$led[] | select(.event == "improver" and .outcome == "queued" and .class == $c)] | length + 1)";
   ($out | split("\n")) as $l
   | range(0; $l | length) as $i
   | ($l[$i] | capture("^\\[(?<n>PROP-[0-9]+)\\] class (?<c>.*)$")) as $h
@@ -116,7 +119,7 @@ rows=$(
 ) || die 'could not read the proposals or the retro logs'
 
 queued=0 seen=$'\n'
-while IFS=$'\t' read -r kind cls tasks fresh prop commit; do
+while IFS=$'\t' read -r kind cls tasks fresh prop commit attempt; do
   case $kind in
     skip) printf '%s\n' "$cls" ;;
     queue)
@@ -126,9 +129,9 @@ while IFS=$'\t' read -r kind cls tasks fresh prop commit; do
         si_append ineffective "$cls" "$(jq -nc --arg p "$prop" --arg c "$commit" --arg f "$fresh" '{proposal: $p, commit: $c, recurrence: ($f | split(","))}')"
         note="; merged [$prop] marked: fix did not work"
       fi
-      si_append queued "$cls" "$(printf '%s' "$tasks" | jq -R -s -c --arg s "$task" --arg comp "$completion" --arg f "$fresh" --argjson min "$MIN" \
-        '{source: $s, completion: $comp, tasks: split(", "), minCases: $min} + (if $f == "-" then {} else {newCases: ($f | split(","))} end)')"
-      printf 'queued: class %s (tasks %s)%s\n' "$cls" "$tasks" "$note"
+      si_append queued "$cls" "$(printf '%s' "$tasks" | jq -R -s -c --arg s "$task" --arg comp "$completion" --arg f "$fresh" --arg a "$attempt" --argjson min "$MIN" \
+        '{source: $s, completion: $comp, tasks: split(", "), minCases: $min, attempt: $a} + (if $f == "-" then {} else {newCases: ($f | split(","))} end)')"
+      printf 'queued: class %s (tasks %s)%s; improver task %s\n' "$cls" "$tasks" "$note" "$attempt"
       queued=$((queued + 1)) seen="$seen$cls"$'\n' ;;
   esac
 done <<< "$rows"

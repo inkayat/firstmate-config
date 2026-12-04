@@ -475,18 +475,19 @@ When a workflow completes, the Captain runs
 (the FirstMate checkout's `bin/` does not have it). It runs
 `fm-retro propose --min-cases 2` and records an `improver` queue row
 for each `[PROP-n]` class proposal whose class and tasks the log backs, at most
-once per completion. Each row asks for one proposals-only improver task. The
+once per completion. Each row asks for one proposals-only improver task and
+names its id (`improve-<class>-<n>`); the report is kept in that task's data folder. The
 improver writes nothing to the ledger: the Captain records each outcome with
 [`$FM_CONFIG_ROOT/bin/fm-self-improve-ledger`](bin/fm-self-improve-ledger), which
 refuses any write from a task session and accepts only verifiable evidence:
 `proposed` from a `status: done` improver report whose final `proposals` block
 has one entry for the class that fewer than 2 of its 3 tenth-man helpers refuted,
-written after the first queue row since the class's last outcome,
+in the data folder of an improver task a queue row named since the class's last outcome,
 `rejected` from a tenth-man FAIL verdict naming that proposal and no commit (a
 QA or review FAIL on the ring PR names its head) and written after
 it was recorded, or the Captain's own reason (with `--report`, for the id of a
-done report entry 2 of its 3 helpers refuted, the report and verdict written
-after that queue row), `merged` from a commit on the
+done report entry 2 of its 3 helpers refuted, the report in such a folder and the
+verdict written after that queue row), `merged` from a commit on the
 forge default branch (`origin/HEAD`, as last fetched) of the configuration
 checkout running it, committed after the proposal, whose message names
 `[PROP-n] class <c>` and the PR's `#<number>`; the caller names neither
