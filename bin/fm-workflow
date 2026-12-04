@@ -509,7 +509,8 @@ def resolve_inputs($st; $step):
         | ($st.deterministic.tier | if .row == 2 and .newHead == $st.change.head and $step.output != "risk"
             and ($d.supplemental | not) and $st.current != .rerunTests then
               . + {testState: (.rerunTests as $t
-                | if any($st.history[]; .step == $t and .commit == $st.change.head and .carried == null and .outcome == "pass") then "passed"
+                | if $t == null then "carried"
+                  elif any($st.history[]; .step == $t and .commit == $st.change.head and .carried == null and .outcome == "pass") then "passed"
                   else "pending" end)}
             else null end) as $scope
         | if $d != null then $d + {name:$i.name, from:"rebase-delta", scope:$scope}
@@ -552,7 +553,7 @@ def render_input:
   elif .from == "rebase-delta" and .unavailable != null then
     "- \(.name): \(.unavailable). Review the full current change \(.newBase)..\(.newHead) on this exact head; its complete patch is at \(.currentDiff). No earlier judgment or comparison narrows this review."
   elif .from == "rebase-delta" and .scope != null then
-    "- \(.name): Deterministic rebase row 2 (\(.scope.oldHead) rebased to \(.scope.newHead)): \(.scope.rationale). Review only how these upstream changes interact with this change, including any resolved document conflict, and judge this exact head; the upstream changes to \(.scope.paths.overlap + .scope.paths.rules | unique | join(", ")) are at \(.scope.overlapDiff). " + ({"passed":"QA ran the tests again on this head and passed", "pending":"QA has not yet passed the test rerun on this head"}[.scope.testState]) + "; classification ran again on this head. Supporting data: range-diff at \(.rangeDiff)" + (if .currentDiff then "; complete current PR patch at \(.currentDiff)." else "." end)
+    "- \(.name): Deterministic rebase row 2 (\(.scope.oldHead) rebased to \(.scope.newHead)): \(.scope.rationale). Review only how these upstream changes interact with this change, including any resolved document conflict, and judge this exact head; the upstream changes to \(.scope.paths.overlap + .scope.paths.rules | unique | join(", ")) are at \(.scope.overlapDiff). " + ({"carried":"QA was carried: exact-head receipts satisfied every mandatory check the trusted base declares", "passed":"QA ran the tests again on this head and passed", "pending":"QA has not yet passed the test rerun on this head"}[.scope.testState]) + "; classification ran again on this head. Supporting data: range-diff at \(.rangeDiff)" + (if .currentDiff then "; complete current PR patch at \(.currentDiff)." else "." end)
   elif .from == "rebase-delta" then
     (if .supplemental then
       "- \(.name): Review the full current change \(.newBase)..\(.newHead) on this exact head. These artifacts are supplemental; they neither narrow the review nor establish prior approval. Pre-rebase comparison: \(.oldBase)..\(.oldHead)."
@@ -1081,7 +1082,19 @@ fork_view as $fork
         else "" end)
     else "" end)
   + ($st.deterministic.tier | if .rerunTests != null and .rerunTests == $st.current and .newHead == $st.change.head then
-      "\n\nDeterministic rebase row \(.row): this is a test-only reentry. Runner declarations are optional and are not the project mandatory test inventory, so no receipt proves complete coverage: run every test the project requires on this exact head and report each check and its result; do not re-judge the rest of the change, whose carried verdicts stand. "
+      ([.mandatory.coverage // [] | .[] | select(.status == "pending")]) as $pending
+      | ([.mandatory.coverage // [] | .[] | select(.status == "satisfied") | .check]) as $satisfied
+      | "\n\nDeterministic rebase row \(.row): this is a test-only reentry; do not re-judge the rest of the change, whose carried verdicts stand. "
+      + (if (.mandatory.coverage // []) == [] then
+          "\(.mandatory.reason // "no mandatory-check contract was read"), so no receipt can prove mandatory coverage: keep the standard QA and CI requirements and run every test the versioned project rules require on this exact head, reporting each check and its result"
+        else
+          "The trusted base declares its mandatory checks (.firstmate/precheck.json required); matching exact-head evidence is still pending for: "
+          + ([$pending[] | .check + (if .argv then " \(.argv | tojson)" else "" end) + (if .platform then " on platform \(.platform)" else "" end)] | join("; "))
+          + ". Run only those on this exact head" + (if any($pending[]; .platform != null) then ", on the required platform," else "" end)
+          + " and report each with its result"
+          + (if $satisfied == [] then "" else "; already satisfied by exact-head receipts: \($satisfied | join(", "))" end)
+        end)
+      + "; report any you cannot run as unverified, never as passed. "
       + (if (.receipts // []) == [] then "No isolated receipt covers this head."
          else "Isolated receipts on this head, supporting evidence only: " + ([.receipts[] | "\(.check) \(.argv | tojson) (\(.kind) receipt \(.status)" + (if .reason then ": \(.reason)" else "" end) + ")"] | join("; ")) + "." end)
     else "" end)) as $risk_delta_note

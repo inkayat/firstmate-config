@@ -42,13 +42,35 @@ precheck_run_checks() ( # <object-only git dir> <source archive> <trusted base> 
   fi
   jq -nc --arg base "$base" --arg head "$head" --argjson checks "$checks" --argjson receipt "$result" \
     --arg why "$unavailable" --arg label "$label" --argjson keys "$keys" '
-    {base:$base, head:$head, eligible: ($checks | length > 0), mode:$label, results:
+    {base:$base, head:$head, eligible: ($checks | length > 0), mode:$label}
+    + (if ($receipt.platform | type) == "string" and $receipt.platform != "" then {platform:$receipt.platform} else {} end)
+    + {results:
       (reduce $keys[] as $k ({};
         .[$k] = (if ($checks | has($k) | not) then
                     {status:"NOT_RUN", reason:(if $why == "invalid base declaration" then $why else "not declared on the base" end)}
                  elif ($receipt[$k] | IN("PASS","FAIL","NOT_RUN")) then {status:$receipt[$k], argv:$checks[$k]}
                  else {status:"NOT_RUN", argv:$checks[$k], reason:$why} end)))}'
 )
+
+# The project's versioned mandatory-check contract: `required` in the trusted
+# base's .firstmate/precheck.json, each a declared check name with an optional
+# platform its evidence must come from. Prints {checks} or {reason}: no host
+# path or installed tool is ever the source of what a project requires.
+precheck_required() { # <object-only git dir> <trusted base>
+  local config
+  config=$(precheck_config "$1" "$2") || config='{}'
+  jq -c '
+    def invalid: {reason:"the trusted base mandatory-check declaration (.firstmate/precheck.json required) is invalid"};
+    if type != "object" or (has("required") | not) then
+      {reason:"the trusted base declares no mandatory checks (.firstmate/precheck.json required)"}
+    else .required
+      | if type == "object" and length > 0 and all(to_entries[];
+            (.key | IN("build", "lint", "typecheck", "test")) and (.value | type == "object")
+            and all(.value | to_entries[]; .key == "platform" and (.value | type == "string" and length > 0)))
+        then {checks:.} else invalid end
+    end' <<<"$config" 2>/dev/null \
+    || printf '%s\n' '{"reason":"the trusted base mandatory-check declaration (.firstmate/precheck.json required) is invalid"}'
+}
 
 # Upstream paths (old base..new base) that the change touches on either side
 # or directly uses. Writes NUL lists to <out>: old-paths, new-paths, selected.
@@ -313,13 +335,15 @@ def gates_pass($head):
 # head's verdicts, unchanged, to the exact new head; they are records of a
 # judgment, not a new one, and always name the head and base actually judged.
 # Row 1 carries classification too; rows 2 and 3 classify again (QA entry then
-# applies precheck_tier_route). QA and ship are never carried: runner
-# declarations are optional, not the project's mandatory-test inventory, so no
-# receipt can prove complete coverage and both judge the exact new head. A
-# missing verdict, an isolated fast-check FAIL or a further target move takes
-# the full path.
-precheck_apply_tier() { # stdin: proposed state; <previous state> <tier> <target tip> <new base> <ship receipt|null>
-  jq --argjson old "$1" --argjson tier "$2" --arg tip "$3" --arg nb "$4" --argjson receipt "$5" "$PRECHECK_JQ_GATES"'
+# applies precheck_tier_route). QA and ship carry only when the project's
+# versioned contract (precheck_required) declares its mandatory checks and an
+# exact-head receipt on the trusted base passes each, on its required platform
+# when one is named. Runner declarations alone are optional, not a mandatory
+# inventory: without that proof QA runs the tests on the exact new head and
+# ship judges it. A missing verdict, an isolated fast-check FAIL or a further
+# target move takes the full path.
+precheck_apply_tier() { # stdin: proposed state; <previous state> <tier> <target tip> <new base> <ship receipt|null> <required>
+  jq --argjson old "$1" --argjson tier "$2" --arg tip "$3" --arg nb "$4" --argjson receipt "$5" --argjson required "$6" "$PRECHECK_JQ_GATES"'
     def demote($why): .rationale = "\($why); the checker proposed row \(.row): \(.rationale)" | .row = 4 | .gates = "full";
     $old.change.head as $oh | $old.change.base as $ob | .change.head as $nh
     | (.deterministic.checks // {} | .head == $nh and any(.results[]?; .status == "FAIL")) as $fast_fail
@@ -328,24 +352,36 @@ precheck_apply_tier() { # stdin: proposed state; <previous state> <tier> <target
         elif $fast_fail then demote("an isolated fast check failed on the rebased head, so independent QA judges it")
         elif $tip != $nb then demote("the target moved to \($tip) during the rebase")
         else . end) as $t
-    # Receipts on this head are supporting evidence for QA, never proof of coverage.
-    | ([[$receipt, .deterministic.checks][] | select(. != null and .head == $nh)
-        | (if .mode == "ship" then "ship" else "fast" end) as $kind | .results | to_entries[]
+    | ([$receipt, .deterministic.checks] | map(select(. != null and .head == $nh and .base == $nb))) as $receipts
+    | ([$receipts[] | (if .mode == "ship" then "ship" else "fast" end) as $kind | .results | to_entries[]
         | select(.value.argv != null) | {kind:$kind, check:.key, status:.value.status, argv:.value.argv}
           + (if .value.reason then {reason:.value.reason} else {} end)]) as $declared
-    | (["review", "verify-review", "security", "verify-security"]) as $judged_later
-    | (if $t.row == 1 then ["classify", "ui-verify"] + $judged_later
-       elif $t.row == 2 then ["ui-verify"]
-       elif $t.row == 3 then ["ui-verify"] + $judged_later
+    # Mandatory coverage: each contract check needs a passing exact-head receipt from its platform.
+    | ([$required.checks // {} | to_entries[] | .key as $k | .value.platform as $p
+        | ([$receipts[] | select(.results[$k].status == "PASS" and .results[$k].argv != null
+              and ($p == null or .platform == $p))] | first) as $hit
+        | {check:$k, argv:([$receipts[].results[$k].argv | select(. != null)] | first)}
+          + (if $p != null then {platform:$p} else {} end)
+          + (if $hit != null then {status:"satisfied", kind:(if $hit.mode == "ship" then "ship" else "fast" end)}
+             else {status:"pending"} end)]) as $coverage
+    | ($required.checks != null and ($coverage | length) > 0 and all($coverage[]; .status == "satisfied")) as $tested
+    | (if $tested then ["qa"] else [] end) as $tests
+    | (["review", "verify-review", "security", "verify-security"] + (if $tested then ["ship"] else [] end)) as $judged_later
+    | (if $t.row == 1 then ["classify"] + $tests + ["ui-verify"] + $judged_later
+       elif $t.row == 2 then $tests + ["ui-verify"]
+       elif $t.row == 3 then $tests + ["ui-verify"] + $judged_later
        else [] end) as $steps
     | ({"1":"rebase/unchanged", "2":"rebase/overlap-review", "3":"rebase/document-conflict"}[$t.row | tostring]) as $record
     | ([ $steps[] as $s | $old.history | to_entries | map(select(.value.step == $s and .value.outcome != "redo")) | last
-         | select(. != null and .value.commit == $oh) ]
+         | select(. != null and .value.commit == $oh and ($s != "ship" or .value.outcome == "pass")) ]
        | sort_by(.key)
        | map(.value + {commit:$nh, base:$nb, carried:{from:(.value.carried.from // $oh), fromBase:(.value.carried.fromBase // $ob),
                                                      row:$t.row, record:$record}})) as $carried
     | .deterministic.tier = ($t
-        + (if $t.row < 4 then {rerunTests:"qa", receipts:$declared} else {} end)
+        + (if $t.row < 4 then {tested:$tested, receipts:$declared,
+             mandatory:({coverage:$coverage} + (if $required.checks != null then {} else {reason:$required.reason} end))}
+             + (if $tested then {} else {rerunTests:"qa"} end)
+           else {} end)
         + (if $t.row == 2 or $t.row == 3 then {previous:($old.attrs | {tier, security, commit})} else {} end))
     | .emit += [{event:"rebase-tier", step:$old.current, run:$old.runs[$old.current], commit:$nh,
                  detail:(.deterministic.tier + {carried:[$carried[].step]})}]
@@ -353,7 +389,8 @@ precheck_apply_tier() { # stdin: proposed state; <previous state> <tier> <target
       elif $t.row == 1 then
         .attrs = ($old.attrs + {commit:$nh, carried:{from:($old.attrs.carried.from // $oh), row:$t.row}})
         | .history += $carried
-        | .runs[.current] -= 1 | .current = "qa" | .runs.qa = ((.runs.qa // 0) + 1)
+        | (if ($tested | not) then "qa" elif any($carried[]; .step == "ship") then .definition.steps.ship.on.pass else "ship" end) as $next
+        | .runs[.current] -= 1 | .current = $next | .runs[$next] = ((.runs[$next] // 0) + 1)
         | .deterministic.shipChecks = $receipt
       else
         .history += $carried
@@ -362,8 +399,9 @@ precheck_apply_tier() { # stdin: proposed state; <previous state> <tier> <target
 }
 
 # At QA entry after a row-2 or row-3 rebase, the fresh classification decides:
-# a higher tier or a newly required security review adds the security judge
-# before ship. QA itself always runs on the new head, so the route stays here.
+# unchanged or lower, the row continues (row 2: the overlap review; row 3: ship
+# or delivery). A higher tier or a newly required security review adds the
+# security judge before ship. Without proven mandatory coverage QA runs here first.
 precheck_tier_route() { # stdin: proposed state at QA entry
   jq "$PRECHECK_JQ_GATES"'
     def rank: if . == null then 3 else ({"low":0, "medium":1, "high":2}[.] // 3) end;
@@ -377,8 +415,12 @@ precheck_tier_route() { # stdin: proposed state at QA entry
              .deterministic.tier.escalated = {from:{tier:$p.tier, security:$p.security}, to:$now}
              | .attrs.security = "required" | .attrs.addedJudges = ["security"]
            else . end)
+        | (if (current_pass("qa"; $h) | not) then .current
+           elif $t.row == 2 then "review" elif $rose then "security"
+           elif current_pass("ship"; $h) then .definition.steps.ship.on.pass else "ship" end) as $next
         | .emit += [{event:"rebase-tier-route", step:.current, run:.runs[.current], commit:$h,
-                     detail:{row:$t.row, rose:$rose, next:.current, from:{tier:$p.tier, security:$p.security}, to:$now}}]
+                     detail:{row:$t.row, rose:$rose, next:$next, from:{tier:$p.tier, security:$p.security}, to:$now}}]
+        | if $next == .current then . else .runs[.current] -= 1 | .current = $next | .runs[$next] = ((.runs[$next] // 0) + 1) end
       end'
 }
 
@@ -408,7 +450,7 @@ precheck_tier_skip() { # stdin: proposed state
 # a delivery available. Holds the existing workflow writer lock through commit.
 precheck_advance() (
   local state=$1 mode=$2 dir=$3 new old step cur report_base head tip target owner branch repo ref work objects format rc
-  local issue='' check='null' tier='null' receipt='null' action
+  local issue='' check='null' tier='null' receipt='null' required='{}' action
   new=$(cat) || return
   old=$(jq -c . "$state") || return
   cur=$(jq -r .current <<<"$old")
@@ -487,6 +529,7 @@ precheck_advance() (
         tier=$(precheck_rebase_tier "$work" "$dir" "$old_base" "$(jq -r .change.head <<<"$old")" "$merge_base" "$head") || return
         if [ "$(jq -r .row <<<"$tier")" != 4 ]; then
           receipt=$(precheck_run_checks "$work" "$work/source.tar" "$merge_base" "$head" shipChecks) || return
+          required=$(precheck_required "$work" "$merge_base")
         fi
       fi
     fi
@@ -540,7 +583,7 @@ precheck_advance() (
     jq --argjson receipt "$check" '.deterministic.shipChecks=$receipt' <<<"$new"
   elif [ "$action" = commit ] && [ -z "$issue" ] && [ "$step" = classify ]; then
     if [ "$tier" != null ]; then
-      new=$(precheck_apply_tier "$old" "$tier" "$tip" "$merge_base" "$receipt" <<<"$new") || return
+      new=$(precheck_apply_tier "$old" "$tier" "$tip" "$merge_base" "$receipt" "$required" <<<"$new") || return
     fi
     precheck_judge_deltas "$work" "$dir" "$new"
   else

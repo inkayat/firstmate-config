@@ -442,6 +442,28 @@ lint_only_runner() {
   printf '%s\n' '#!/bin/sh' 'cat >/dev/null' "printf '%s\\n' '{\"lint\":\"PASS\"}'" > "$runner"
   chmod +x "$runner"
 }
+# Receipts that pass every check and report the guest platform.
+platform_runner() {
+  local runner="$HOME/.local/libexec/firstmate-precheck-vz"
+  printf '%s\n' '#!/bin/sh' 'cat >/dev/null' \
+    "printf '%s\\n' '{\"platform\":\"$1\",\"build\":\"PASS\",\"lint\":\"PASS\",\"typecheck\":\"PASS\",\"test\":\"PASS\"}'" > "$runner"
+  chmod +x "$runner"
+}
+# Replace the project's versioned test contract on main and start the topic from it.
+declare_on_main() {
+  on_main 'versioned test contract' .firstmate/precheck.json "$1"
+  g rebase -q "$MAIN"
+  BASE=$MAIN
+}
+# A row-1 refresh of a fully judged topic under the receipts of the current runner.
+row1_refresh() {
+  pass_to_ship_lag on_main 'unrelated upstream' unrelated.txt 'unrelated upstream'
+  rebase_onto_main
+  "$@"
+  implement "$MAIN"
+  pass_runner
+}
+coverage() { jq -r '.deterministic.tier.mandatory.coverage | map("\(.check):\(.status)") | join(",")' "$S"; }
 # A trusted frozen-core authority on main, under the topic.
 frozen_authority() {
   on_main 'frozen-core authority' firstmate/frozen-core.json \
@@ -656,7 +678,8 @@ topic notes'
   expect 'no runner, row 1: QA reruns on the exact head' \
     '[.deterministic.tier.row,.step,.deterministic.tier.rerunTests] | join(" ")' '1 qa qa'
   check 'no runner, row 1: neither QA nor ship is carried' "$(carried)" 'classify review'
-  has 'no runner, row 1: QA is told to run every required test on this head' "$(view .spec)" 'run every test the project requires on this exact head'
+  has 'no runner, row 1: QA is told to run every required test on this head' "$(view .spec)" \
+    'run every test the versioned project rules require on this exact head'
   lacks 'no runner, row 1: the test rerun is not narrowed to an overlap' "$(view .spec)" 'Review only how'
   verdict "$HEAD"
   expect 'no runner, row 1: a carried review is skipped after the fresh QA pass' .step ship
@@ -666,9 +689,7 @@ topic notes'
 
   # Regression: passing optional lint plus an empty ship receipt cannot skip mandatory tests.
   setup tier-lint-only
-  on_main 'optional runner declares lint only' .firstmate/precheck.json '{"checks":{"lint":["fixture-lint"]}}'
-  g rebase -q "$MAIN"
-  BASE=$MAIN
+  declare_on_main '{"checks":{"lint":["fixture-lint"]}}'
   pass_to_ship_lag on_main 'unrelated upstream' unrelated.txt 'unrelated upstream'
   rebase_onto_main
   lint_only_runner
@@ -679,8 +700,11 @@ topic notes'
     'PASS false fast:lint:PASS'
   expect 'lint only: mandatory tests still run on the exact head' '[.deterministic.tier.row,.step] | join(" ")' '1 qa'
   check 'lint only: neither QA nor ship is carried' "$(carried)" 'classify review'
-  has 'lint only: QA runs every required test, not just the declared runner checks' "$(view .spec)" \
-    'not the project mandatory test inventory, so no receipt proves complete coverage'
+  has 'lint only: without a versioned mandatory declaration no receipt proves coverage' "$(view .spec)" \
+    'the trusted base declares no mandatory checks (.firstmate/precheck.json required), so no receipt can prove mandatory coverage'
+  has 'lint only: unrun required tests are reported unverified, never passed' "$(view .spec)" \
+    'report any you cannot run as unverified, never as passed'
+  check 'lint only: the tier records no mandatory coverage' "$(coverage)" ''
   has 'lint only: the passing lint receipt is supporting evidence only' "$(view .spec)" \
     'supporting evidence only: lint ["fixture-lint"] (fast receipt PASS)'
   verdict "$HEAD"
@@ -689,6 +713,54 @@ topic notes'
   OUT=$(next --prepare-delivery)
   expect 'lint only: delivery waits for both fresh judgments' .deliveryReady true
   has 'lint only: the disclosure reports QA and ship as judged on this head' "$(view .spec)" 'Judged on this head: qa, ship.'
+
+  setup tier-required-met
+  declare_on_main '{"checks":{"test":["fixture-test"]},"shipChecks":{"test":["fixture-ship-test"]},"required":{"test":{}}}'
+  row1_refresh pass_runner
+  expect 'versioned contract met: exact-head evidence for every mandatory check carries QA' \
+    '[.deterministic.tier.row,.deterministic.tier.tested,.step] | join(" ")' '1 true ship'
+  check 'versioned contract met: the mandatory check is satisfied by an exact-head receipt' "$(coverage)" 'test:satisfied'
+  check 'versioned contract met: QA is carried with the other verdicts' "$(carried)" 'classify qa review'
+  verdict "$HEAD"
+  OUT=$(next --prepare-delivery)
+  expect 'versioned contract met: the exact head is prepared' .deliveryReady true
+  has 'versioned contract met: the disclosure names the carried QA' "$(view .spec)" \
+    "Carried from the judged head $OLD, not rerun: classify, qa, review."
+
+  setup tier-required-platform
+  declare_on_main '{"checks":{"test":["fixture-test"]},"required":{"test":{"platform":"linux-arm64"}}}'
+  row1_refresh platform_runner linux-x64
+  expect 'required platform: a receipt from another platform does not satisfy the check' \
+    '[.deterministic.tier.row,.deterministic.tier.tested,.step,.deterministic.checks.platform] | join(" ")' '1 false qa linux-x64'
+  check 'required platform: the mandatory check stays pending' "$(coverage)" 'test:pending'
+  has 'required platform: QA is sent only the pending mandatory check and its platform' "$(view .spec)" \
+    'matching exact-head evidence is still pending for: test ["fixture-test"] on platform linux-arm64'
+  check 'required platform: neither QA nor ship is carried' "$(carried)" 'classify review'
+
+  setup tier-required-platform-met
+  declare_on_main '{"checks":{"test":["fixture-test"]},"required":{"test":{"platform":"linux-arm64"}}}'
+  row1_refresh platform_runner linux-arm64
+  expect 'required platform met: a receipt from the required platform satisfies the check' \
+    '[.deterministic.tier.row,.deterministic.tier.tested,.step] | join(" ")' '1 true ship'
+  check 'required platform met: coverage names the platform it was proved on' \
+    "$(jq -r '.deterministic.tier.mandatory.coverage | map("\(.check):\(.status):\(.platform)") | join(",")' "$S")" 'test:satisfied:linux-arm64'
+
+  setup tier-required-norunner
+  declare_on_main '{"checks":{"test":["fixture-test"]},"required":{"test":{}}}'
+  row1_refresh no_runner
+  expect 'declared contract, no runner: the mandatory check stays pending and QA runs' \
+    '[.deterministic.tier.row,.deterministic.tier.tested,.step] | join(" ")' '1 false qa'
+  check 'declared contract, no runner: coverage is pending, not passed' "$(coverage)" 'test:pending'
+  has 'declared contract, no runner: QA reports what it cannot run as unverified' "$(view .spec)" \
+    'report any you cannot run as unverified, never as passed'
+
+  setup tier-required-invalid
+  declare_on_main '{"checks":{"test":["fixture-test"]},"required":{"test":"yes"}}'
+  row1_refresh pass_runner
+  expect 'invalid contract: a malformed mandatory declaration proves nothing' \
+    '[.deterministic.tier.row,.deterministic.tier.tested,.step] | join(" ")' '1 false qa'
+  has 'invalid contract: QA is told the declaration is invalid' "$(view .spec)" \
+    'mandatory-check declaration (.firstmate/precheck.json required) is invalid'
 
   setup tier-parallel-untested fm/ parallel
   implement "$BASE"
@@ -864,7 +936,7 @@ ten-upstream"
   mkdir -p "$T/tier-retro"
   cp -R "$T/data"/tier-* "$T/tier-retro/"
   has 'retro reports rebase tiers, including checker fallbacks and rises' "$("$FIX_SRC/bin/fm-retro" report --root "$T/tier-retro")" \
-    'rebase tiers: row 1 4, row 2 9, row 3 3, full path 5 (checker fallback 2); classification rose 3'
+    'rebase tiers: row 1 9, row 2 9, row 3 3, full path 5 (checker fallback 2); classification rose 3'
 }
 
 # --- the merge ask: exact head, live target and hosted CI ---------------------

@@ -80,9 +80,9 @@ and fixed rules only; no model takes part. It reads:
 
 | Row | Facts | Gates on the new head |
 | --- | --- | --- |
-| 1 | Empty range-diff; no overlap and no rule-file change | Tests and hosted CI only: QA reruns the tests and ship judges the new head; every other verdict, classification included, is carried (`rebase/unchanged`) |
-| 2 | Upstream touched the change's paths or rule files without conflict: an empty range-diff, or only document conflicts beside such a clean change | Tests and a fresh classification, then a review of the overlap only (`rebase/overlap-review`) |
-| 3 | Only document conflicts were resolved, the patch changed only there, and upstream touched nothing else of the change and no rule file | Tests and a fresh classification, no routine judge; review is carried (`rebase/document-conflict`) |
+| 1 | Empty range-diff; no overlap and no rule-file change | Tests and hosted CI only; every earlier verdict, classification included, is carried (`rebase/unchanged`), QA and ship only with proven mandatory coverage |
+| 2 | Upstream touched the change's paths or rule files without conflict: an empty range-diff, or only document conflicts beside such a clean change | Tests and a fresh classification, then a review of the overlap only; QA is carried only with proven mandatory coverage (`rebase/overlap-review`) |
+| 3 | Only document conflicts were resolved, the patch changed only there, and upstream touched nothing else of the change and no rule file | Tests and a fresh classification, no routine judge; review is carried, and QA and ship only with proven mandatory coverage (`rebase/document-conflict`) |
 | 4 | A code or rule-file conflict was resolved, or a code or rule-file patch changed | The full path: tests, classification, QA and review of the resolution |
 
 The strongest condition wins: any code or rule-file conflict or changed code
@@ -111,15 +111,25 @@ A carried verdict is a record of the original judgment, not a new one: the
 history entry is bound to the exact new head and keeps the original judge,
 run and report under `carried` (`from` and `fromBase`: the head and base the
 judge actually judged, unchanged across repeated carries; `row`; `record`).
-The verification stamp marks it as carried and not rerun. QA and ship are never
-carried: runner declarations in `.firstmate/precheck.json` are optional and are
-not the project's mandatory-test inventory, so no receipt, passing or empty, can
-prove complete coverage. QA reenters for tests only (`rerunTests`): it runs
-alone, never in the parallel review fork, runs every test the project requires
-on the exact new head, and is handed the isolated receipts on that head
-(`receipts`) as supporting evidence only. Judges whose verdicts were carried are
-passed over after its pass, a row-2 reviewer is told QA passed only once it has,
-and ship judges the new head under its own evidence policy. Every test or
+The verification stamp marks it as carried and not rerun.
+
+Mandatory coverage is proved only against the project's versioned contract:
+the `required` map in `.firstmate/precheck.json` at the trusted new base (see
+Trusted declarations). Each named check needs a `PASS` receipt from the
+isolated runner on the exact new head, run with the argv the same base
+declares, and from the named platform when one is given (`mandatory.coverage`).
+Only then are QA and ship carried (`tested`). `checks` and `shipChecks` alone
+are optional runner declarations, not a mandatory inventory: a passing lint
+beside an empty ship receipt proves nothing. Without a contract, with an
+invalid one, or with any mandatory check pending (no runner, `NOT_RUN`, another
+platform), QA reenters for tests only (`rerunTests`). It runs alone, never in
+the parallel review fork, and it is told why: with a contract, only the pending
+checks and their platforms; without one, the standard QA and CI requirements of
+the versioned project rules. Anything it cannot run is reported unverified,
+never passed, and receipts on the head (`receipts`) are supporting evidence
+only. Judges whose verdicts were carried are passed over after its pass, a
+row-2 reviewer is told QA passed only once it has, and ship judges the new head
+under its own evidence policy. Every test or
 CI failure returns to the implementer. For rows 1 and 3 the delivery and the merge ask carry a
 disclosure built from the recorded history of the exact head: the verdicts
 actually carried and the head they were judged on, the judgments made on this
@@ -170,9 +180,21 @@ files. Include both paths in a rename when needed. Example:
     "lint": ["npm", "run", "lint"],
     "test": ["npm", "test"]
   },
+  "required": {
+    "test": {},
+    "build": { "platform": "linux-arm64" }
+  },
   "dependencies": { "src/client.ts": ["src/protocol.ts"] }
 }
 ```
+
+`required` is the project's versioned mandatory-check contract: each key
+(`build`, `lint`, `typecheck`, `test`) is a check the project requires, with an
+optional `platform` its evidence must come from. It names checks declared in
+`checks` or `shipChecks`; a required check no runner can produce stays pending.
+An invalid map (another key, a non-object value, an empty platform) is treated
+as no contract. No host path, installed tool or launcher is ever the source of
+what a project requires: the contract is read only from the trusted base.
 
 The deterministic layer runs declared checks only through the approved
 isolated runner, never on the host. A successful rebase with a changed base
@@ -181,6 +203,18 @@ command ran successfully in the guest;
 `FAIL` means it ran and failed. Undeclared, unstarted, timed-out, and unavailable
 checks are `NOT_RUN`, not pass. All three statuses are reported; `FAIL` and
 `NOT_RUN` are observe-only. Independent QA and review still judge the change.
+
+Who runs the tests is separate from the gates that consume the results:
+
+| Runs the tests | Where | Consumed by |
+| --- | --- | --- |
+| The operator's isolated launcher, when installed | A disposable guest, from a `git archive` of the exact candidate tree, using argv from the trusted base | The rebase tier (mandatory coverage) and ship (receipts) |
+| The QA worker | Its own exact-head checkout, under the versioned project rules and the workflow's QA instructions | QA verdict, then ship (exact-head QA stamp) |
+| The project's hosted CI | The forge, on the pushed exact head | The merge ask (`--ci passed`) |
+
+The engine itself executes no test. A missing launcher or contract never turns
+into a pass: the gate keeps standard QA and CI required and reports the
+uncovered check as unverified.
 
 For repository-bound runs the engine attempts the base's `shipChecks` on
 the exact candidate head through the same isolated runner. Declare the
@@ -234,7 +268,9 @@ is installed at `$HOME/.local/libexec/firstmate-precheck-vz`, observations are
    **five-minute wall-clock cap** including boot, then stop/destroy the guest
    and discard its writable disk. Keep the VM in the launcher process (no
    detached VM), so the host watchdog can bound it too. Return one JSON object
-   on stdout keyed by check name, with `PASS`, `FAIL`, or `NOT_RUN`. Omit
+   on stdout keyed by check name, with `PASS`, `FAIL`, or `NOT_RUN`, plus an
+   optional `platform` string naming the guest platform (matched against a
+   `required` check's platform). Omit
    unfinished checks rather than claiming success. The machine owner must
    verify the VM boundary before deployment; fixture receipts do not verify it.
 
