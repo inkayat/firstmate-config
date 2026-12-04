@@ -220,18 +220,19 @@ the third attempt is let through (recorded escaped), so no gate wedges a run.
 
 ### Self-improvement
 
-`bin/fm-retro` is the loop's whole machinery (bash and jq; no service, no
+`bin/fm-retro` keeps and reads the loop's log (bash and jq; no service, no
 network). The engine appends a record for every finding, confirmation, dropped
 finding, answer, gate result, round cap, escalation, change of direction and
 completion to `retro.jsonl` in the task's data folder, outside every
-repository; `bin/fm-retro record` adds what it cannot see (a reverted PR). `bin/fm-retro report` aggregates
-recurring finding classes per role, rounds-to-pass, the escalation rate and the
-noise rate (findings the verifier dropped or the implementer showed wrong);
-`bin/fm-retro propose` prints PROPOSALS only, for a class seen in two or more
-tasks. The `improver` role turns proposals into a change; it is applied only
-through a normal PR by a worker, approved by a human, never auto-applied and
-never by editing a role from inside a running task. `tests/evals.sh` scores each
-role or workflow change against fixtures of past failure patterns.
+repository; `bin/fm-retro record` adds what it cannot see: a reverted PR, and
+the `route` of every worker launch (section 8, Forcing). `report` aggregates
+recurring classes per role, rounds-to-pass, escalation and noise; `propose`
+prints PROPOSALS only (a class in two or more tasks) and the route prune
+candidates (unused roles, misrouted work). The `improver` role turns proposals
+into a change through a normal PR approved by a human, never auto-applied and
+never by editing a role from inside a running task; the frozen-core policy's
+[application ring](../self-improvement/README.md#application-ring) routes its
+surviving proposals. `tests/evals.sh` scores role or workflow changes.
 
 The [frozen-core policy](../self-improvement/README.md) governs protected and
 unknown changes and the automated gate's enforcement prerequisites. Neither

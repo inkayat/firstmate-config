@@ -10,12 +10,18 @@
 #                   [--commit SHA] [--detail <json object>]
 #       Append one JSON line to $FM_HOME/data/<task>/retro.jsonl (--task absent or "-":
 #       $FM_HOME/data/retro/misc.jsonl). FM_HOME defaults to $HOME/.firstmate. Refused
-#       inside a git work tree unless the file is git-ignored.
+#       inside a git work tree unless the file is git-ignored. A `route` record (one per
+#       worker launch, workflow or not) needs --role, a role of roles/manifest.json, and
+#       --detail '{"kind": K, "work": W}': K a kind of workflows/selection.json, W the id
+#       that links every launch of one piece of work, across fresh task ids.
 #   fm-retro report [--root <data dir>] [--workflow W] [--since <epoch>]
 #       Plain-text numbers over every <root>/*/retro.jsonl: rounds-to-pass, escalation,
 #       noise, gates, recurring finding classes, layers, severities.
-#   fm-retro propose [--root <data dir>] [--min-cases 2] [--workflow W]
-#       Proposals (prose) from the log. Writes nothing.
+#   fm-retro propose [--root <data dir>] [--min-cases 2] [--workflow W] [--unused-days 30]
+#       Proposals (prose) from the log, plus the route prune candidates: roles no record
+#       names within --unused-days (only in an unfiltered view whose route records span
+#       that window) and the same re-route seen in --min-cases units of work, or a line
+#       saying why none is named. Writes nothing.
 #   fm-retro eval patterns [--file <patterns.json>] [--config-root <dir>]
 #       Check that the roles and workflows still carry the protection each recorded
 #       failure pattern needs. Exit 1 when any pattern fails.
@@ -71,7 +77,7 @@ cmd_record() {
     shift 2
   done
   [ -n "$event" ] || die '--event is required'
-  in_list "$event" finding confirmed dropped answer gate escalation change-direction closed complete revert manual round-cap fast-check-adjudication \
+  in_list "$event" finding confirmed dropped answer gate escalation change-direction closed complete revert manual round-cap fast-check-adjudication route \
     || die "unknown event: $event"
   [ -z "$severity" ] || in_list "$severity" BLOCKER IMPORTANT OPTIONAL PRE-EXISTING \
     || die "--severity must be BLOCKER, IMPORTANT, OPTIONAL or PRE-EXISTING, not: $severity"
@@ -89,6 +95,14 @@ cmd_record() {
       [ -n "$class" ] || die "--class is required for a $event record"
       [ -n "$layer" ] || die "--layer is required for a $event record" ;;
   esac
+  if [ "$event" = route ]; then
+    [ -n "$role" ] || die '--role is required for a route record'
+    jq -e --arg r "$role" '.roles | has($r)' "$CONFIG_ROOT/roles/manifest.json" >/dev/null 2>&1 \
+      || die "--role must name a role of roles/manifest.json, not: $role"
+    jq -e --slurpfile s "$CONFIG_ROOT/workflows/selection.json" '.kind as $k | ($k | type == "string") and ($s[0].kinds | has($k))
+      and (.work | type == "string" and test("\\S"))' <<<"$detail" >/dev/null 2>&1 \
+      || die 'a route record needs --detail with "kind", a kind of workflows/selection.json, and "work", the id that links every launch of one piece of work'
+  fi
   if [ "$event" = fast-check-adjudication ]; then
     jq -e --arg c "$commit" '
       ($c | test("^[0-9a-f]{40}$")) and (.base | strings | test("^[0-9a-f]{40}$")) and
@@ -142,7 +156,7 @@ def pct($a; $b): if $b == 0 then "n/a" else "\(($a * 100 / $b) | round)%" end;
 def num1: (. * 10 | round) / 10;
 def hist(f): group_by(f) | map("\(.[0] | f | tostring)=\(length)") | join(", ");
 def wfmap: reduce .[] as $r ({}; if $r.workflow != null and (.[$r.task] | not) then .[$r.task] = $r.workflow else . end);
-def tasks: map(select(._misc | not)) | group_by(.task) | map({task: .[0].task, wf: ((map(.workflow // empty) | .[0]) // "unknown"), ev: (map(.event) | unique), recs: .});
+def tasks: map(select(._misc | not)) | group_by(.task) | map({task: .[0].task, wf: ((map(.workflow // empty) | .[0]) // (if any(.[]; .event == "route") then "none" else "unknown" end)), ev: (map(.event) | unique), recs: .});
 def dget($k): if (.detail | type) == "object" then .detail[$k] else null end;
 def rsum: if type == "number" then . elif type == "object" then ([.[] | numbers] | add // 0) else 0 end;
 def blocking: map(select(.event == "finding" and (.severity == "BLOCKER" or .severity == "IMPORTANT")));
@@ -271,6 +285,32 @@ JQ_PROPOSE=$(cat <<'JQ'
         | "noise candidate: \(.[0].role // .[0].step // "unknown") noise \($nz)/\(length) (\(pct($nz; length))); tighten the finding bar of that role or add a verifier rule" ] )
   + ( [ $all | map(select(.event == "round-cap")) | group_by(dget("loop") // "unknown")[] | select((map(.task) | unique | length) >= 2)
         | "round-cap candidate: round caps recur on loop \(.[0] | dget("loop") // "unknown") (tasks \(map(.task) | unique | join(", "))): look at the classes that kept returning (see recurring classes) and at whether the plan step is missing" ] )
+  + ( [$all[] | select(.event == "route" and (.ts | type == "number"))] as $rt
+      | now as $now | ($now - $days * 86400) as $from | ($rt | map(.ts) | min) as $oldest
+      | if $wf != "" then ["prune: unused roles not assessed: the view is filtered to workflow \($wf); run propose without --workflow"]
+        elif ($rt | length) == 0 then ["prune: unused roles not assessed: no route records yet"]
+        elif $oldest > $from then
+          ["prune: unused roles not assessed: the route records cover \((($now - $oldest) / 86400) | floor) of the \($days) days asked (oldest \($oldest | todate[0:10]))"]
+        else [ $roles[] as $r | select(any($all[]; .role == $r and (.ts // 0) >= $from) | not)
+          | ([$rt[] | select(.role == $r) | .ts] | max) as $last
+          | "prune candidate: role \($r) unused for >= \($days) days ("
+            + (if $last == null then "never routed in the log" else "last routed \($last | todate[0:10])" end) + "); retire it or record why it stays" ]
+        end )
+  # a misroute: within one piece of work (detail.work links its launches across fresh task ids), the next
+  # launch changed workflow, or gave the same step another role
+  + ( [$all[] | select(.event == "route" and (._misc | not))] as $rt
+      | [ $rt | group_by(dget("work") // .task)[] | sort_by(.ts // 0, ._i) | . as $rs
+          | range(1; length) as $j | $rs[$j - 1] as $a | $rs[$j] as $b
+          | select(($a.workflow // "none") != ($b.workflow // "none") or (($a.step // "") == ($b.step // "") and $a.role != $b.role))
+          | {work: ($b | dget("work") // .task), from: "\($a.workflow // "none")/\($a.role)", to: "\($b.workflow // "none")/\($b.role)"} ] as $re
+      | ($re | group_by([.from, .to]) | map(select((map(.work) | unique | length) >= $min))) as $cand
+      | if ($rt | length) == 0 then
+          [if $wf == "" then "misroute: not assessed: no route records yet" else "misroute: not assessed: no route records in the view filtered to workflow \($wf)" end]
+        elif ($cand | length) == 0 then
+          ["misroute: no re-route recurs in >= \($min) units of work (\($re | length) re-route(s) over \($rt | map(dget("work") // .task) | unique | length) unit(s) of work)"]
+        else $cand | map((map(.work) | unique) as $u
+          | "misroute candidate: \(.[0].from) -> \(.[0].to) in \($u | length) units of work (\($u | join(", "))); check the selection kind or the routing rule that sent it first")
+        end )
   + [ "prune: list rules with zero hits over the window in the PR description" ]
 | .[]
 JQ
@@ -305,8 +345,8 @@ load_records() {
     | to_entries | map(.value + {_i: .key})') || die 'could not read the logs'
 }
 
-read_view_args() { # sets ROOT WF SINCE MIN from the options in "$@"
-  ROOT=$FM_DATA WF='' SINCE=null MIN=2
+read_view_args() { # sets ROOT WF SINCE MIN UNUSED from the options in "$@"
+  ROOT=$FM_DATA WF='' SINCE=null MIN=2 UNUSED=30
   while [ "$#" -gt 0 ]; do
     [ "$#" -ge 2 ] || die "$1 needs a value"
     case $1 in
@@ -314,6 +354,7 @@ read_view_args() { # sets ROOT WF SINCE MIN from the options in "$@"
       --workflow) WF=$2 ;;
       --since) case $2 in ''|*[!0-9]*) die '--since must be an epoch in seconds' ;; esac; SINCE=$2 ;;
       --min-cases) case $2 in ''|0|*[!0-9]*) die '--min-cases must be a positive integer' ;; esac; MIN=$2 ;;
+      --unused-days) case $2 in ''|0|*[!0-9]*) die '--unused-days must be a positive integer' ;; esac; UNUSED=$2 ;;
       *) die "unknown option: $1" ;;
     esac
     shift 2
@@ -329,7 +370,9 @@ cmd_report() {
 cmd_propose() {
   read_view_args "$@"
   load_records "$ROOT" "$WF" "$SINCE"
-  printf '%s' "$RECORDS" | jq -r --argjson min "$MIN" "$JQ_LIB$JQ_PROPOSE"
+  local roles
+  roles=$(jq -c '.roles | keys' "$CONFIG_ROOT/roles/manifest.json") || die "cannot read $CONFIG_ROOT/roles/manifest.json"
+  printf '%s' "$RECORDS" | jq -r --argjson min "$MIN" --argjson days "$UNUSED" --argjson roles "$roles" --arg wf "$WF" "$JQ_LIB$JQ_PROPOSE"
 }
 
 # ---------------------------------------------------------------- eval patterns

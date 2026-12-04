@@ -138,6 +138,69 @@ who holds the shared credential. After separation, the human's own GitHub
 **Approve** review is an additional forge control, not a replacement for the
 private exact-tuple record.
 
+## Application ring
+
+The Captain takes improver proposals to a PR without a human in the loop and
+never past it. Whatever runs the improver hands over its report, which ends
+with the `proposals` block the improver role defines. Only a `status: done`
+report is routed; a blocked or change-direction report opens nothing. Route it
+with the primary checkout's router and trusted absolute Git and jq:
+
+```sh
+FM_FROZEN_GIT="$trusted_git" FM_FROZEN_JQ="$trusted_jq" \
+  "$FM_CONFIG_ROOT/bin/fm-self-improve-route" route --report "$improver_report" \
+  --repo "$trusted_repo" --target "$target_sha"
+```
+
+`$target_sha` is the full SHA of the freshly fetched `refs/remotes/origin/main`.
+The router writes nothing and runs no candidate content. It validates the
+whole proposals block once, on the raw JSON: a kind must be byte-exactly a key
+of the target's `workflows/selection.json`, ids and evidence match closed
+patterns, and every later step uses only those accepted values. The target's
+own checker classifies each proposal's declared scope on a private probe commit
+that changes every scope path on top of the target. A path the checker clears
+is still an **automation surface** when the target's `REVIEW.md` places it in
+its high or medium risk tier (the gates, the army, installation): paths cannot
+rule out an R-13 change there, which needs human direction (section 1). Act on
+each decision:
+
+- **open**: fewer than two of three tenth-man helpers refuted it, it cites two
+  or more tasks, its whole scope is clear and outside every automation surface,
+  and its kind, a key of the target's `workflows/selection.json`, resolves to
+  an allowlisted workflow identifier whose workflow commits and delivers. Before
+  starting it, apply section 1's intake: a change that still installs,
+  schedules, invokes or configures merge, revert, approval or self-improvement
+  automation is an amendment and stays a report. Otherwise, without asking,
+  start that workflow as task `task` with `brief` as the captain's intent and
+  direct-PR delivery (section 8, running); this standing authorization covers
+  the workflow's required steps up to a PR ready for review. Record each
+  launch's `route` with `"work": "<task>"` and `"proposal": "<id>"` in its
+  detail. Immediately before delivery run `fm-self-improve-route check-head
+  --repo "$trusted_repo" --target <fresh target SHA> --head <gated head>
+  --state "$FM_HOME/data/<task>/workflow.json"`. It repeats the frozen-core and
+  automation-surface checks on the delivered diff, requires the head to contain
+  that target, then reads the run's own recorded classification (the classify
+  step, rules read from the base): it must be for that exact head, below high
+  tier, and match no R-13. Only exit 0
+  is delivered; on 1 (a frozen-core path, an automation surface, or a high or
+  R-13 classification) or 2 (unknown, including a missing or stale
+  classification) record the deliver step `blocked`, publish nothing, and
+  report the output like a report decision.
+- **report**: protected, unknown or automation-surface scope, a kind whose
+  workflow cannot commit and deliver, too few cases or helpers, or a malformed
+  proposal. Tell the captain the reason and any checker output; protected or
+  unknown scope is frozen-core amendment material under the attended rules
+  above, and an automation surface needs a human-directed task. Open nothing.
+- **rejected**: two or more helpers refuted it. List it.
+- **duplicate**: its task (named from class, kind and scope) already exists or
+  appears earlier in the block. Open nothing.
+
+`status: incomplete` names prose proposals missing from the block: report them
+as not routed. An unknown result (exit 2) opens nothing. The ring never merges,
+approves, reverts or admits a change; a ring PR merges only under section 1 like
+any firstmate-config PR, with the human approval its risk tier requires. It
+changes no gate mode, credential or schedule.
+
 ## Automated gate enforcement (Task 5)
 
 **The Task 5 gate stays observation-only** until the owner separates bot and

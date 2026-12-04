@@ -1,0 +1,387 @@
+#!/usr/bin/env bash
+# fm-self-improve-route - the deterministic router of the self-improvement application ring
+# (firstmate/self-improvement/README.md). It reads the final `proposals` block of an improver
+# report and decides, per proposal, whether the Captain opens a normal workflow task that stops
+# at a PR ready for human review, or the proposal stays a report. It writes nothing outside a
+# private temporary probe: no task, no record, no object in the trusted repository. It never
+# merges, reverts, approves or admits anything; frozen-core, unknown and automation-surface
+# scope stays a report, and so does every proposal of a report whose status is not done.
+#
+# Usage:
+#   fm-self-improve-route route --report <improver report> --repo <trusted firstmate-config>
+#                               --target <full trusted target SHA> [--root <data dir>]
+#       JSON on stdout: status (complete, or incomplete when a prose proposal is missing from
+#       the block), coverage, summary and one decision per block proposal: open (task id,
+#       workflow, brief), report (with the reason and the trusted classification), rejected
+#       (two or more of three tenth-man refutations) or duplicate (the task already exists).
+#       Exit 0 when a status: done report was read; 2 (unknown, nothing opens) otherwise.
+#   fm-self-improve-route check-head --repo <trusted firstmate-config> --target <SHA> --head <SHA>
+#                                    --state <the ring task workflow state>
+#       Before a ring task is delivered: the trusted checker on target..head, passed through
+#       (0 clear, 1 protected, 2 unknown); then the same tier rule as route (1); then the state's
+#       recorded risk classification, which must be for this exact head (else 2) and neither
+#       high tier nor matching R-13 (else 1). The head must contain the target (else 2). Only exit 0
+#       may become a PR.
+#
+# Both run the TARGET's own bin/fm-frozen-core blob, never a working-copy or head file, with
+# the trusted absolute FM_FROZEN_GIT (default /usr/bin/git) and FM_FROZEN_JQ executables.
+# Proposal scope is classified by that checker on a synthetic probe commit that adds or changes
+# each scope path on top of the target, built in a temporary repository borrowing the trusted
+# objects read-only. A path the checker clears is still an automation surface when the TARGET's
+# REVIEW.md places it in its high or medium risk tier (the gates, the army, installation): paths
+# cannot rule out an R-13 change there, so a human directs it. The whole proposals block is validated
+# once, on the raw JSON: a kind must be an exact key of the TARGET's workflows/selection.json, ids and
+# evidence match closed patterns, and every later step uses only those accepted values. The selector's
+# output must name exactly the catalog's workflow identifier, and only such an allowlisted identifier
+# is ever resolved. Runs under bash 3.2.
+set -u
+set -o pipefail
+
+self=${BASH_SOURCE[0]}
+while [ -L "$self" ]; do
+  target=$(readlink "$self")
+  case $target in /*) self=$target ;; *) self="$(cd "$(dirname "$self")" && pwd)/$target" ;; esac
+done
+SELF_ROOT="$(cd "$(dirname "$self")/.." && pwd -P)"
+GIT=${FM_FROZEN_GIT:-/usr/bin/git}
+JQ=${FM_FROZEN_JQ:-}
+CHECKER_PATH=bin/fm-frozen-core
+SHA_RE='^[0-9a-f]{40}$'
+repo='' target='' TMP=''
+
+usage() { sed -n '/^# Usage:/,/^# Both run/p' "$self" | sed 's/^# \{0,1\}//' | sed '$d' >&2; exit 2; }
+trusted_tools() { [[ $GIT == /* && -f $GIT && -x $GIT && $JQ == /* && -f $JQ && -x $JQ ]]; }
+unknown() { # <reason>: nothing opens
+  if trusted_tools; then
+    "$JQ" -cn --arg r "$1" '{status: "unknown", protected: true, protected_paths: [], reason: $r, decisions: []}'
+  else
+    printf '{"status":"unknown","protected":true,"protected_paths":[],"reason":"%s","decisions":[]}\n' "$1"
+  fi
+  exit 2
+}
+git_binary() {
+  /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+    "$GIT" --no-pager --no-replace-objects --no-lazy-fetch "$@" </dev/null
+}
+git_probe() { # git in the private probe repository; stdin passes through (hash-object)
+  /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+    GIT_INDEX_FILE="$TMP/index" GIT_AUTHOR_NAME=probe GIT_AUTHOR_EMAIL=probe@example.invalid \
+    GIT_AUTHOR_DATE=2000-01-01T00:00:00Z GIT_COMMITTER_NAME=probe GIT_COMMITTER_EMAIL=probe@example.invalid \
+    GIT_COMMITTER_DATE=2000-01-01T00:00:00Z "$GIT" --no-pager -c core.ignorecase=false --git-dir="$TMP/probe.git" "$@"
+}
+
+CHECKER=''
+load_checker() { # the target commit's own checker blob, never a working-copy file
+  local kind entry regular
+  kind=$(git_binary -C "$repo" cat-file -t "$target" 2>/dev/null) && [ "$kind" = commit ] \
+    || unknown "trusted target commit unavailable: $target"
+  entry=$(git_binary -C "$repo" ls-tree --full-tree "$target" -- "$CHECKER_PATH") || unknown 'cannot read the target tree'
+  regular='^100(644|755) blob ([0-9a-f]{40})'$'\t'"$CHECKER_PATH"'$'
+  [[ $entry =~ $regular ]] || unknown "the target has no regular $CHECKER_PATH"
+  CHECKER=$(git_binary -C "$repo" cat-file blob "${BASH_REMATCH[2]}") || unknown 'cannot read the target checker'
+}
+run_checker() { # <repo> <head>: prints the checker output; returns its exit status
+  FM_FROZEN_GIT="$GIT" FM_FROZEN_JQ="$JQ" /bin/bash -p -s -- touched "$target" "$2" --repo "$1" <<<"$CHECKER"
+}
+
+TIERS=''
+load_tiers() { # the target REVIEW.md high and medium tier surfaces, as lowercase glob patterns
+  local entry regular
+  entry=$(git_binary -C "$repo" ls-tree --full-tree "$target" -- REVIEW.md) || unknown 'cannot read the target tree'
+  regular='^100(644|755) blob ([0-9a-f]{40})'$'\t''REVIEW\.md$'
+  [[ $entry =~ $regular ]] || unknown 'the target has no regular REVIEW.md, so its risk tiers cannot be read'
+  TIERS=$(git_binary -C "$repo" cat-file blob "${BASH_REMATCH[2]}" \
+    | awk '/^## / { sec = ($0 == "## Risk tiers here") } sec && /^- (high|medium):/' \
+    | grep -oE '`[^`]+`' | tr -d '`' | tr 'A-Z' 'a-z')
+  [ -n "$TIERS" ] || unknown 'the target REVIEW.md names no high or medium tier surface'
+}
+tier_paths() { # paths on stdin, one per line: prints each path a high or medium tier pattern covers
+  local p lp pat
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    lp=$(printf '%s' "$p" | tr 'A-Z' 'a-z')
+    while IFS= read -r pat; do
+      # shellcheck disable=SC2254 # the tier token is a glob pattern
+      case $lp in $pat) printf '%s\n' "$p"; break ;; esac
+    done <<<"$TIERS"
+  done
+}
+TIER_REASON='the scope reaches surfaces the trusted REVIEW.md places in its high or medium tier (the gates, the army, installation): paths cannot rule out an R-13 automation change there, so a human directs it'
+
+CATALOG=''
+load_catalog() { # the target workflows/selection.json, reduced to {kind: workflow identifier or null}
+  local entry regular
+  entry=$(git_binary -C "$repo" ls-tree --full-tree "$target" -- workflows/selection.json) || unknown 'cannot read the target tree'
+  regular='^100(644|755) blob ([0-9a-f]{40})'$'\t''workflows/selection\.json$'
+  [[ $entry =~ $regular ]] || unknown 'the target has no regular workflows/selection.json, so no kind can be resolved'
+  CATALOG=$(git_binary -C "$repo" cat-file blob "${BASH_REMATCH[2]}" | "$JQ" -ce '
+    select(type == "object" and (.kinds | type == "object"))
+    | .kinds | with_entries(.value |= (if type == "object" then (.workflow // null) else null end))') \
+    || unknown 'the target workflows/selection.json is not a selection catalog'
+}
+# resolve_workflow <kind>: sets WF to an allowlisted workflow identifier, or WF_REASON (fixed text, never
+# the proposal input or the selector diagnostics). The kind must be a key of the trusted catalog; the
+# selector, run with this checkout pinned, must exit 0 and print exactly the catalog workflow.
+resolve_workflow() {
+  local kind=$1 want out id_re='^[a-z0-9]+(-[a-z0-9]+)*$'
+  WF='' WF_REASON=''
+  "$JQ" -e --arg k "$kind" 'has($k)' <<<"$CATALOG" >/dev/null 2>&1 \
+    || { WF_REASON='the kind is not in the trusted selection catalog'; return; }
+  want=$("$JQ" -r --arg k "$kind" '.[$k] | if type == "string" then . else "" end' <<<"$CATALOG") \
+    || { WF_REASON='the trusted selection catalog cannot be read for this kind'; return; }
+  [ -n "$want" ] || { WF_REASON="kind $kind runs no workflow in the trusted selection catalog"; return; }
+  [[ $want =~ $id_re ]] || { WF_REASON='the trusted catalog does not name an allowlisted workflow identifier for this kind'; return; }
+  out=$(FM_CONFIG_ROOT="$SELF_ROOT" FM_WORKFLOWS_ROOT="$SELF_ROOT/workflows" \
+    "$SELF_ROOT/bin/fm-workflow" select "$kind" --delivery direct-pr 2>/dev/null </dev/null) \
+    || { WF_REASON='the workflow selector failed'; return; }
+  [ "$(printf '%s\n' "$out" | head -1)" = "workflow: $want" ] \
+    || { WF_REASON='the workflow selector output does not match the trusted catalog'; return; }
+  WF=$want
+}
+
+cmd_check_head() {
+  local head='' state=''
+  while [ "$#" -gt 0 ]; do
+    [ "$#" -ge 2 ] || usage
+    case $1 in --repo) repo=$2 ;; --target) target=$2 ;; --head) head=$2 ;; --state) state=$2 ;; *) usage ;; esac
+    shift 2
+  done
+  [ -n "$repo" ] || usage
+  trusted_tools || unknown 'trusted absolute Git and jq executables required'
+  [[ $target =~ $SHA_RE && $head =~ $SHA_RE ]] || unknown 'target and head must be full lowercase commit SHAs'
+  [ -n "$state" ] && [ -f "$state" ] && [ -r "$state" ] \
+    || unknown 'check-head needs --state, the ring task workflow state that holds its exact-head risk classification'
+  load_checker
+  load_tiers
+  local rc=0 base hits
+  run_checker "$repo" "$head" || rc=$?
+  [ "$rc" -le 2 ] || rc=2
+  [ "$rc" -eq 0 ] || exit "$rc"
+  base=$(git_binary -C "$repo" merge-base "$target" "$head") || unknown 'cannot establish a merge base'
+  # the head's classification judged the rules of the commit it was built on; only a head that contains
+  # the delivery target can carry a classification under the target's rules (rebase and reclassify)
+  [ "$base" = "$target" ] \
+    || unknown 'the head does not contain the delivery target, so its classification may predate the target rules; rebase and reclassify'
+  local listing paths
+  listing=$(mktemp "${TMPDIR:-/tmp}/fm-self-improve-route.XXXXXX") || unknown 'cannot create a scratch file'
+  trap 'rm -f -- "$listing"' EXIT
+  # raw NUL records, never Git's quoted text form; a failed listing is unknown, never "no hits"
+  git_binary -C "$repo" diff-tree -r -z --name-only --no-renames --no-commit-id "$base" "$head" >"$listing" \
+    || unknown 'cannot list the delivered paths'
+  paths=$("$JQ" -Rsr '
+    if . == "" then empty elif endswith("\u0000") then split("\u0000")[:-1][] else error("unterminated listing") end
+    | if test("\\A[ -~]+\\z") and (contains("\\") | not) and (split("/") | all(.[]; . != "" and . != "." and . != ".."))
+      then . else error("uncomparable path") end' "$listing") \
+    || unknown 'a delivered path is not a comparable repository path'
+  hits=$(printf '%s\n' "$paths" | tier_paths) || unknown 'cannot match the delivered paths against the risk tiers'
+  [ -z "$hits" ] || {
+    "$JQ" -cn --arg h "$hits" --arg why "$TIER_REASON" --arg target "$target" --arg head "$head" \
+      '{status: "automation-surface", protected: true, protected_paths: ($h | split("\n") | map(select(length > 0))),
+        reason: $why, target_sha: $target, head_sha: $head}'
+    exit 1
+  }
+  # the independent, base-read classify step of this very head must be below high and match no R-13
+  local risk
+  risk=$("$JQ" -ce '.attrs | select(type == "object") | {tier, checklist, commit}' "$state" 2>/dev/null) \
+    || unknown 'the workflow state records no risk classification'
+  "$JQ" -e --arg h "$head" '.commit == $h' <<<"$risk" >/dev/null \
+    || unknown 'the recorded risk classification is not for this exact head'
+  "$JQ" -e '(.tier | IN("low", "medium", "high")) and (.checklist | type == "array" and all(.[]; type == "string"))' <<<"$risk" >/dev/null \
+    || unknown 'the recorded risk classification is malformed'
+  if "$JQ" -e '.tier == "high" or any(.checklist[]; ascii_downcase | test("\\br-13\\b"))' <<<"$risk" >/dev/null; then
+    "$JQ" -c --arg target "$target" --arg head "$head" '{status: "risk", protected: true, protected_paths: [], tier, checklist,
+      reason: "the exact-head independent classification is high tier or matches R-13: a human directs this change", target_sha: $target, head_sha: $head}' <<<"$risk"
+    exit 1
+  fi
+  exit 0
+}
+
+# The last fenced block, tagged proposals, and nothing after it (the role contract).
+AWK_BLOCK='
+{ sub(/\r$/, "") }
+/^```/ && !inb { inb = 1; info = substr($0, 4); sub(/[ \t]+$/, "", info); body = ""; start = NR; next }
+inb && /^```[ \t]*$/ { inb = 0; last_info = info; last_body = body; last_end = NR; last_start = start; seen = 1; next }
+inb { body = body $0 "\n"; next }
+$0 ~ /[^ \t]/ { tail = NR }
+END {
+  if (NR == 0) { print "ERR:the report is empty"; exit }
+  if (inb) { print "ERR:a fenced block is never closed"; exit }
+  if (!seen) { print "ERR:the report has no fenced block, so no proposals block"; exit }
+  if (tail > last_end) { print "ERR:text follows the last fenced block; the proposals block must be the last thing in the report"; exit }
+  if (last_info != "proposals") { print "ERR:the last fenced block is tagged \"" last_info "\", not \"proposals\""; exit }
+  print "OK " last_start; printf "%s", last_body
+}'
+
+# JQ_ACCEPT: the one validation of the whole proposals block, on the raw JSON (--argjson catalog). Each
+# entry is either a gate decision (malformed, kind outside the trusted catalog, untested, refuted, too
+# few cases) or an accepted proposal. Every later step uses only an accepted entry: its kind is an exact
+# catalog key, its ids and evidence match closed patterns, so no shell copy can differ from the value.
+JQ_ACCEPT='
+def nonblank: type == "string" and test("\\S");
+def problems:
+  if type != "object" then ["not an object"] else
+  [ (if (.id | type == "string" and test("\\APROP-[0-9]+\\z")) then empty else "id must be PROP-<n>" end),
+    (if (.class | type == "string" and test("\\A[a-z0-9]+(-[a-z0-9]+)*\\z")) then empty else "class must be kebab-case" end),
+    (if (.kind | type == "string") then empty else "kind is missing" end),
+    (if (.change | nonblank) then empty else "change is missing" end),
+    (if (.scope | type == "array") then empty else "scope must be an array" end),
+    (if (.evidence | type == "array" and all(.[]; type == "string" and test("\\A[A-Za-z0-9._-]+\\z"))) then empty
+     else "evidence must be an array of task ids" end),
+    (if (.tenthMan | type == "array" and all(.[]; . == "survive" or . == "refute")) then empty
+     else "tenthMan must list survive or refute verdicts" end) ] end;
+reduce (.proposals | to_entries[]) as $e ({seen: [], out: []};
+  ($e.value) as $p
+  | (if ($p | type) == "object" and ($p.id | type) == "string" and ($p.id | test("\\APROP-[0-9]+\\z")) then $p.id else "#\($e.key + 1)" end) as $id
+  | (($p | problems) + (if (.seen | index($id)) != null then ["duplicate id \($id)"] else [] end)) as $bad
+  | .seen += [$id]
+  | .out += [
+      if ($bad | length) > 0 then {id: $id, gate: {action: "report", classification: "unknown", reason: "malformed proposal: \($bad | join("; "))"}}
+      elif ($p.kind | test("\\A[a-z]+(-[a-z]+)*\\z") and ($catalog | has($p.kind))) | not then
+        {id: $id, gate: {action: "report", reason: "the kind is not in the trusted selection catalog"}}
+      else
+        ([$p.tenthMan[] | select(. == "refute")] | length) as $refutes
+        | {id: $id, class: $p.class, kind: $p.kind, scope: $p.scope, evidence: ($p.evidence | unique), change: $p.change,
+           refutes: $refutes, key: ([$p.class, $p.kind, ($p.scope | map(tostring) | sort)] | tojson)}
+        | if ($p.tenthMan | length) != 3 then .gate = {action: "report", reason: "not challenged by three tenth-man helpers (\($p.tenthMan | length) recorded)"}
+          elif $refutes >= 2 then .gate = {action: "rejected", reason: "\($refutes) of 3 tenth-man helpers refuted it"}
+          elif (.evidence | length) < 2 then .gate = {action: "report", reason: "fewer than two distinct cited tasks"}
+          else . end
+      end ])
+| .out'
+
+# classify_scope <scope json>: sets CLS (clear|protected|automation-surface|unknown), CLS_REASON and CLS_OUT (checker JSON or null)
+classify_scope() {
+  local scope=$1 bad path blob tree head out rc
+  CLS=unknown CLS_REASON='' CLS_OUT=null
+  if [ "$("$JQ" 'length' <<<"$scope")" -eq 0 ]; then
+    CLS_REASON='the proposal names no scope, so its reach cannot be classified'; return
+  fi
+  # the comparable paths the checker accepts, as files: no directory, absolute or dot component
+  bad=$("$JQ" -r 'map(select(type != "string" or (test("\\A[ -~]+\\z") | not) or contains("\\")
+      or (split("/") | any(. == "" or . == "." or . == "..")))) | .[0] // empty | tostring' <<<"$scope")
+  if [ -n "$bad" ]; then CLS_REASON="scope path is not a comparable repository file path: $bad"; return; fi
+  rm -f "$TMP/index"
+  git_probe read-tree "$target" </dev/null || { CLS_REASON='cannot read the target tree into the probe'; return; }
+  while IFS= read -r path; do
+    # content naming the target commit can never equal the target's own blob, so every path changes
+    blob=$(printf 'fm-self-improve-route scope probe %s %s\n' "$target" "$path" | git_probe hash-object -w --stdin) \
+      && git_probe update-index --add --cacheinfo "100644,$blob,$path" </dev/null 2>/dev/null \
+      || { CLS_REASON="scope path conflicts with the target tree (a directory, or below a file): $path"; return; }
+  done < <("$JQ" -r '.[]' <<<"$scope")
+  tree=$(git_probe write-tree </dev/null) && head=$(git_probe commit-tree "$tree" -p "$target" -m probe </dev/null) \
+    || { CLS_REASON='cannot build the scope probe commit'; return; }
+  rc=0
+  out=$(run_checker "$TMP/probe.git" "$head") || rc=$?
+  case $rc in
+    0) local hits
+       hits=$("$JQ" -r '.[]' <<<"$scope" | tier_paths) \
+         || { CLS_REASON='cannot match the scope against the risk tiers'; return; }
+       if [ -z "$hits" ]; then CLS=clear; else
+         CLS=automation-surface CLS_REASON=$TIER_REASON
+         CLS_OUT=$("$JQ" -Rsc '{status: "automation-surface", protected_paths: (split("\n") | map(select(length > 0)))}' <<<"$hits")
+       fi ;;
+    1) CLS=protected; CLS_OUT=$out; CLS_REASON='the scope reaches the frozen core' ;;
+    *) CLS_OUT=$("$JQ" -c . <<<"$out" 2>/dev/null) || CLS_OUT=null
+       CLS_REASON="the trusted checker could not clear the scope: $("$JQ" -r '.reason // empty' <<<"$CLS_OUT" 2>/dev/null)" ;;
+  esac
+}
+
+cmd_route() {
+  local report='' root="${FM_HOME:-$HOME/.firstmate}/data"
+  while [ "$#" -gt 0 ]; do
+    [ "$#" -ge 2 ] || usage
+    case $1 in --report) report=$2 ;; --repo) repo=$2 ;; --target) target=$2 ;; --root) root=$2 ;; *) usage ;; esac
+    shift 2
+  done
+  [ -n "$report" ] && [ -n "$repo" ] || usage
+  trusted_tools || unknown 'trusted absolute Git and jq executables required'
+  [[ $target =~ $SHA_RE ]] || unknown 'the target must be a full lowercase commit SHA'
+  [ -f "$report" ] && [ -r "$report" ] || unknown "no readable report: $report"
+  # only a finished improver run authorizes routing; blocked and change-direction reports stop here
+  local first
+  first=$(awk 'NF { sub(/\r$/, ""); sub(/[ \t]+$/, ""); print; exit }' "$report")
+  [ "$first" = 'status: done' ] || unknown "the improver report starts with \"${first:0:80}\"; only a status: done report is routed"
+  local parsed status start block
+  parsed=$(awk "$AWK_BLOCK" "$report") || unknown 'cannot read the report'
+  status=$(printf '%s\n' "$parsed" | head -1)
+  case $status in OK\ *) ;; *) unknown "${status#ERR:}" ;; esac
+  start=${status#OK }
+  block=$(printf '%s\n' "$parsed" | sed 1d)
+  "$JQ" -e 'type == "object" and (.proposals | type == "array")' <<<"$block" >/dev/null 2>&1 \
+    || unknown 'the proposals block must be a JSON object with a proposals array'
+  load_checker
+  load_tiers
+  load_catalog
+
+  TMP=$(mktemp -d "${TMPDIR:-/tmp}/fm-self-improve-route.XXXXXX") || unknown 'cannot create the probe directory'
+  trap 'rm -rf -- "$TMP"' EXIT
+  local objects
+  objects=$(git_binary -C "$repo" rev-parse --path-format=absolute --git-path objects) || unknown 'cannot locate the trusted object store'
+  git_binary init -q --bare --template= "$TMP/probe.git" >/dev/null || unknown 'cannot create the probe repository'
+  mkdir -p "$TMP/probe.git/objects/info" && printf '%s\n' "$objects" > "$TMP/probe.git/objects/info/alternates" \
+    || unknown 'cannot link the probe to the trusted objects'
+
+  local prose n i e keys='' d task wf accepted
+  prose=$(head -n "$((start - 1))" "$report" | grep -oE '\[PROP-[0-9]+\]' | tr -d '[]' | sort -u | "$JQ" -Rsc 'split("\n") | map(select(length > 0))')
+  accepted=$("$JQ" -c --argjson catalog "$CATALOG" "$JQ_ACCEPT" <<<"$block") || unknown 'cannot validate the proposals block'
+  n=$("$JQ" 'length' <<<"$accepted")
+  local decisions='[]'
+  for ((i = 0; i < n; i++)); do
+    e=$("$JQ" -c ".[$i]" <<<"$accepted")
+    task=''
+    if "$JQ" -e 'has("key")' <<<"$e" >/dev/null; then
+      task=$("$JQ" -r .key <<<"$e" | git_probe hash-object --stdin) || unknown 'cannot name the proposal task'
+      task="si-${task:0:12}"
+      d=$("$JQ" -c --arg task "$task" '{id, class, kind, scope, evidence, task: $task}' <<<"$e")
+    else
+      d=$("$JQ" -c '{id}' <<<"$e")
+    fi
+    if "$JQ" -e '.gate != null' <<<"$e" >/dev/null; then
+      d=$("$JQ" -c --argjson g "$("$JQ" -c .gate <<<"$e")" '. + $g' <<<"$d")
+    elif case $'\n'"$keys" in *$'\n'"$task"$'\n'*) true ;; *) false ;; esac; then
+      d=$("$JQ" -c '. + {action: "duplicate", reason: "the same class, kind and scope appears earlier in this block"}' <<<"$d")
+    elif [ -e "$root/$task" ]; then
+      d=$("$JQ" -c --arg why "task $task already exists in $root" '. + {action: "duplicate", reason: $why}' <<<"$d")
+    else
+      classify_scope "$("$JQ" -c .scope <<<"$e")"
+      if [ "$CLS" != clear ]; then
+        d=$("$JQ" -c --arg c "$CLS" --arg why "$CLS_REASON" --argjson out "$CLS_OUT" \
+          '. + {action: "report", classification: $c, reason: $why}
+           + (if $out == null then {} else {protected_paths: ($out.protected_paths // []), checker: $out} end)' <<<"$d")
+      else
+        # the accepted kind is an exact catalog key of [a-z-] only, so this shell copy equals the JSON value
+        resolve_workflow "$("$JQ" -r .kind <<<"$e")"
+        wf=$WF
+        if [ -z "$wf" ]; then
+          d=$("$JQ" -c --arg why "$WF_REASON" '. + {action: "report", classification: "clear", reason: $why}' <<<"$d")
+        elif ! FM_CONFIG_ROOT="$SELF_ROOT" FM_WORKFLOWS_ROOT="$SELF_ROOT/workflows" "$SELF_ROOT/bin/fm-workflow" show "$wf" 2>/dev/null </dev/null \
+            | "$JQ" -e '([.steps[] | select(.commits == true)] | length > 0) and ([.steps[] | select(.kind == "deliver")] | length > 0)' >/dev/null 2>&1; then
+          d=$("$JQ" -c --arg wf "$wf" \
+            '. + {action: "report", classification: "clear", reason: "workflow \($wf) cannot end in a PR: it has no committing step and no delivery step"}' <<<"$d")
+        else
+          d=$("$JQ" -c --arg wf "$wf" --arg target "$target" --arg report "$report" --argjson e "$e" '
+            . + {action: "open", classification: "clear", workflow: $wf, delivery: "direct-pr",
+                 brief: ("Self-improvement proposal \($e.id) (class \($e.class)) from the improver report \($report), routed against the trusted target \($target). "
+                   + "Change: \($e.change) Scope: \($e.scope | join(", ")). Evidence: tasks \($e.evidence | join(", ")); \($e.refutes) of 3 tenth-man helpers refuted it. "
+                   + "Make exactly this change within this scope. Delivery is direct-PR and stops at a PR ready for human review: never merge, approve or revert. "
+                   + "Before delivery the Captain runs fm-self-improve-route check-head with this task workflow state; only a head clear of the frozen core and of the high and medium tier surfaces of REVIEW.md, whose own recorded risk classification is not high and matches no R-13, is delivered; anything else becomes a report.")}' <<<"$d")
+        fi
+      fi
+    fi
+    [ -z "$task" ] || keys="$keys$task"$'\n'
+    decisions=$("$JQ" -c --argjson d "$d" '. + [$d]' <<<"$decisions")
+  done
+  "$JQ" -n --arg target "$target" --arg report "$report" --argjson prose "$prose" --argjson decisions "$decisions" --argjson block "$block" '
+    ([$block.proposals[] | objects | .id | strings] | unique) as $ids
+    | ($prose - $ids) as $uncovered
+    | {status: (if ($uncovered | length) == 0 then "complete" else "incomplete" end), target: $target, report: $report,
+       coverage: {prose: $prose, block: $ids, uncovered: $uncovered},
+       summary: (["open", "report", "rejected", "duplicate"] | map(. as $a | {key: $a, value: ([$decisions[] | select(.action == $a)] | length)}) | from_entries),
+       decisions: $decisions}'
+}
+
+case ${1:-} in
+  route) shift; cmd_route "$@" ;;
+  check-head) shift; cmd_check_head "$@" ;;
+  *) usage ;;
+esac

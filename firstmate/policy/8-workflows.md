@@ -58,6 +58,15 @@ its worker is launched, with `bin/fm-workflow select docs`, which prints the
 documentation: a change to a role, skill, workflow or policy file defines
 agent behavior and is configuration, so classify it `feature` or `refactor`.
 
+Record the routing in the retro log at every worker launch, workflow or not:
+`bin/fm-retro record --event route --task <task-id> --role <role> --detail '{"kind":"<kind>","work":"<work-id>"}'`,
+adding `--workflow <name> --step <step> --run <run>` for a workflow round.
+`<work-id>` is the task id the piece of work was first launched under (for a
+workflow run, its state's task id); every later launch of that work, including
+a correction under a fresh task id to another role or workflow, reuses it.
+`bin/fm-retro propose` reads these records for unused-role and misroute prune
+candidates.
+
 When unsure whether a task is trivial, it is not.
 `bin/fm-workflow check` and `tests/workflows.sh` prove mechanically that every
 non-trivial code-changing kind resolves to an existing workflow under every
