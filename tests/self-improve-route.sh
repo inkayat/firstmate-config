@@ -303,6 +303,18 @@ ch "$OK_HEAD" "$T/state-none.json"
 check '3: a state with no recorded classification is unknown (exit 2)' "$RC" 2
 ch "$OK_HEAD" "$(mkstate "$OK_HEAD" blocked)"
 check '3: a classification outside low, medium and high is unknown (exit 2)' "$RC" 2
+# REV-10: the classification binds only to a head that contains the delivery target. T1 = the target plus a
+# text-only REVIEW.md edit; a head built on the old target keeps its low classification but is not current.
+git clone -q "$FORGE" "$T/movedtarget"
+printf '\nA later rule note.\n' >> "$T/movedtarget/REVIEW.md"
+git -C "$T/movedtarget" commit -qam 'target-side review rule edit'
+MOVED=$(git -C "$T/movedtarget" rev-parse HEAD)
+git -C "$CFG" fetch -q "$T/movedtarget" main
+run "$ROUTE" check-head --repo "$CFG" --target "$MOVED" --head "$OK_HEAD" --state "$(mkstate "$OK_HEAD")"
+check '3: a head that does not contain the delivery target is unknown (exit 2)' "$RC" 2
+has '3: ... named' "$OUT" 'does not contain the delivery target'
+ch "$OK_HEAD"
+check '3: ... while against the target it was built and classified on it is clear (exit 0)' "$RC" 0
 
 # --- 4. the chain, end to end: pattern -> propose -> improver -> route -> workflow -> fake PR --
 for t in p1 p2; do

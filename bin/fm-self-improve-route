@@ -20,7 +20,8 @@
 #       Before a ring task is delivered: the trusted checker on target..head, passed through
 #       (0 clear, 1 protected, 2 unknown); then the same tier rule as route (1); then the state's
 #       recorded risk classification, which must be for this exact head (else 2) and neither
-#       high tier nor matching R-13 (else 1). Only exit 0 may become a PR.
+#       high tier nor matching R-13 (else 1). The head must contain the target (else 2). Only exit 0
+#       may become a PR.
 #
 # Both run the TARGET's own bin/fm-frozen-core blob, never a working-copy or head file, with
 # the trusted absolute FM_FROZEN_GIT (default /usr/bin/git) and FM_FROZEN_JQ executables.
@@ -157,6 +158,10 @@ cmd_check_head() {
   [ "$rc" -le 2 ] || rc=2
   [ "$rc" -eq 0 ] || exit "$rc"
   base=$(git_binary -C "$repo" merge-base "$target" "$head") || unknown 'cannot establish a merge base'
+  # the head's classification judged the rules of the commit it was built on; only a head that contains
+  # the delivery target can carry a classification under the target's rules (rebase and reclassify)
+  [ "$base" = "$target" ] \
+    || unknown 'the head does not contain the delivery target, so its classification may predate the target rules; rebase and reclassify'
   local listing paths
   listing=$(mktemp "${TMPDIR:-/tmp}/fm-self-improve-route.XXXXXX") || unknown 'cannot create a scratch file'
   trap 'rm -f -- "$listing"' EXIT

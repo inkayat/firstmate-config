@@ -178,9 +178,10 @@ each decision:
   detail. Immediately before delivery run `fm-self-improve-route check-head
   --repo "$trusted_repo" --target <fresh target SHA> --head <gated head>
   --state "$FM_HOME/data/<task>/workflow.json"`. It repeats the frozen-core and
-  automation-surface checks on the delivered diff, then reads the run's own
-  recorded classification (the classify step, rules read from the base): it
-  must be for that exact head, below high tier, and match no R-13. Only exit 0
+  automation-surface checks on the delivered diff, requires the head to contain
+  that target, then reads the run's own recorded classification (the classify
+  step, rules read from the base): it must be for that exact head, below high
+  tier, and match no R-13. Only exit 0
   is delivered; on 1 (a frozen-core path, an automation surface, or a high or
   R-13 classification) or 2 (unknown, including a missing or stale
   classification) record the deliver step `blocked`, publish nothing, and
