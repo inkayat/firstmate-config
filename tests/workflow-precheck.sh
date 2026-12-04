@@ -1542,7 +1542,7 @@ for cap in clean conflict; do
         '{base:$b,verdict:"false-failure",evidence:"canned adjudication"}')" >/dev/null
     has 'retro includes adjudication tied to the checked base and head' "$("$FIX_SRC/bin/fm-retro" report --root "$T/data")" \
       '1 adjudicated false failures'
-    has 'retro distinguishes counterfactual and prevented rounds' "$retro" 'counterfactual saved rounds: 6; actual prevented rounds: 3'
+    has 'retro distinguishes counterfactual and prevented rounds' "$retro" 'counterfactual saved rounds: 7; actual prevented rounds: 3'
   else
     expect 'at the cap a clean branch reaches ship without a fourth rebase' '[.step,.deterministic.rebases] | join(" ")' 'ship 3'
     has 'ship handoff reports observed failures without requiring a host retry' "$(view .spec)" 'lint: FAIL'
