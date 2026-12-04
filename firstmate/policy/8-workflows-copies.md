@@ -26,6 +26,12 @@ definition, `$FM_HOME/config/archive-remotes`).
   escalated run's ship waits for the captain, a complete run's ship for merge.
 - A released id is acted on only while its live record carries the session the
   run recorded for it (`spawn_gen`); a reused task id belongs to another task.
+  A merge-pending ship officially relaunched by review activity (a new
+  `spawn_gen` in the same task record) stays that ship while its copy carries
+  the run's delivered head and the default branch does not.
+- No run releases a task that another run still holds (an open round, an
+  unreleased ship, a run the engine cannot read) or lists as merge pending:
+  the same task and session can serve more than one run.
 
 ### Merge-pending ships
 
@@ -61,10 +67,11 @@ live task record or a lease holds. It:
    project's `fm-archive` remote, so ordinary teardown sees it landed.
 2. Reads each merge-pending ship's recorded `pr=` from the forge, fresh, once:
    - open: the ship keeps its copy. One `waiting <n> merge-pending PR(s)
-     holding a copy:` line lists each PR with its age, measured from the
-     official park record's `parked_at` (`age unknown` when it is not parked;
-     an age is never guessed). A wait over 7 days prints one `notify` line per
-     task and PR; relay it to the captain.
+     holding a copy:` line lists each PR with its age, measured from the run's
+     delivery (its last `complete` event in `retro.jsonl` beside the state),
+     else from the official park record's `parked_at`; with neither it says
+     `age unknown` (an age is never guessed). A wait over 7 days prints one
+     `notify` line per task and PR; relay it to the captain.
    - merged: official merge-time cleanup, `fm-park.sh land <task>
      --if-eligible`, tears a parked lane down and returns its copy.
    - closed without merge (abandoned, or replaced by another PR): the exact
@@ -88,8 +95,9 @@ live task record or a lease holds. It:
    hold credentials.
 4. Leaves untouched, reported as `kept`, a copy whose HEAD carries commits that
    are on no remote and not in the archive, one with a running process, a task
-   whose live record has another session, and the tasks of a run this engine
-   cannot read (an older engine's state): reconcile those by hand.
+   whose live record has another session, a task another run still holds, and
+   the tasks of a run this engine cannot read (an older engine's state):
+   reconcile those by hand.
 
 It refuses, with the reason, an archive remote that is origin by any spelling,
 alias (`insteadOf`/`pushInsteadOf`), fetch or push URL, before anything is

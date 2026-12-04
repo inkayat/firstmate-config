@@ -124,6 +124,11 @@ task_meta() {
 }
 # <task> <days ago>: the official park record (fm-park.sh park) of a lane parked that long ago
 parked() { printf 'pr=%s\nhead=x\nparked_at=%s\n' "$(sed -n 's/^pr=//p' "$RH/state/$1.meta")" "$(( $(date +%s) - $2 * 86400 - 60 ))" > "$RH/state/$1.review-park"; }
+# <run dir> <days ago>: the run's delivery (its retro.jsonl `complete` event) that long ago
+delivered_ago() {
+  local f="$RH/data/$1/retro.jsonl"
+  jq -c --argjson t "$(( $(date +%s) - $2 * 86400 - 60 ))" 'if .event == "complete" then .ts = $t else . end' "$f" > "$f.new" && mv "$f.new" "$f"
+}
 forge() { printf '%s %s\n' "$2" "$3" > "$TH/forge/$1"; }  # <PR number> <OPEN|CLOSED|MERGED> <head>
 PR=https://github.com/org/alpha/pull
 reconcile() { RECON=$(PATH="$TH/bin:$PATH" FM_HOME="$RH" FIRSTMATE_ROOT="$FAKE" "$FIX_SRC/bin/fm-reconcile" "$@" 2>&1); RRC=$?; }
@@ -187,12 +192,31 @@ reconcile_cases() {
   task_meta old-ship beta-svc "$old_wt" ship gen-NEW-ship; task_meta x-cls beta-svc "$xcls_wt" scout gen-NEW-cls
   mkdir -p "$RH/data/x-cls" && printf 'new report\n' > "$RH/data/x-cls/report.md" && printf 'wip\n' > "$xcls_wt/wip.txt"
 
+  # Runs P (beta-svc): an old stopped run released judge j-qa (session g-jqa); a new running run
+  # reuses that task and session for its open classify round.
+  local jqa_wt spo spn
+  jqa_wt=$(slot_add beta-svc 9) || { bad 'reconcile: run P copy'; return; }
+  spo="$RH/data/run-p-old/workflow.json" spn="$RH/data/run-p-new/workflow.json"
+  ship_run "$btr" "$spo" p-old-ship g-p-old aaaaaaa bbbbbbb
+  "$W" next "$btr" "$spo" --worker j-qa --round 'classify#1' >/dev/null
+  "$W" next "$btr" "$spo" --worker j-qa --round 'classify#1' --session g-jqa >/dev/null
+  "$W" next "$btr" "$spo" --worker j-qa --round 'classify#1' --session g-jqa --report "$T/rk.md" >/dev/null
+  "$W" next "$btr" "$spo" --stop --reason 'superseded by run-p-new' >/dev/null
+  ship_run "$btr" "$spn" p-new-ship g-p-new aaaaaaa bbbbbbb
+  "$W" next "$btr" "$spn" --worker j-qa --round 'classify#1' >/dev/null
+  "$W" next "$btr" "$spn" --worker j-qa --round 'classify#1' --session g-jqa >/dev/null
+  task_meta j-qa beta-svc "$jqa_wt" scout g-jqa
+  mkdir -p "$RH/data/j-qa" && printf 'old report\n' > "$RH/data/j-qa/report.md" && printf 'wip\n' > "$jqa_wt/wip.txt"
+
   # A run this engine cannot read (an older engine's marker) with a live task, and one with none.
   mkdir -p "$RH/data/run-legacy" "$RH/data/run-legacy-quiet"
   jq -n '{workflow: "build-deliver", status: "complete", current: "deliver", history: [{step: "implement", worker: "legacy-1", session: "l-s"}], slots: {}, definition: {}}' \
     > "$RH/data/run-legacy/workflow.json"
   jq -n '{workflow: "build-deliver", status: "complete", current: "deliver", history: [], definition: {}}' > "$RH/data/run-legacy-quiet/workflow.json"
   task_meta legacy-1 alpha "$T/nowhere" ship l-s
+  # A readable stopped run released the same task and session: the unreadable run still holds it.
+  ship_run "$bd" "$RH/data/run-q/workflow.json" legacy-1 l-s "$base_a" "$base_a" \
+    && "$W" next "$bd" "$RH/data/run-q/workflow.json" --stop --reason 'replaced' >/dev/null
 
   # Unowned copies: archivable with a nested repository; unpublished history; a lease race;
   # an unreadable nested repository; a running process; and a dirty copy a live task owns.
@@ -220,9 +244,12 @@ reconcile_cases() {
   reconcile run
   check 'reconcile: refusals make the run exit 1' "$RRC" 1
   check 'reconcile: reconcile never parks or lands a lane whose PR is open' "$(logged park)" ''
-  has 'reconcile: open merge-pending PRs holding copies are counted on their own line' "$RECON" \
-    "waiting 1 merge-pending PR(s) holding a copy: $PR/1 (age unknown: not parked)"
-  lacks 'reconcile: an unknown wait is never notified' "$RECON" 'notify a-ship'
+  has 'reconcile: open merge-pending PRs holding copies are counted on their own line, aged from delivery' "$RECON" \
+    "waiting 1 merge-pending PR(s) holding a copy: $PR/1 (0 days)"
+  lacks 'reconcile: a wait under 7 days is not notified' "$RECON" 'notify a-ship'
+  has 'reconcile: a task an open round of another run holds is kept' "$RECON" "kept j-qa: run $spn still holds it"
+  check 'reconcile: the held task is never torn down or closed and keeps its work' \
+    "$(logged teardown | grep -c '^j-qa$') $(logged backlog | grep -c j-qa) $(present "$RH/state/j-qa.meta") $(cat "$jqa_wt/wip.txt")" '0 0 present wip'
   check 'reconcile: the merge-pending ship is never torn down, so its work stays open' "$(logged teardown | grep -c '^a-ship$')/$(logged backlog | grep -c a-ship)" '0/0'
   check 'reconcile: the merge-pending ship keeps its record, copy and commit' "$(present "$RH/state/a-ship.meta") $(git -C "$impl_wt" rev-parse HEAD)" "present $a_sha"
   has 'reconcile: the recorded judge of a running run is torn down' "$RECON" 'teardown b-cls: done'
@@ -236,6 +263,8 @@ reconcile_cases() {
   check 'reconcile: reused ids are never torn down and keep their work' \
     "$(logged teardown | grep -cE '^(old-ship|x-cls)$') $(cat "$xcls_wt/wip.txt")" '0 wip'
   has 'reconcile: a run this engine cannot read is reported, not refused' "$RECON" 'kept legacy-1: its run'
+  has 'reconcile: a task an unreadable run holds is kept' "$RECON" "kept legacy-1: run $RH/data/run-legacy/workflow.json still holds it"
+  check 'reconcile: a task an unreadable run holds is never torn down' "$(logged teardown | grep -c '^legacy-1$')" 0
   lacks 'reconcile: an unreadable run is never a refusal' "$RECON" "refused $RH/data/run-legacy"
   lacks 'reconcile: fm-teardown.sh never receives --force' "$(logged teardown)" '--force'
   has 'reconcile: a dirty unowned copy with a nested repository is reclaimed' "$RECON" "reclaimed $nested_wt"
@@ -278,9 +307,9 @@ SH
   local_commit "$b" 'beta feature' >/dev/null
   git -C "$RH/projects/beta-svc" remote add fm-archive "$T/elsewhere.git"
   rm -rf "$c_wt/ignored/vendor" && printf 'uncommitted\n' > "$c_wt/wip.txt"
-  parked a-ship 9
+  delivered_ago run-a 9; parked a-ship 2
   reconcile run
-  has 'reconcile: the wait is measured from the official park record' "$RECON" "waiting 1 merge-pending PR(s) holding a copy: $PR/1 (9 days)"
+  has 'reconcile: the wait is measured from the run delivery, not a later park' "$RECON" "waiting 1 merge-pending PR(s) holding a copy: $PR/1 (9 days)"
   has 'reconcile: a wait over 7 days is notified' "$RECON" "notify a-ship: PR $PR/1 has waited 9 days for merge"
   has 'reconcile: a lease taken after the scan is refused' "$RECON" "refused $race_wt: lease changed before cleanup"
   check 'reconcile: the raced copy keeps its file and the other lease' \
@@ -351,8 +380,9 @@ SH
   check 'reconcile: the changed copy keeps both files' "$(cat "$changed_wt/first.txt") $(cat "$changed_wt/late-write.txt")" 'first arrived late'
   rm -f "$TH/after-lease"
 
-  # Round 6: the parked lane's PR merges; a closed PR replaced by another lane's PR; an unreadable PR.
-  local f_wt f1 f2 h_wt h1 sf sh su
+  # Round 6: the parked lane's PR merges; a closed PR replaced by another lane's PR; an unreadable PR;
+  # a lane officially resumed under a new session; reused ids whose copy does not carry the run's head.
+  local f_wt f1 f2 h_wt h1 sf sh su r_wt r1 r2 n_wt m_wt
   forge 1 MERGED "$a_sha"
   f_wt=$(slot_add alpha 10) && f1=$(local_commit "$f_wt" 'f pr head') && f2=$(local_commit "$f_wt" 'f unpublished') \
     && h_wt=$(slot_add alpha 11) && h1=$(local_commit "$h_wt" 'h replacement') || { bad 'reconcile: run F/H copies'; return; }
@@ -361,11 +391,30 @@ SH
   ship_run "$bd" "$sf" f-ship f-s "$base_a" "$f2" && "$W" next "$bd" "$sf" --outcome done >/dev/null
   task_meta h-ship alpha "$h_wt" ship h-s "$PR/3"; forge 3 OPEN "$h1"; parked h-ship 3
   ship_run "$bd" "$sh" h-ship h-s "$base_a" "$h1" && "$W" next "$bd" "$sh" --outcome done >/dev/null
+  rm -f "$RH/data/run-h/retro.jsonl"
   task_meta u-ship alpha "$T/nowhere" ship u-s "$PR/9"
   ship_run "$bd" "$su" u-ship u-s "$base_a" "$f1" && "$W" next "$bd" "$su" --outcome done >/dev/null
+  # Run R: delivered, then officially resumed (relaunch: new spawn_gen, same copy, a new commit).
+  r_wt=$(slot_add alpha 12) && r1=$(local_commit "$r_wt" 'r delivered') || { bad 'reconcile: run R copy'; return; }
+  task_meta r-ship alpha "$r_wt" ship r-s "$PR/4"
+  ship_run "$bd" "$RH/data/run-r/workflow.json" r-ship r-s "$base_a" "$r1" && "$W" next "$bd" "$RH/data/run-r/workflow.json" --outcome done >/dev/null
+  rm -f "$RH/data/run-r/retro.jsonl"
+  task_meta r-ship alpha "$r_wt" ship g-r-relaunched "$PR/4"; r2=$(local_commit "$r_wt" 'r review fix'); forge 4 OPEN "$r2"
+  # Runs N and M: reused ids under new sessions; N's copy lacks its head, M's head is on the default branch.
+  n_wt=$(slot_add alpha 13) && m_wt=$(slot_add alpha 14) || { bad 'reconcile: run N/M copies'; return; }
+  ship_run "$bd" "$RH/data/run-n/workflow.json" n-ship n-s "$base_a" "$h1" && "$W" next "$bd" "$RH/data/run-n/workflow.json" --outcome done >/dev/null
+  ship_run "$bd" "$RH/data/run-m/workflow.json" m-ship m-s "$base_a" "$base_a" && "$W" next "$bd" "$RH/data/run-m/workflow.json" --outcome done >/dev/null
+  task_meta n-ship alpha "$n_wt" ship gen-NEW-n "$PR/5"; forge 5 CLOSED "$base_a"
+  task_meta m-ship alpha "$m_wt" ship gen-NEW-m "$PR/6"; forge 6 CLOSED "$base_a"
   printf '#!/bin/sh\necho "archive unavailable" >&2\nexit 1\n' > "$T/shared-archive.git/hooks/pre-receive"
   chmod +x "$T/shared-archive.git/hooks/pre-receive"
   reconcile run
+  has 'reconcile: an officially resumed lane is still counted, and an age is never guessed' "$RECON" \
+    "waiting 2 merge-pending PR(s) holding a copy: $PR/3 (3 days), $PR/4 (age unknown: no delivery or park record)"
+  has 'reconcile: a reused id whose copy lacks the run head is kept' "$RECON" 'kept n-ship: its live record (spawn_gen gen-NEW-n)'
+  has 'reconcile: a reused id whose run head is on the default branch is kept' "$RECON" 'kept m-ship: its live record (spawn_gen gen-NEW-m)'
+  check 'reconcile: reused merge-pending ids are never archived or torn down' \
+    "$(logged teardown | grep -cE '^(n-ship|m-ship)$') $(present "$RH/state/n-ship.meta") $(present "$RH/state/m-ship.meta")" '0 present present'
   has 'reconcile: a merged parked lane goes through official merge-time cleanup' "$RECON" "cleaned up a-ship: PR $PR/1 merged"
   check 'reconcile: the merged parked lane returns its copy to the pool' "$(slot_status alpha 1) $(present "$RH/state/a-ship.meta")" 'available gone'
   has 'reconcile: a closed PR head the archive does not take is refused' "$RECON" 'refused f-ship: remote: archive unavailable'
@@ -387,8 +436,14 @@ SH
   has 'reconcile: the closed PR lane is then torn down normally' "$RECON" 'teardown f-ship: done'
   check 'reconcile: the closed PR lane returns its copy' "$(slot_status alpha 10)" available
   check 'reconcile: the replacement keeps its record, copy and commit' "$(present "$RH/state/h-ship.meta") $(git -C "$h_wt" rev-parse HEAD)" "present $h1"
-  has 'reconcile: the replacement PR is counted as waiting' "$RECON" "waiting 1 merge-pending PR(s) holding a copy: $PR/3 (3 days)"
+  has 'reconcile: the replacement PR is counted as waiting' "$RECON" "waiting 2 merge-pending PR(s) holding a copy: $PR/3 (3 days), $PR/4"
   lacks 'reconcile: a wait under 7 days is not notified' "$RECON" 'notify h-ship'
+  # The resumed lane's PR is closed: its exact forge head is archived, then it is torn down.
+  forge 4 CLOSED "$r2"
+  reconcile run
+  has 'reconcile: a resumed lane whose PR closed has its forge head archived' "$RECON" "archived r-ship: $T/shared-archive.git refs/heads/fm-archive/r-ship-pr4=$r2"
+  has 'reconcile: the resumed lane is then torn down' "$RECON" 'teardown r-ship: done'
+  check 'reconcile: the resumed lane returns its copy' "$(slot_status alpha 12)" available
 
   # Archive identity: origin under any spelling, alias or push URL is never an archive, checked before a push.
   local guard_wt

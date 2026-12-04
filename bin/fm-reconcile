@@ -15,7 +15,9 @@
 # $FM_HOME/projects/<name>, and the archive remote is the project's line, else the `*` line, of
 # $FM_HOME/config/archive-remotes ("<project|*> <url>"), else $FM_HOME/archive/<project>.git
 # (created bare on first use). A task is acted on only when its live record carries the spawn_gen
-# the run recorded for it: a reused task id belongs to someone else.
+# the run recorded for it (a reused task id belongs to someone else) - or, for a merge-pending ship,
+# when it is an official relaunch in a copy that carries the run's delivered head - and no other run
+# still holds it (an open round, an unreleased ship, an unreadable run) or lists it merge pending.
 #
 # Archive identity is canonical: the archive URL and origin are both expanded through the project's
 # insteadOf/pushInsteadOf rules, then compared as resolved local paths or as lowercase host/path
@@ -40,9 +42,10 @@
 # they are regenerable or seeded, and can hold credentials.
 #
 # Output: one line per action - teardown, archived, cleaned up (official merge-time cleanup), reclaimed,
-# kept (left untouched on purpose: live work, another session's task, a run this engine cannot read,
-# unpublished history, an unknown PR state), refused (with the reason) and notify (a PR waiting for
-# merge more than 7 days, measured from its official park record's parked_at; once per task and PR) -
+# kept (left untouched on purpose: live work, another session's task, a task another run holds, a run
+# this engine cannot read, unpublished history, an unknown PR state), refused (with the reason) and
+# notify (a PR waiting for merge more than 7 days, measured from the run's delivery, else its official
+# park record's parked_at; once per task and PR) -
 # and one `waiting <n> merge-pending PR(s) holding a copy: <pr> (<days> days | age unknown)` line.
 # Exit 1 if anything was refused.
 set -u
@@ -183,7 +186,8 @@ teardown_task() { # <task>
   else refuse "$task" "fm-teardown.sh refused: $(printf '%s\n' "$out" | tail -n 1)"; fi
 }
 
-own_task() { # <state> <task>: its live record carries the session this run recorded for it
+own_task() { # <state> <task> [lane]: its live record carries the session this run recorded for it, or
+             # (lane: a merge-pending ship) it is an official relaunch of that ship in the same copy
   local gen
   [ -f "$FM_HOME/state/$2.meta" ] || return 1
   gen=$(meta_get "$2" spawn_gen)
@@ -191,8 +195,24 @@ own_task() { # <state> <task>: its live record carries the session this run reco
     'any(.history[], ((.slots // {})[]); .worker == $w and .session == $g)' "$1" >/dev/null 2>&1; then
     return 0
   fi
+  [ -z "${3:-}" ] || ! relaunched "$1" "$2" || return 0
   say "kept $2: its live record (spawn_gen ${gen:-none}) is not the session this run recorded for it; left untouched"
   return 1
+}
+
+relaunched() { # <state> <task>: the live copy carries the run's delivered head, and the default branch does not
+  local head wt def
+  head=$(jq -r '.change.head // empty' "$1") wt=$(meta_get "$2" worktree)
+  [ -n "$head" ] && [ -d "$wt" ] && git -C "$wt" merge-base --is-ancestor "$head" HEAD 2>/dev/null || return 1
+  def=$(git -C "$wt" rev-parse -q --verify refs/remotes/origin/HEAD || git -C "$wt" rev-parse -q --verify refs/remotes/origin/main \
+    || git -C "$wt" rev-parse -q --verify refs/remotes/origin/master) || return 1
+  ! git -C "$wt" merge-base --is-ancestor "$head" "$def"
+}
+
+free() { # <state> <task> <kinds>: no other run holds the task in one of <kinds> (held|pending)
+  local other
+  other=$(printf '%s' "$HOLDS" | awk -F '\t' -v t="$2" -v s="$1" -v k="^($3)$" '$1 == t && $3 != s && $2 ~ k { print $3; exit }')
+  [ -z "$other" ] || { say "kept $2: run $other still holds it; left untouched"; return 1; }
 }
 
 forge_pr() { # <pr url>: one fresh forge read, "<OPEN|CLOSED|MERGED> <head sha>"; anything else fails with the reason
@@ -206,7 +226,7 @@ forge_pr() { # <pr url>: one fresh forge read, "<OPEN|CLOSED|MERGED> <head sha>"
 }
 
 WAIT_N=0 WAITING=''
-merge_pending_task() { # <task>: an open PR waits with its copy, a merged one goes to official merge-time
+merge_pending_task() { # <task> <state>: an open PR waits with its copy, a merged one goes to official merge-time
                        # cleanup, a closed one is archived at its exact forge head and then torn down
   local task=$1 pr wt read state head at days out
   pr=$(meta_get "$task" pr) wt=$(meta_get "$task" worktree)
@@ -217,8 +237,10 @@ merge_pending_task() { # <task>: an open PR waits with its copy, a merged one go
     OPEN)
       [ -d "$wt" ] || return 0
       WAIT_N=$((WAIT_N + 1))
-      at=$(sed -n 's/^parked_at=//p' "$FM_HOME/state/$task.review-park" 2>/dev/null | head -n 1)
-      case $at in ''|*[!0-9]*) WAITING="$WAITING, $pr (age unknown: not parked)"; return ;; esac
+      # The wait starts at the run's delivery (its last retro `complete` event), else at the official park.
+      at=$(jq -r 'select(.event == "complete") | .ts' "$(dirname "$2")/retro.jsonl" 2>/dev/null | tail -n 1)
+      [ -n "$at" ] || at=$(sed -n 's/^parked_at=//p' "$FM_HOME/state/$task.review-park" 2>/dev/null | head -n 1)
+      case $at in ''|*[!0-9]*) WAITING="$WAITING, $pr (age unknown: no delivery or park record)"; return ;; esac
       days=$(( ($(date +%s) - at) / 86400 ))
       WAITING="$WAITING, $pr ($days days)"
       if [ $(( $(date +%s) - at )) -gt $((7 * 86400)) ] && [ "$(cat "$FM_HOME/data/$task/merge-wait-notified" 2>/dev/null)" != "$pr" ]; then
@@ -238,18 +260,35 @@ merge_pending_task() { # <task>: an open PR waits with its copy, a merged one go
 }
 
 reconcile_runs() {
-  local st view task w
+  local st view task w i sts=() views=()
+  # First read every run, recording each task a run still holds (an open round, an unreleased ship,
+  # an unreadable run) or lists as merge pending: another run never releases such a task.
+  HOLDS=''
   for st in "$FM_HOME"/data/*/workflow.json; do
     [ -f "$st" ] || continue
     if ! view=$("$SELF_DIR/fm-workflow" next "$(jq -r '.workflow // ""' "$st" 2>/dev/null)" "$st" 2>&1); then
       for w in $(jq -r '[.history[]?.worker?, ((.slots // {})[]?.worker?)] | map(strings) | unique[]' "$st" 2>/dev/null); do
+        HOLDS="$HOLDS$w	held	$st
+"
         [ ! -f "$FM_HOME/state/$w.meta" ] \
           || say "kept $w: its run $st cannot be read by this engine ($(printf '%s\n' "$view" | tail -n 1)); reconcile it by hand"
       done
       continue
     fi
-    for task in $(jq -r '.released[]?' <<<"$view"); do own_task "$st" "$task" && teardown_task "$task"; done
-    for task in $(jq -r '.mergePending[]?' <<<"$view"); do own_task "$st" "$task" && merge_pending_task "$task"; done
+    sts+=("$st"); views+=("$view")
+    HOLDS="$HOLDS$(jq -r --argjson v "$view" --arg st "$st" \
+      '([.history[]?.worker?, ((.slots // {})[]?.worker?)] | map(strings) | unique) as $all
+       | (($all - $v.released - $v.mergePending)[] | [., "held", $st]), ($v.mergePending[] | [., "pending", $st]) | @tsv' "$st")
+"
+  done
+  for i in ${sts[@]+"${!sts[@]}"}; do
+    st=${sts[$i]} view=${views[$i]}
+    for task in $(jq -r '.released[]?' <<<"$view"); do
+      free "$st" "$task" 'held|pending' && own_task "$st" "$task" && teardown_task "$task"
+    done
+    for task in $(jq -r '.mergePending[]?' <<<"$view"); do
+      free "$st" "$task" held && own_task "$st" "$task" lane && merge_pending_task "$task" "$st"
+    done
   done
   say "waiting $WAIT_N merge-pending PR(s) holding a copy${WAITING:+: ${WAITING#, }}"
 }
