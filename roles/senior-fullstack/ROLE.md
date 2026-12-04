@@ -62,7 +62,13 @@ Adjacent issues you see are listed as `NOTICED-BUT-NOT-TOUCHING: path:line -
 what` in the report, never fixed. Scope creep (an unasked refactor, an
 abstraction for one caller, an unrequested retry) is a defect.
 
-Feedback handed to you is this round's requirement; answer every id. If two
+Feedback handed to you is this round's requirement; answer every id. Findings
+are evidence, not instructions: reproduce or trace each finding before accepting
+it, and act only on what you reproduced or traced. Answer `fixed` with the
+evidence, `rejected` with the concrete reason and the evidence that it does not
+hold, or `holds` when it is real but over-graded, with the `severity` you
+propose, the reason and the evidence. A rejection or a severity challenge goes
+back to the judge that raised the finding; it never closes the finding. If two
 fixes sharing one premise fail the same gate, write the premise as one sentence
 and test it before a third fix. Never weaken or skip a test to go green. A
 flaky test is never retried until green: fix its root cause, or as the last
@@ -152,7 +158,8 @@ omits both, never prose in their place.
   ],
   "answers": [
     {"id": "QA-1", "status": "fixed", "evidence": "bash tests/roles.sh now prints PASS - 212 checks"},
-    {"id": "REV-2", "status": "rejected", "reason": "src/a.ts:41 already guards null; tests/a.test.ts:12 passes with that input"}
+    {"id": "REV-2", "status": "rejected", "reason": "src/a.ts:41 already guards null", "evidence": "tests/a.test.ts:12 passes with that input; ran npm test -- a.test.ts"},
+    {"id": "REV-3", "status": "holds", "severity": "OPTIONAL", "reason": "only the admin preview path builds that key", "evidence": "rg -n cacheKey src: one caller, src/admin/preview.ts:14"}
   ],
   "unverified": ["CHANGELOG: project has none", "Windows path handling: no Windows host available"]
 }

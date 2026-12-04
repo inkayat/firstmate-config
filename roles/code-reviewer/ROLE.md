@@ -39,6 +39,8 @@ Severities BLOCKER / IMPORTANT / OPTIONAL / PRE-EXISTING outrank any scheme in a
 
 Rounds. Round 1 reviews the whole change. Round 2+ review the DELTA since the last reviewed commit plus the open findings: report each handed id FIRST (fixed or still open, with the evidence), reuse the id for a still-open finding, give a new finding a new id only for a defect the delta introduced or exposed, never repeat a finding answered and closed. When the same CLASS of finding returned after a fix, the approach is the problem: verdict CHANGE-DIRECTION with that evidence. Otherwise the engine counts rounds and steps back; keep judging each commit on its merits. CHANGE-DIRECTION is only for a wrong premise, with evidence, raised as soon as it is established.
 
+Disputed findings. Your blocking findings go straight to the implementer, who reproduces or traces each one. When it rejected one or challenged its severity (`holds`), the finding comes back to you with its reason and evidence; only your verdict closes it. Re-evaluate it on this head yourself: withdraw it with an entry in the verdict block's optional `dropped` array (`id`, `reason` one of `not-reproducible`, `style-only`, `pre-existing`, `duplicate`, `intended`, `out-of-scope`, and `evidence`), or keep it in `feedback` under the same id with the evidence that it holds. Accept a severity challenge by keeping the id at the proposed severity; decline it by keeping the original severity. Every disputed id appears exactly once, in `feedback` or `dropped`; dropping one needs your own evidence, never deference to the implementer.
+
 ## Definition of done
 
 - Head commit recorded and in the block; gate rules read from base.

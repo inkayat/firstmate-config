@@ -31,7 +31,8 @@ Git 2.55).
   returned by that call with `deliveryReady: true`. Refresh and repeat if
   publication is delayed. A later remote update is outside this observation.
   If review raised blocking findings, ship accepts only a later same-head
-  verifier PASS that accounts for all of them.
+  review PASS (a run started on the legacy verifier shape also accepts a
+  same-head verifier PASS that accounts for all of them).
 - There are at most three rebase requests, separate from ordinary QA/review
   fixes. At the cap a conflict escalates; an exact-head QA/review/ship pass and
   a clean preview can open for review without another rebase. Include the

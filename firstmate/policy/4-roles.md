@@ -50,8 +50,9 @@ dispatch category:
 - `risk-classifier` - reads the change and sets its risk tier, whether a
   security review is required and the diff-triggered checklist items that
   match; ends with a risk block
-- `finding-verifier` - tries to disprove each review or security finding
-  before it reaches the implementer; only confirmed findings go back
+- `finding-verifier` - tried to disprove each review or security finding
+  before it reached the implementer; no current workflow binds it, it is kept
+  only for runs started on a definition with verifier steps
 - `release-engineer` - decides ship-readiness for the head commit and prepares
   the delivery package (verification stamp, risk, rollback); never pushes or
   merges

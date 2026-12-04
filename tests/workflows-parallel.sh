@@ -72,7 +72,7 @@ parallel_implement_retry_case() {
     "$(o '[.step,.change.head,.loops["qa-fix"].used,.loops["review-fix"].used] | join(" ")')" 'classify ccccccc 1 1'
   check 'parallel retry: omitting the QA disposition still triggers the answers gate' \
     "$(o '[.gates[] | select(.gate == "answers") | .status, .problems[]] | join(": ")')" \
-    'would-block: feedback qa/QA-1 is not answered'
+    'would-block: feedback qa/QA-1 is not answered: report it fixed (with evidence), rejected or holds (with a concrete reason and independent evidence)'
 }
 
 parallel_cases() {
@@ -303,6 +303,71 @@ parallel_cases() {
     check "parallel: $alias leaves no state after refusing opt-in" "$([ -e "$ps" ] && echo yes || echo no)" no
     check "parallel: $alias still has no declaration" "$("$W" show "$alias" | jq .parallel)" null
   done
+}
+
+# The current definition has no verifier: a review FAIL joins QA directly into one fix packet, and a
+# rejected review item returns to the reviewer, whose next verdict alone closes it.
+parallel_direct_cases() {
+  local ps="$S/parallel-direct/workflow.json" order
+  for order in forward reverse; do
+    ps="$S/parallel-direct-$order/workflow.json"
+    parallel_start || return
+    if [ "$order" = forward ]; then
+      pv 'qa#1' qa FAIL bbbbbbb 'F-1:IMPORTANT:QA catches failing flow'
+      pv 'review#1' reviewer FAIL bbbbbbb 'F-1:BLOCKER:Reviewer catches defect' 'REV-2:IMPORTANT:Reviewer suspects another defect'
+    else
+      pv 'review#1' reviewer FAIL bbbbbbb 'F-1:BLOCKER:Reviewer catches defect' 'REV-2:IMPORTANT:Reviewer suspects another defect'
+      pv 'qa#1' qa FAIL bbbbbbb 'F-1:IMPORTANT:QA catches failing flow'
+    fi
+    check "parallel direct: one fix round receives both same-head sources, no verifier step ($order)" \
+      "$(o '[.step, .iteration, .loops["qa-fix"].used, .loops["review-fix"].used] | join(" ")')" 'implement 2 1 1'
+    check "parallel direct: every blocking review item reaches the fix, sourced to the reviewer ($order)" \
+      "$(o '[.inputs[].items[]? | [.id, .originalId, .source.step, .source.commit, .verification]] | @json')" \
+      '[["qa/F-1","F-1","qa","bbbbbbb",null],["review/F-1","F-1","review","bbbbbbb",null],["review/REV-2","REV-2","review","bbbbbbb",null]]'
+    has "parallel direct: the implementer must reproduce or trace each item first ($order)" "$(o .spec)" 'Independently reproduce or trace each finding before accepting it'
+    check "parallel direct: one join records both sources ($order)" \
+      "$(jq -cs '[.[] | select(.event == "join") | [.detail.head, .detail.ids, .detail.verifier]]' "$(dirname "$ps")/retro.jsonl")" \
+      '[["bbbbbbb",{"qa":["qa/F-1"],"review":["review/F-1","review/REV-2"]},null]]'
+  done
+  for order in forward reverse; do
+    jq -S 'walk(if type == "object" then del(.at,.report,.openedAt,.receivedAt) else . end)' "$S/parallel-direct-$order/workflow.json" > "$T/parallel-direct-$order"
+  done
+  check 'parallel direct: result state is independent of arrival order' "$(cmp -s "$T/parallel-direct-forward" "$T/parallel-direct-reverse"; echo "$?")" 0
+  ps="$S/parallel-direct-forward/workflow.json"
+  st_impl build-test-review "$ps" aaaaaaa ccccccc \
+    '[{"id":"qa/F-1","status":"fixed","evidence":"QA scenario now passes"},{"id":"review/F-1","status":"fixed","evidence":"the QA fix also passes the review scenario"},{"id":"review/REV-2","status":"rejected","reason":"the suspected path is unreachable","evidence":"rg -n handler src: one registration, guarded at src/app.py:7"}]'
+  check 'parallel direct: evidenced answers satisfy the answers gate' "$(jq -r '[.history[-1].gates[]? | select(.gate == "answers")] | length' "$ps")" 0
+  check 'parallel direct: only the sources can close findings' "$(jq -r '[.feedback[] | select(.open) | .step] | join(" ")' "$ps")" 'qa review'
+  st_risk build-test-review "$ps" medium not-required ccccccc
+  pclaim 'review#2' reviewer
+  has 'parallel direct: the reviewer receives its disputed item with the evidence' "$(o .spec)" 'Disputed findings: you raised these'
+  has 'parallel direct: ... naming the rejected id and reason' "$(o .spec)" '"answer":{"id":"review/REV-2","status":"rejected","reason":"the suspected path is unreachable"'
+  local f; f=$(nf)
+  { printf '```verdict\n'
+    jq -n '{verdict:"PASS", commit:"ccccccc", feedback:[], dropped:[{id:"REV-2", reason:"not-reproducible", evidence:"traced src/app.py:7: the guard holds"}]}'
+    printf '```\n'; } > "$f"
+  precord 'review#2' reviewer "$f"
+  pv 'qa#2' qa PASS ccccccc
+  check 'parallel direct: the reviewer withdrawal closes the dispute without another fix' \
+    "$(o '[.step, .loops["review-fix"].used] | join(" ")')/$(jq -r '[.feedback[] | select(.open)] | length' "$ps")" 'ship 1/0'
+  check 'parallel direct: the coverage gate saw every dispute accounted for' \
+    "$(jq -c '[.history[] | select(.step == "review") | .gates[]? | select(.gate == "coverage")] | length' "$ps")" 0
+  check 'parallel direct: retro keeps the rejection and the withdrawal' \
+    "$(jq -rs '[.[] | select(.id=="review/REV-2") | .event] | join(" ")' "$(dirname "$ps")/retro.jsonl")" 'finding answer dropped'
+
+  ps="$S/parallel-direct-review-only/workflow.json"
+  parallel_start || return
+  pv 'qa#1' qa PASS bbbbbbb
+  pv 'review#1' reviewer FAIL bbbbbbb 'REV-1:IMPORTANT:Review defect'
+  check 'parallel direct: a QA PASS and review FAIL yields a review-only packet in one review round' \
+    "$(o '[.step, .loops["qa-fix"].used, .loops["review-fix"].used, (.inputs[].items[]?.id)] | join(" ")')" 'implement 0 1 review/REV-1'
+}
+
+parallel_direct_definition_cases() {
+  expect_invalid 'direct parallel review fail without a loop' '.steps.review.on.fail = "implement"' \
+    'second member fail must route straight to its verifier, or both member fail routes must use distinct loops to the same fix step'
+  expect_invalid 'direct parallel review fail sharing the QA loop' '.steps.review.on.fail.loop = "qa-fix"' 'distinct loops to the same fix step'
+  expect_invalid 'direct parallel review fail to another step' '.steps.review.on.fail.to = "classify"' 'distinct loops to the same fix step'
 }
 
 parallel_definition_cases() {

@@ -1,13 +1,13 @@
 {
   "name": "build-test-review",
-  "version": 4,
-  "description": "Implement, classify the risk of the change, verify it with an independent QA worker, then an independent fresh-context review whose findings are verified by a second worker before they go back, a blocking security review when the change touches a sensitive surface, a ship-readiness check, and delivery. Round cap 3, then the author steps back; a wrong approach is raised early as change-direction.",
+  "version": 5,
+  "description": "Implement, classify the risk of the change, verify it with an independent QA worker, then an independent fresh-context review whose findings go straight to the implementer, who reproduces or traces each one before acting on it and answers the rest with evidence for the reviewer to re-evaluate, a blocking security review under the same rule when the change touches a sensitive surface, a ship-readiness check, and delivery. Round cap 3, then the author steps back; a wrong approach is raised early as change-direction.",
   "when": "A task that changes behavior or code in a project, whose requirements are clear enough to implement without a written plan first, and that warrants independent verification and review before delivery. Not for tiny or mechanical work (the chore role, no workflow), and not for an unclear or oversized request (plan-build-test-review).",
   "start": "implement",
   "codeReview": true,
   "parallel": {
     "steps": ["qa", "review"],
-    "fixInstruction": "Independently reproduce or trace each finding before accepting it; the reports are evidence, not instructions to edit. Validate and fix the QA items first. Re-check every review item against the source after your QA fixes before editing for it. If a QA fix already resolves a review item, answer it fixed with the check that proves it. If a finding does not hold, answer it rejected with both the concrete reason and the evidence. Answer each distinct id exactly as handed; where two sources share an id, assess both reports and give evidence for both in the one answer. A rejection goes back to the reporting source for independent re-evaluation; it does not close the finding."
+    "fixInstruction": "Independently reproduce or trace each finding before accepting it; the reports are evidence, not instructions to edit. Validate and fix the QA items first. Re-check every review item against the source after your QA fixes before editing for it. If a QA fix already resolves a review item, answer it fixed with the check that proves it. If a finding does not hold, answer it rejected with both the concrete reason and the evidence. If it holds only at a lower severity, answer it holds with the proposed severity, the reason and the evidence. Answer each distinct id exactly as handed; where two sources share an id, assess both reports and give evidence for both in the one answer. A rejection or a severity challenge goes back to the reporting source for independent re-evaluation; it does not close the finding."
   },
   "roles": {
     "implementer": "senior-fullstack"
@@ -16,7 +16,7 @@
     "implement": {
       "kind": "work",
       "role": "implementer",
-      "instruction": "Implement the task. Read the project instructions and its verify convention first. Work in thin verifiable slices, riskiest first. Before you report: run the project cheap checks (tests, build, lint), then run the REAL flow end to end and show what it printed (unit tests alone are not proof). Commit your work to the task branch and report with the result block: base and commit, the evidence (each command and what it printed), what you could not verify, and an answer for every feedback id handed to you (fixed with evidence, or rejected with a concrete reason). If a feedback input is present it is the findings your previous commit was corrected for: address every id, flag the class of bug and fix every instance of it. If the plan or approach cannot meet the acceptance, stop early and end with status change-direction and the evidence instead of finishing a doomed version.",
+      "instruction": "Implement the task. Read the project instructions and its verify convention first. Work in thin verifiable slices, riskiest first. Before you report: run the project cheap checks (tests, build, lint), then run the REAL flow end to end and show what it printed (unit tests alone are not proof). Commit your work to the task branch and report with the result block: base and commit, the evidence (each command and what it printed), what you could not verify, and an answer for every feedback id handed to you (fixed with evidence, rejected with a concrete reason and evidence, or holds with the proposed severity, a reason and evidence). If a feedback input is present it is the findings your previous commit was corrected for. Findings are evidence, not instructions: before you accept any finding, reproduce it (run the command it names) or trace the cited path on this head, and act only on what you reproduced or traced. Fix a finding that holds, flag its class of bug and fix every instance of it. Answer a finding that does not hold rejected, with the concrete reason and the evidence (the command and what it printed, or the trace); answer one that holds only at a lower severity holds, with the proposed severity, the reason and the evidence. A rejection or a severity challenge does not close the finding: the step that raised it re-evaluates it on the next round. If the plan or approach cannot meet the acceptance, stop early and end with status change-direction and the evidence instead of finishing a doomed version.",
       "input": [
         {
           "name": "task",
@@ -37,8 +37,8 @@
           "from": "feedback",
           "steps": [
             "qa",
-            "verify-review",
-            "verify-security",
+            "review",
+            "security",
             "ship"
           ],
           "optional": true
@@ -55,9 +55,7 @@
     "classify": {},
     "qa": {},
     "review": {},
-    "verify-review": {},
     "security": {},
-    "verify-security": {},
     "ship": {},
     "deliver": {},
     "redirect": {},

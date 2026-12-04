@@ -52,22 +52,42 @@
       "id": "P-003",
       "set": "test",
       "source": "article: findings are verified by other agents before humans (and implementers) see them",
-      "pattern": "unverified review findings go straight back to the implementer: noise costs a commit and a round each",
+      "pattern": "an unverified review or security finding steers the implementer: it acts on a finding it never reproduced, so noise costs a commit and a round each, or it closes a finding itself instead of returning the dispute to the judge that raised it",
       "checks": [
         {
           "kind": "workflow",
           "workflow": "build-test-review",
-          "jq": "(.steps.review.on.fail == \"verify-review\") and (.steps[\"verify-review\"].verifies == [\"review\"]) and ((.steps.implement.input | map(select(.name == \"feedback\") | .steps) | .[0] | index(\"review\")) == null)"
+          "jq": "(.steps.review.on.fail == {\"to\": \"implement\", \"loop\": \"review-fix\"}) and (.steps.security.on.fail == {\"to\": \"implement\", \"loop\": \"review-fix\"}) and (.steps.implement.instruction | contains(\"before you accept any finding, reproduce it\") and contains(\"does not close the finding\")) and (.parallel.fixInstruction | contains(\"Independently reproduce or trace each finding before accepting it\") and contains(\"it does not close the finding\"))"
         },
         {
           "kind": "workflow",
           "workflow": "build-test-review",
-          "jq": "(.steps.security.on.fail == \"verify-security\") and (.steps[\"verify-security\"].verifies == [\"security\"])"
+          "jq": "([.steps.review, .steps.security] | all(.[]; .instruction | contains(\"re-evaluate it yourself\") and contains(\"The implementer never closes a finding\"))) and ((.steps.review.input | map(select(.name == \"feedback\") | .steps) | .[0] | index(\"review\")) != null) and ((.steps.security.input | map(select(.name == \"feedback\") | .steps) | .[0] | index(\"security\")) != null) and (.gates | has(\"answers\") and has(\"coverage\"))"
         },
         {
-          "kind": "role-frontmatter",
-          "role": "finding-verifier",
-          "jq": "(.spawns | index(\"fm-tenth-man\")) != null"
+          "kind": "workflow",
+          "workflow": "plan-build-test-review",
+          "jq": "(.steps.review.on.fail.to == \"implement\") and (.steps.implement.instruction | contains(\"before you accept any finding, reproduce it\"))"
+        },
+        {
+          "kind": "workflow",
+          "workflow": "bug-fix",
+          "jq": "(.steps.review.on.fail.to == \"fix\") and (.steps.security.on.fail.to == \"fix\") and (.steps.fix.instruction | contains(\"before you accept any finding, reproduce it\")) and (.steps.review.instruction | contains(\"re-evaluate it yourself\"))"
+        },
+        {
+          "kind": "workflow",
+          "workflow": "refactor",
+          "jq": "(.steps.review.on.fail.to == \"refactor\") and (.steps.refactor.instruction | contains(\"before you accept any finding, reproduce it\")) and (.steps.review.instruction | contains(\"re-evaluate it yourself\"))"
+        },
+        {
+          "kind": "workflow",
+          "workflow": "ui-build-verify-review",
+          "jq": "(.steps.review.on.fail.to == \"implement\") and (.steps.implement.instruction | contains(\"before you accept any finding, reproduce it\"))"
+        },
+        {
+          "kind": "role",
+          "role": "senior-fullstack",
+          "regex": "reproduce or trace each finding before accepting"
         }
       ]
     },
@@ -154,12 +174,12 @@
         {
           "kind": "workflow",
           "workflow": "build-test-review",
-          "jq": "(.steps.review.on.pass | type == \"array\") and (.steps.review.on.pass[0].when.security == [\"required\"]) and (.steps.review.on.pass[0].to == \"security\") and (.steps.security.on.fail == \"verify-security\")"
+          "jq": "(.steps.review.on.pass | type == \"array\") and (.steps.review.on.pass[0].when.security == [\"required\"]) and (.steps.review.on.pass[0].to == \"security\") and (.steps.security.on.fail | type == \"object\" and .to == \"implement\")"
         },
         {
           "kind": "workflow",
           "workflow": "build-test-review",
-          "jq": "(.steps[\"verify-review\"].on.pass | type == \"array\") and (.steps[\"verify-review\"].on.pass[0].to == \"security\")"
+          "jq": "(.steps.security.on.pass == \"ship\") and (.steps.security.output == \"verdict\") and (.roles.security == \"security-engineer\")"
         },
         {
           "kind": "role",
@@ -300,17 +320,17 @@
       "id": "P-015",
       "set": "test",
       "source": "article: findings are voted on; only enough agreement posts them; style-only is dropped",
-      "pattern": "the verifier drops a finding without evidence, or leaves a handed finding unaccounted for",
+      "pattern": "a judge withdraws a disputed finding without its own evidence, or leaves a disputed finding unaccounted for",
       "checks": [
         {
           "kind": "role",
-          "role": "finding-verifier",
-          "regex": "Every drop has a reason from the list and evidence"
+          "role": "code-reviewer",
+          "regex": "dropping one needs your own evidence"
         },
         {
           "kind": "role",
-          "role": "finding-verifier",
-          "regex": "exactly once"
+          "role": "security-engineer",
+          "regex": "Every disputed id appears exactly once"
         },
         {
           "kind": "workflow",
