@@ -471,11 +471,14 @@ once per completion. Each row asks for one proposals-only improver task. The
 improver writes nothing to the ledger: the Captain records each outcome with
 [`$FM_CONFIG_ROOT/bin/fm-self-improve-ledger`](bin/fm-self-improve-ledger), which
 refuses any write from a task session and accepts only verifiable evidence:
-`proposed` from a `status: done` improver report naming `[PROP-n] class <c>`,
-`rejected` from a tenth-man FAIL verdict naming that proposal or the Captain's
-own reason, `merged` from a commit on the forge default branch
-(`origin/HEAD`, as last fetched) of the configuration checkout running it,
-committed after the proposal; the caller names neither repository nor branch.
+`proposed` from a `status: done` improver report naming `[PROP-n] class <c>` in
+its Proposals section (a candidate refuted under Rejected records nothing),
+`rejected` from a tenth-man FAIL verdict naming that proposal and written after
+it was recorded, or the Captain's own reason, `merged` from a commit on the
+forge default branch (`origin/HEAD`, as last fetched) of the configuration
+checkout running it, committed after the proposal, whose message names
+`[PROP-n] class <c>` and the PR's `#<number>`; the caller names neither
+repository nor branch. Dropped findings are not cases, as in `fm-retro`.
 A proposed pattern is not queued again; a rejected one only after two
 new cases since the rejection; a merged one as soon as it recurs after the
 merge commit's time, which marks

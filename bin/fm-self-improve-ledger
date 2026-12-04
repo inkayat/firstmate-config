@@ -12,17 +12,20 @@
 # Usage:
 #   $FM_CONFIG_ROOT/bin/fm-self-improve-ledger proposed <class> --report <improver-report>
 #       The improver task for queued <class> finished: its report starts `status: done` and
-#       holds exactly one `[PROP-n] class <class>` header. Records the id and report digest.
+#       holds exactly one `[PROP-n] class <class>` header in its Proposals section (one under
+#       Rejected is a refuted candidate, not a proposal). Records the id and report digest.
 #   $FM_CONFIG_ROOT/bin/fm-self-improve-ledger rejected <class> --by tenth-man --verdict <report>
-#       The tenth-man report ends with a valid FAIL verdict block and names the pending
-#       `[PROP-n] class <class>`; a verdict already recorded is refused.
+#       The tenth-man report ends with a valid FAIL verdict block, names the pending
+#       `[PROP-n] class <class>` and was written after the proposal was recorded (PROP-n is
+#       positional, so an earlier attempt's verdict is stale); a verdict already recorded is refused.
 #   $FM_CONFIG_ROOT/bin/fm-self-improve-ledger rejected <class> --by captain --reason <text>
 #       The Captain rejected the pending proposal.
-#   $FM_CONFIG_ROOT/bin/fm-self-improve-ledger merged <class> --pr <url> --commit <sha>
+#   $FM_CONFIG_ROOT/bin/fm-self-improve-ledger merged <class> --pr <https://.../pull/N> --commit <sha>
 #       The full <sha> applying the pending proposal is on the forge's default branch of the
-#       configuration checkout holding this command (refs/remotes/origin/HEAD, as fetched)
-#       and was committed after the proposal; its commit time is the merge date. The
-#       repository and branch are never the caller's choice.
+#       configuration checkout holding this command (refs/remotes/origin/HEAD, as fetched),
+#       was committed after the proposal, and its message names `[PROP-n] class <class>` and
+#       `#N` (a squash merge of a PR titled with the proposal). Its commit time is the merge
+#       date. The repository and branch are never the caller's choice.
 #   Exit 0 when recorded, 1 on a refusal (nothing written), 2 on usage.
 #
 # Needs bash, jq and git. No network: the merge is checked in this checkout as last fetched.
@@ -65,6 +68,10 @@ printf '%s' "$cls" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' || die "clas
 sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | awk '{ print $1 }'; }
 abspath() { printf '%s/%s' "$(cd "$(dirname "$1")" && pwd -P)" "$(basename "$1")"; }
 readable() { [ -f "$1" ] && [ -r "$1" ] || die "cannot read $1; nothing recorded"; }
+mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"; }
+names() { # <file|-> <text>: the text occurs, not followed by a name character
+  awk -v s="$2" '{ l = $0; while ((i = index(l, s)) > 0) { if (substr(l, i + length(s), 1) !~ /[A-Za-z0-9_-]/) f = 1; l = substr(l, i + 1) } } END { exit !f }' "$1"
+}
 
 si_claim
 recs=$(si_records) || die "cannot read $MISC"
@@ -79,8 +86,14 @@ if [ "$op" = proposed ]; then
   readable "$report"
   [ "$(head -n 1 "$report")" = 'status: done' ] \
     || die "the improver run did not complete: $report does not start with 'status: done'; nothing recorded"
-  ids=$(awk -v c="$cls" 'match($0, /^\[PROP-[0-9]+\] class /) && substr($0, RLENGTH + 1) == c { print substr($0, 2, index($0, "]") - 2) }' "$report")
-  [ -n "$ids" ] || die "no proposal id for class $cls in $report; nothing recorded"
+  # only a header in the Proposals section is a proposal; the role lists refuted candidates
+  # under Rejected with the same header, and the section lines are the role's report sections
+  ids=$(awk -v c="$cls" '
+    { l = tolower($0) }
+    l ~ /^[ \t#*>_-]*([0-9]\.[ \t]*)?(log findings|proposals|rejected|prune|open questions|helpers|unverified)/ {
+      sec = l; sub(/^[ \t#*>_-]*([0-9]\.[ \t]*)?/, "", sec); next }
+    sec ~ /^proposals/ && match($0, /^\[PROP-[0-9]+\] class /) && substr($0, RLENGTH + 1) == c { print substr($0, 2, index($0, "]") - 2) }' "$report")
+  [ -n "$ids" ] || die "no proposal id for class $cls in the Proposals section of $report; nothing recorded"
   [ "$(printf '%s\n' "$ids" | wc -l | tr -d ' ')" -eq 1 ] || die "ambiguous: $report holds more than one proposal id for class $cls; nothing recorded"
   [ "$st" != proposed ] || die "class $cls is in flight ([$prop] proposed); nothing recorded"
   [ "$(jq -r .pending <<<"$state")" = true ] || die "class $cls is not queued; a proposal needs a queue row from a workflow completion"
@@ -99,14 +112,18 @@ elif [ "$op" = rejected ]; then
   readable "$verdict"
   "$SELF_ROOT/bin/fm-workflow" verdict "$verdict" 2>/dev/null | jq -e '.valid == true and .verdict == "FAIL"' >/dev/null \
     || die "$verdict is not a valid FAIL verdict; nothing recorded"
-  awk -v s="[$prop] class $cls" '{ l = $0; while ((i = index(l, s)) > 0) { if (substr(l, i + length(s), 1) !~ /[A-Za-z0-9_-]/) f = 1; l = substr(l, i + 1) } } END { exit !f }' "$verdict" \
+  names "$verdict" "[$prop] class $cls" \
     || die "$verdict does not name the pending proposal [$prop] class $cls (stale or unknown); nothing recorded"
+  # PROP-n is positional, so a later attempt reuses the id: only a verdict written after this
+  # proposal was recorded judges it (not a skeptic run inside the improver or an earlier attempt)
+  since=$(jq -r .ts <<<"$state")
+  [ "$(mtime "$verdict")" -ge "$since" ] || die "$verdict predates the proposal [$prop] (recorded $since): stale; nothing recorded"
   digest=$(sha "$verdict")
   ! used proposed reportSha256 "$digest" || die "$verdict is an improver report, not tenth-man evidence; nothing recorded"
   ! used rejected verdictSha256 "$digest" || die "this verdict was already recorded; nothing recorded"
   si_append rejected "$cls" "$(jq -nc --arg p "$prop" --arg v "$(abspath "$verdict")" --arg s "$digest" '{proposal: $p, by: "tenth-man", verdict: $v, verdictSha256: $s}')"
 else
-  printf '%s' "$pr" | grep -Eq '^https://[^[:space:]]+$' || die "the PR must be its https:// URL: $pr"
+  printf '%s' "$pr" | grep -Eq '^https://[^[:space:]]+/pull/[0-9]+$' || die "the PR must be its https://.../pull/<number> URL: $pr"
   printf '%s' "$commit" | grep -Eq '^[0-9a-f]{40}$' || die "the commit must be a full lowercase sha: $commit"
   git -C "$SELF_ROOT" cat-file -e "$commit^{commit}" 2>/dev/null || die "unknown commit $commit in $SELF_ROOT; nothing recorded"
   head=$(git -C "$SELF_ROOT" symbolic-ref -q refs/remotes/origin/HEAD) && case $head in refs/remotes/origin/?*) ;; *) false ;; esac \
@@ -116,6 +133,10 @@ else
   at=$(git -C "$SELF_ROOT" log -1 --format=%ct "$commit") || die "cannot read the commit time of $commit"
   since=$(jq -r .ts <<<"$state")
   [ "$at" -ge "$since" ] || die "$commit predates the proposal [$prop] (committed $at, proposed $since): stale; nothing recorded"
+  msg=$(git -C "$SELF_ROOT" log -1 --format=%B "$commit") || die "cannot read the message of $commit"
+  printf '%s\n' "$msg" | names - "[$prop] class $cls" \
+    || die "$commit does not name the pending proposal [$prop] class $cls in its message; nothing recorded"
+  printf '%s\n' "$msg" | names - "#${pr##*/pull/}" || die "$commit does not reference PR #${pr##*/pull/} in its message; nothing recorded"
   si_append merged "$cls" "$(jq -nc --arg p "$prop" --arg u "$pr" --arg c "$commit" --arg r "$ref" --argjson at "$at" '{proposal: $p, pr: $u, commit: $c, ref: $r, mergedAt: $at}')"
   printf 'merged: class %s [%s] in %s\n' "$cls" "$prop" "$commit"
   exit 0

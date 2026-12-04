@@ -59,7 +59,8 @@ printf 'fm-self-improve-trigger: task %s complete; ran fm-retro propose --min-ca
 
 # One row per [PROP-n] header. The prose is only trusted where the log backs it: a plain
 # class name, its evidence line right after the header, at least MIN distinct plain task
-# ids, each holding a blocking finding or a revert of that class. The proposals and every
+# ids, each holding a case of that class: fm-retro's real finding (BLOCKER or IMPORTANT, not
+# later dropped by the verifier in the same task) or a revert. The proposals and every
 # record arrive on stdin, never as arguments: the logs only grow. Records are read in
 # fm-retro's order with its case key (a misc revert is revert-<commit>, or
 # revert-rec<read position> without a commit). A case is new after time t when its first
@@ -83,7 +84,10 @@ rows=$(
   | def plain: type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$");
     def key: if ._misc then "revert-" + (.commit // "rec\(._i)") else .task end;
     def case($c): .class == $c
-      and ((.event == "finding" and (.severity == "BLOCKER" or .severity == "IMPORTANT")) or .event == "revert");
+      and ((.event == "finding" and (.severity == "BLOCKER" or .severity == "IMPORTANT")
+            and (. as $f | $f.id == null
+              or all($recs[]; (.event == "dropped" and .task == $f.task and .id == $f.id and ._i > $f._i) | not)))
+        or .event == "revert");
     def backs($c; $t): any($recs[]; case($c) and key == $t);
     def fresh($c; $t): [$recs[] | select(case($c)) | {k: key, late: ((.ts | type) == "number" and .ts > $t)}] as $cs
       | ([$cs[] | select(.late) | .k] - [$cs[] | select(.late | not) | .k]) | unique;

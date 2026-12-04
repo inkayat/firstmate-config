@@ -32,9 +32,11 @@ rows() { # <home> <outcome>: improver rows with that outcome
 }
 queued() { rows "$1" queued; }
 misc() { cat "$1/data/retro/misc.jsonl" 2>/dev/null; }
-report() { # <file> <status line> [header]...: an improver report
-  { printf '%s\n\n1. Log findings: quoted.\n' "$2"; shift 2; for h in "$@"; do printf '%s\n  evidence: cited\n' "$h"; done; } > "$1"
+report() { # <file> <status line> [header]...: an improver report, headers in its Proposals section
+  { printf '%s\n\n1. Log findings: quoted.\n\n2. Proposals\n' "$2"; shift 2; for h in "$@"; do printf '%s\n  evidence: cited\n' "$h"; done
+    printf '\n3. Rejected proposals: none.\n'; } > "$1"
 }
+DROPPED='{"ts":3,"event":"dropped","id":"REV-1"}'
 verdict() { # <file> <PASS|FAIL> <header>: a tenth-man report naming the proposal it judges
   printf 'Claim: %s fixes the pattern.\nverdict: stop\n\n```verdict\n{"verdict":"%s","feedback":[{"id":"TM-1","severity":"BLOCKER","class":"unchecked-assumption","what":"the check misses the traced case (proven)","where":"proposal","rootCause":"r","layer":"spec"}]}\n```\n' "$3" "$2" > "$1"
 }
@@ -126,6 +128,14 @@ check 'a missing report is refused' "$RC" 1
 FM_HOME="$H" run "$LED" proposed lost-update --report "$T/imp-other.md"
 check 'a pattern that was never queued has no provenance to propose' "$RC" 1
 has 'the refusal names the missing queue row' "$OUT" 'class lost-update is not queued'
+# a candidate the improver's own helpers refuted sits under Rejected: no proposal id was produced
+printf 'status: done\n\n1. Log findings: quoted.\n\n2. Proposals\nNo proposal survived.\n\n3. Rejected proposals\n[PROP-1] class stale-verdict\n  refuted 2 of 3\n' > "$T/imp-refuted.md"
+FM_HOME="$H" run "$LED" proposed stale-verdict --report "$T/imp-refuted.md"
+check 'a refuted candidate under Rejected records nothing' "$RC" 1
+has 'the refusal names the Proposals section' "$OUT" 'no proposal id for class stale-verdict in the Proposals section'
+printf 'status: done\n[PROP-1] class stale-verdict\n' > "$T/imp-nosection.md"
+FM_HOME="$H" run "$LED" proposed stale-verdict --report "$T/imp-nosection.md"
+check 'a heading outside the Proposals section records nothing' "$RC" 1
 check 'refused proposals wrote nothing' "$(misc "$H")" "$snap"
 FM_HOME="$H" run "$LED" proposed stale-verdict --report "$T/imp-ok.md"
 check 'a done report proposing the queued pattern is recorded' "$RC" 0
@@ -146,6 +156,10 @@ verdict "$T/tm-pass.md" PASS '[PROP-1] class stale-verdict'
 verdict "$T/tm-stale.md" FAIL '[PROP-4] class stale-verdict'
 verdict "$T/tm-ok.md" FAIL '[PROP-1] class stale-verdict'
 printf 'stop\n' > "$T/tm-bad.md"
+# a second skeptic's FAIL on this attempt, never recorded; it predates the next attempt's proposal
+verdict "$T/tm-left.body" FAIL '[PROP-1] class stale-verdict'
+{ printf 'Second skeptic.\n'; cat "$T/tm-left.body"; } > "$T/tm-left.md"
+touch -t 202001010000 "$T/tm-left.md"
 snap=$(misc "$H")
 FM_HOME="$H" run "$LED" rejected stale-verdict --by tenth-man --verdict "$T/tm-pass.md"
 check 'a tenth-man PASS does not reject' "$RC" 1
@@ -165,6 +179,12 @@ check 'a tenth-man FAIL on the pending proposal is recorded' "$RC" 0
 has 'the ledger names the rejection' "$OUT" 'rejected: class stale-verdict [PROP-1] by tenth-man'
 FM_HOME="$H" run "$LED" rejected stale-verdict --by tenth-man --verdict "$T/tm-ok.md"
 check 'a replayed rejection is refused' "$RC" 1
+# dropped findings are not cases: the scorer excludes them, so the retry rule does too
+DLATER=$(( $(date +%s) + 100 ))
+log "$H" d1 "$(finding stale-verdict BLOCKER "$DLATER")" "$DROPPED" "$COMPLETE"
+log "$H" d2 "$(finding stale-verdict IMPORTANT "$DLATER")" "$DROPPED" "$COMPLETE"
+FM_HOME="$H" run "$TRIG" d2
+has 'two dropped findings after a rejection do not requeue' "$OUT" 'skipped: class stale-verdict rejected; 0 of 2 new cases since the rejection'
 # retry rule: at least two new cases after the rejection (records stamped after it)
 LATER=$(( $(date +%s) + 100 ))
 log "$H" t7 "$(finding stale-verdict BLOCKER "$LATER")" "$COMPLETE"
@@ -180,17 +200,22 @@ check 'the requeue names its new cases' "$(jq -sr '[.[] | select(.outcome == "qu
 FM_HOME="$H" run "$LED" proposed stale-verdict --report "$T/imp-ok.md"
 check 'an earlier cycle report cannot propose again' "$RC" 1
 has 'the replay refusal names the report' "$OUT" 'already recorded'
-report "$T/imp-2.md" 'status: done' '[PROP-3] class stale-verdict'
+# the next attempt reuses the positional id [PROP-1]
+report "$T/imp-2.md" 'status: done' '[PROP-1] class stale-verdict'
+printf 'second attempt\n' >> "$T/imp-2.md"
 FM_HOME="$H" run "$LED" proposed stale-verdict --report "$T/imp-2.md"
 check 'a fresh report proposes the requeued pattern' "$RC" 0
+FM_HOME="$H" run "$LED" rejected stale-verdict --by tenth-man --verdict "$T/tm-left.md"
+check 'an unrecorded FAIL from an earlier attempt does not reject the new proposal' "$RC" 1
+has 'the stale-verdict refusal names the proposal time' "$OUT" 'predates the proposal'
 FM_HOME="$H" run "$LED" rejected stale-verdict --by captain
 check 'a Captain rejection needs a reason' "$RC" 2
 FM_HOME="$H" run "$LED" rejected stale-verdict --by captain --reason 'not worth a rule'
 check 'the Captain rejects with a reason' "$RC" 0
-has 'the Captain rejection is recorded' "$OUT" 'rejected: class stale-verdict [PROP-3] by captain'
+has 'the Captain rejection is recorded' "$OUT" 'rejected: class stale-verdict [PROP-1] by captain'
 check 'the log traces the ledger per pattern' \
   "$(jq -r 'select(.event == "improver" and .detail != null) | "\(.outcome):\(.detail.proposal // "-")"' "$H/data/retro/misc.jsonl" | paste -sd ' ' -)" \
-  'queued:- queued:- queued:- proposed:PROP-1 rejected:PROP-1 queued:- proposed:PROP-3 rejected:PROP-3'
+  'queued:- queued:- queued:- proposed:PROP-1 rejected:PROP-1 queued:- proposed:PROP-1 rejected:PROP-1'
 
 # --- 7. merged: a commit on the configuration checkout's origin default branch, after the
 #        proposal; a recurrence after the merge (its commit time) reopens it -------------------
@@ -216,7 +241,12 @@ GIT_COMMITTER_DATE="@$CT +0000" git -C "$G" commit -q --allow-empty -m 'unmerged
 side=$(git -C "$G" rev-parse HEAD)
 git -C "$G" push -q origin side
 git -C "$G" checkout -q main
-GIT_COMMITTER_DATE="@$CT +0000" git -C "$G" commit -q --allow-empty -m 'Apply PROP-2'
+# on main after the proposal too, but not the change applying it, or merged through another PR
+GIT_COMMITTER_DATE="@$CT +0000" git -C "$G" commit -q --allow-empty -m 'Tidy the README (#9)'
+unrelated=$(git -C "$G" rev-parse HEAD)
+GIT_COMMITTER_DATE="@$CT +0000" git -C "$G" commit -q --allow-empty -m 'Apply [PROP-2] class lost-update (#8)'
+otherpr=$(git -C "$G" rev-parse HEAD)
+GIT_COMMITTER_DATE="@$CT +0000" git -C "$G" commit -q --allow-empty -m 'Apply [PROP-2] class lost-update (#9)'
 fix=$(git -C "$G" rev-parse HEAD)
 git -C "$G" push -q origin main
 # a local commit on the checked-out default branch, never pushed: local main is ahead of origin
@@ -256,6 +286,14 @@ FM_HOME="$M" run "$GLED" merged lost-update --pr 'PR 9' --commit "$fix"
 check 'a PR that is not a URL is refused' "$RC" 1
 FM_HOME="$M" run "$GLED" merged stale-verdict --pr "$PR" --commit "$fix"
 check 'a merge for a pattern with no pending proposal is refused' "$RC" 1
+FM_HOME="$M" run "$GLED" merged lost-update --pr "$PR" --commit "$unrelated"
+check 'an unrelated commit on the default branch is not the merge of the proposal' "$RC" 1
+has 'the refusal names the pending proposal' "$OUT" 'does not name the pending proposal [PROP-2] class lost-update'
+FM_HOME="$M" run "$GLED" merged lost-update --pr "$PR" --commit "$otherpr"
+check 'a commit merged through another PR does not match the PR URL' "$RC" 1
+has 'the refusal names the PR number' "$OUT" 'does not reference PR #9'
+FM_HOME="$M" run "$GLED" merged lost-update --pr https://example.invalid/o/r --commit "$fix"
+check 'a PR URL without its pull number is refused' "$RC" 1
 check 'refused merges wrote nothing' "$(misc "$M")" "$snap"
 sleep 2 # record the merge strictly later than the merge commit and the recurrence below
 FM_HOME="$M" run "$GLED" merged lost-update --pr "$PR" --commit "$fix"
@@ -269,6 +307,11 @@ check 'a replayed merge is refused' "$RC" 1
 log "$M" g3 "$(finding other-class)" "$COMPLETE"
 FM_HOME="$M" run "$TRIG" g3
 has 'no recurrence after the merge keeps the pattern closed' "$OUT" 'skipped: class lost-update merged; no new case since the merge'
+# a dropped finding after the merge is not a recurrence
+log "$M" g5 "$(finding lost-update BLOCKER "$((CT + 1))")" "$DROPPED" "$COMPLETE"
+FM_HOME="$M" run "$TRIG" g5
+has 'a dropped finding after the merge does not reopen it' "$OUT" 'skipped: class lost-update merged; no new case since the merge'
+check 'a dropped recurrence writes no ineffective mark' "$(rows "$M" ineffective)" 0
 # a recurrence after the merge commit but before the merge was recorded still counts
 log "$M" g4 "$(finding lost-update BLOCKER "$((CT + 1))")" "$COMPLETE"
 check 'the fixture records the merge after the recurrence' \

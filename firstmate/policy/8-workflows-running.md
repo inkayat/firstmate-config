@@ -230,9 +230,9 @@ for a class seen in two or more tasks. The `improver` role turns proposals into 
 through a normal PR by a worker, approved by a human, never auto-applied and never by editing a role
 from inside a running task. At Workflow complete, run `$FM_CONFIG_ROOT/bin/fm-self-improve-trigger <task-id>`
 and open one proposals-only improver task per `queued:` line. The improver writes no ledger record; record each
-outcome yourself with `$FM_CONFIG_ROOT/bin/fm-self-improve-ledger`, only on its evidence: `proposed` (a `status: done`
-report naming `[PROP-n] class <c>`), `rejected` (a tenth-man FAIL verdict naming it, or `--by captain --reason`), `merged` (its merge
-commit on this checkout's fetched `origin/HEAD` branch). A failed run or one without a proposal id records nothing. `tests/evals.sh` scores each role or workflow change against fixtures of past failure patterns.
+outcome yourself with `$FM_CONFIG_ROOT/bin/fm-self-improve-ledger`, only on its evidence: `proposed` (a `status: done` report naming
+`[PROP-n] class <c>` in its Proposals section), `rejected` (a tenth-man FAIL verdict naming it, written after the proposal was recorded, or `--by captain --reason`), `merged`
+(its merge commit on this checkout's fetched `origin/HEAD` branch, naming `[PROP-n] class <c>` and the PR's `#<number>`). A failed run or one without a proposal id records nothing. `tests/evals.sh` scores each role or workflow change against fixtures of past failure patterns.
 
 The [frozen-core policy](../self-improvement/README.md) governs protected and
 unknown changes and the automated gate's enforcement prerequisites. Neither
