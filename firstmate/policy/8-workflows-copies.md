@@ -29,21 +29,21 @@ definition, `$FM_HOME/config/archive-remotes`).
 
 ### Merge-pending ships
 
-Delivery completes the run; the merge stays with the merge authority. Official
-teardown of a merge-pending ship closes its backlog item and its merge poll,
-which would record the work as finished, so the engine lists such a ship under
-`mergePending`, never `released`, and reconcile retires it only through the
-official public path, `fm-park.sh park <task>`: the agent stops, and the task,
-PR, merge poll and copy stay. Retirement is not completion. Official review
-activity resumes a parked ship in the same copy, and official landing tears it
-down after the merge. A parked copy stays leased until then: releasing it
-while the work stays open needs an upstream FirstMate change, so report that
-gap rather than tearing the ship down. If a delivered change needs more work
-after its ship is gone, `next ... --reopen --reason <why>` reopens the run at
-its committing step with the slots cleared; the engine offers a fresh ship
-launch whose Round checkout creates the branch at the carried head. Make that
-commit available in the project first, from origin or from its `fm-archive`
-remote.
+Delivery completes the run; the merge stays with the merge authority. A
+merge-pending ship keeps its task and its copy until its PR merges: official PR
+tracking is bound to the worker task, and official teardown of an open PR
+closes its backlog item and its merge poll, which would record the work as
+finished. The engine lists such a ship under `mergePending`, never `released`.
+Official park-on-review owns its lifecycle: `install.sh` creates the
+home-local `config/park-on-review` flag when it is absent, `fm-park.sh` parks
+the idle worker once the PR only awaits review (task, PR, merge poll and copy
+stay), review activity resumes it in the same copy, and merge-time cleanup
+tears it down and returns the copy. Retirement is not completion. If a
+delivered change needs more work after its ship is gone,
+`next ... --reopen --reason <why>` reopens the run at its committing step with
+the slots cleared; the engine offers a fresh ship launch whose Round checkout
+creates the branch at the carried head. Make that commit available in the
+project first, from origin or from its `fm-archive` remote.
 
 ### Reconcile
 
@@ -58,9 +58,24 @@ live task record or a lease holds. It:
    ship head on no remote is first pushed without force to
    `refs/heads/fm-archive/<task>` on the archive remote, verified (the ref holds
    the exact head and every object is reachable from it) and fetched into the
-   project's `fm-archive` remote, so ordinary teardown sees it landed. It parks
-   each merge-pending ship as above, and reports a refused park as `kept`.
-2. Archives and returns each unowned dirty copy (no live record, no lease, no
+   project's `fm-archive` remote, so ordinary teardown sees it landed.
+2. Reads each merge-pending ship's recorded `pr=` from the forge, fresh, once:
+   - open: the ship keeps its copy. One `waiting <n> merge-pending PR(s)
+     holding a copy:` line lists each PR with its age, measured from the
+     official park record's `parked_at` (`age unknown` when it is not parked;
+     an age is never guessed). A wait over 7 days prints one `notify` line per
+     task and PR; relay it to the captain.
+   - merged: official merge-time cleanup, `fm-park.sh land <task>
+     --if-eligible`, tears a parked lane down and returns its copy.
+   - closed without merge (abandoned, or replaced by another PR): the exact
+     forge head is pushed to `refs/heads/fm-archive/<task>-pr<n>` and verified
+     like a ship head, the forge is read again and must still report that PR
+     closed at that head, and only then is the ship torn down as in step 1
+     (an unpublished local head is archived there too). The replacement's
+     own task and record are separate and untouched.
+   - no `pr=`, an unreadable forge, or any other answer: `kept`; nothing is
+     released.
+3. Archives and returns each unowned dirty copy (no live record, no lease, no
    running process): its tracked and untracked files over HEAD (never the
    branches, tags or stashes it shares with other lanes), and every nested
    repository with its uncommitted files and, when it has its own Git
@@ -71,14 +86,15 @@ live task record or a lease holds. It:
    `treehouse return --force --if-lease-id <its lease>`. That is the only forced
    call. Ignored files are not archived: they are regenerable or seeded, and can
    hold credentials.
-3. Leaves untouched, reported as `kept`, a copy whose HEAD carries commits that
+4. Leaves untouched, reported as `kept`, a copy whose HEAD carries commits that
    are on no remote and not in the archive, one with a running process, a task
    whose live record has another session, and the tasks of a run this engine
    cannot read (an older engine's state): reconcile those by hand.
 
 It refuses, with the reason, an archive remote that is origin by any spelling,
 alias (`insteadOf`/`pushInsteadOf`), fetch or push URL, before anything is
-pushed; a push or verification that fails; an unreadable
+pushed; a push or verification that fails; a closed PR whose state or head
+changed after its archive; an unreadable
 nested repository (its history would be unchecked); an `fm-archive` remote that
 names another repository (a mismatched destination); a lease or owner that
 appeared after the scan; a copy that changed after its archive; uncommitted or

@@ -9,7 +9,8 @@
 #
 #   1. checks the toolchain
 #   2. clones the selected FirstMate distribution if missing; existing sources are report-only
-#   3. creates the machine-local operational home
+#   3. creates the machine-local operational home and its config/park-on-review
+#      flag (only when absent; an existing entry is never modified)
 #   4. writes ~/.config/firstmate-config/env, the machine-local resolution
 #   5. seeds the selected runtime backend only when config/backend has no pin
 #   6. links the dispatch profiles and seeds the captain file
@@ -191,6 +192,12 @@ else
       if mkdir -p "$FM_HOME/$dir"; then changedf "created $FM_HOME/$dir"; else failf "cannot create $FM_HOME/$dir"; fi
     fi
   done
+  park_flag="$FM_HOME/config/park-on-review"
+  if [ -e "$park_flag" ] || [ -L "$park_flag" ]; then
+    ok 'config/park-on-review is present'
+  elif would 'create config/park-on-review'; then
+    if : > "$park_flag"; then changedf 'created config/park-on-review'; else failf "cannot create $park_flag"; fi
+  fi
 fi
 
 # --- 4. machine-local environment -------------------------------------------

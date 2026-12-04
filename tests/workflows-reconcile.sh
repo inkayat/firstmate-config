@@ -1,8 +1,10 @@
 # shellcheck shell=bash
 # Sourced by workflows.sh: bin/fm-reconcile against two fixture projects in a relocated FM_HOME,
-# with a fake Treehouse pool and a fake official fm-teardown.sh. The fakes keep the official
-# contracts this script relies on: teardown refuses work that is on no remote-tracking ref and a
-# scout without its report; a forced Treehouse return resets and cleans but keeps nested repositories.
+# with a fake Treehouse pool, a fake forge (gh) and fake official fm-teardown.sh and fm-park.sh. The
+# fakes keep the official contracts this script relies on: teardown refuses work that is on no
+# remote-tracking ref (unless the forge reports its PR merged at that head) and a scout without its
+# report; park land --if-eligible tears down only a parked lane; a forced Treehouse return resets
+# and cleans but keeps nested repositories.
 
 reconcile_world() {
   RH="$T/relocated/fm-home" FAKE="$T/fake-official" TH="$T/fake-treehouse"
@@ -47,6 +49,19 @@ case $1 in
   *) echo "fake treehouse: unsupported $1" >&2; exit 1 ;;
 esac
 SH
+  # Fake forge: `gh pr view <url> ...` answers "<STATE> <head>" from $TH/forge/<PR number>; a
+  # <number>.next file replaces it once served (the forge changed between two reads).
+  mkdir -p "$TH/forge"
+  cat > "$TH/bin/gh" <<'SH'
+#!/bin/bash
+set -u
+printf 'gh %s\n' "$*" >> "$TH/calls.log"
+[ "$1 $2" = 'pr view' ] || { echo "fake gh: unsupported $*" >&2; exit 1; }
+f="$TH/forge/${3##*/}"
+[ -f "$f" ] || { echo 'GraphQL: Could not resolve to a PullRequest with the number.' >&2; exit 1; }
+cat "$f"
+[ ! -f "$f.next" ] || mv "$f.next" "$f"
+SH
   # Fake official teardown: its contract, plus the backlog close it performs (logged as tasks-axi done).
   cat > "$FAKE/bin/fm-teardown.sh" <<'SH'
 #!/bin/bash
@@ -55,27 +70,33 @@ printf '%s\n' "$*" >> "$TH/teardown.log"
 case " $* " in *' --force '*) echo 'fake teardown: --force is never expected' >&2; exit 9 ;; esac
 meta="$FM_HOME/state/$1.meta"
 get() { sed -n "s/^$1=//p" "$meta" | head -n 1; }
-wt=$(get worktree)
+wt=$(get worktree) pr=$(get pr)
 if [ "$(get kind)" = scout ]; then
   [ -f "$FM_HOME/data/$1/report.md" ] || { echo "refusing: scout $1 has no report at data/$1/report.md" >&2; exit 1; }
   git -C "$wt" clean -ffdq
-elif [ -n "$(git -C "$wt" status --porcelain --untracked-files=all)" ] || [ -n "$(git -C "$wt" rev-list -n 1 HEAD --not --remotes)" ]; then
+elif [ -n "$(git -C "$wt" status --porcelain --untracked-files=all)" ]; then
+  echo "refusing: $1 has uncommitted work" >&2; exit 1
+elif [ -n "$(git -C "$wt" rev-list -n 1 HEAD --not --remotes)" ] \
+  && [ "$(cat "$TH/forge/${pr##*/}" 2>/dev/null)" != "MERGED $(git -C "$wt" rev-parse HEAD)" ]; then
   echo "refusing: $1 has work that has not landed" >&2; exit 1
 fi
 (cd "$(get project)" && treehouse return "$wt" --force) || exit 1
-rm -f "$meta"
+rm -f "$meta" "$FM_HOME/state/$1.review-park"
 printf 'tasks-axi done %s\n' "$1" >> "$TH/backlog.log"
 SH
-  # Fake official park: stops the agent and keeps the copy, the task record and the PR poll.
+  # Fake official park: only merge-time cleanup, which tears down a parked lane (land --if-eligible).
   cat > "$FAKE/bin/fm-park.sh" <<'SH'
 #!/bin/bash
 set -u
 printf '%s\n' "$*" >> "$TH/park.log"
-[ "$1" = park ] || { echo "fake park: unsupported $1" >&2; exit 2; }
-[ ! -e "$TH/park-refuse" ] || { echo 'unclean: CI has not reported on the head' >&2; exit 3; }
-printf 'pr=https://example.invalid/pr/1\n' > "$FM_HOME/state/$2.review-park"
+[ "$1 ${3:-}" = 'land --if-eligible' ] || { echo "fake park: unsupported $*" >&2; exit 2; }
+[ -e "$FM_HOME/state/$2.review-park" ] && [ -f "$FM_HOME/state/$2.meta" ] || exit 0
+pr=$(sed -n 's/^pr=//p' "$FM_HOME/state/$2.meta")
+if out=$("$(dirname "$0")/fm-teardown.sh" "$2" 2>&1); then
+  printf 'cleaned up %s: PR %s merged; lane torn down and its working copy returned\n' "$2" "$pr"
+else printf 'cleanup-refused %s: PR %s merged; automatic cleanup refused: %s\n' "$2" "$pr" "$out"; exit 1; fi
 SH
-  chmod +x "$TH/bin/treehouse" "$FAKE/bin/fm-teardown.sh" "$FAKE/bin/fm-park.sh"
+  chmod +x "$TH/bin/treehouse" "$TH/bin/gh" "$FAKE/bin/fm-teardown.sh" "$FAKE/bin/fm-park.sh"
   local p
   for p in alpha beta-svc; do
     git init -q --bare -b main "$T/origins/$p.git" && git clone -q "$T/origins/$p.git" "$RH/projects/$p" 2>/dev/null \
@@ -95,8 +116,16 @@ slot_add() {
     && mv "$TH/slots.new" "$TH/slots.json" && printf '%s\n' "$path"
 }
 slot_status() { (cd "$RH/projects/$1" && PATH="$TH/bin:$PATH" treehouse status --json) | jq -r --arg n "$2" '.[] | select(.name == $n) | .status'; }
-# <task> <project> <worktree> <kind> <spawn_gen>: a live task record as official spawn writes it
-task_meta() { printf 'worktree=%s\nproject=%s\nkind=%s\nspawn_gen=%s\n' "$3" "$(cd "$RH/projects/$2" && pwd -P)" "$4" "$5" > "$RH/state/$1.meta"; }
+# <task> <project> <worktree> <kind> <spawn_gen> [pr]: a live task record as official spawn writes it
+task_meta() {
+  printf 'worktree=%s\nproject=%s\nkind=%s\nspawn_gen=%s\n%s' "$3" "$(cd "$RH/projects/$2" && pwd -P)" "$4" "$5" \
+    "${6:+pr=$6
+}" > "$RH/state/$1.meta"
+}
+# <task> <days ago>: the official park record (fm-park.sh park) of a lane parked that long ago
+parked() { printf 'pr=%s\nhead=x\nparked_at=%s\n' "$(sed -n 's/^pr=//p' "$RH/state/$1.meta")" "$(( $(date +%s) - $2 * 86400 - 60 ))" > "$RH/state/$1.review-park"; }
+forge() { printf '%s %s\n' "$2" "$3" > "$TH/forge/$1"; }  # <PR number> <OPEN|CLOSED|MERGED> <head>
+PR=https://github.com/org/alpha/pull
 reconcile() { RECON=$(PATH="$TH/bin:$PATH" FM_HOME="$RH" FIRSTMATE_ROOT="$FAKE" "$FIX_SRC/bin/fm-reconcile" "$@" 2>&1); RRC=$?; }
 logged() { cat "$TH/$1.log" 2>/dev/null; }
 # <definition> <state> <task> <session> <base> <head>: start a run and record its ship's committed result
@@ -122,7 +151,7 @@ reconcile_cases() {
 
   # Run A (alpha) delivered, its merge pending: the ship holds an unpublished commit.
   impl_wt=$(slot_add alpha 1) && a_sha=$(local_commit "$impl_wt" 'a feature') || { bad 'reconcile: run A copy'; return; }
-  task_meta a-ship alpha "$impl_wt" ship a-s
+  task_meta a-ship alpha "$impl_wt" ship a-s "$PR/1"; forge 1 OPEN "$a_sha"
   sa="$RH/data/run-a/workflow.json"
   ship_run "$bd" "$sa" a-ship a-s "$base_a" "$a_sha" && "$W" next "$bd" "$sa" --outcome done >/dev/null
   check 'reconcile: fixture run A is complete' "$(jq -r .status "$sa")" complete
@@ -190,7 +219,10 @@ reconcile_cases() {
   printf 'beta-svc %s\n' "$T/origins/beta-svc.git" > "$RH/config/archive-remotes"
   reconcile run
   check 'reconcile: refusals make the run exit 1' "$RRC" 1
-  has 'reconcile: a merge-pending ship is retired through official fm-park.sh' "$RECON" 'parked a-ship: merge pending'
+  check 'reconcile: reconcile never parks or lands a lane whose PR is open' "$(logged park)" ''
+  has 'reconcile: open merge-pending PRs holding copies are counted on their own line' "$RECON" \
+    "waiting 1 merge-pending PR(s) holding a copy: $PR/1 (age unknown: not parked)"
+  lacks 'reconcile: an unknown wait is never notified' "$RECON" 'notify a-ship'
   check 'reconcile: the merge-pending ship is never torn down, so its work stays open' "$(logged teardown | grep -c '^a-ship$')/$(logged backlog | grep -c a-ship)" '0/0'
   check 'reconcile: the merge-pending ship keeps its record, copy and commit' "$(present "$RH/state/a-ship.meta") $(git -C "$impl_wt" rev-parse HEAD)" "present $a_sha"
   has 'reconcile: the recorded judge of a running run is torn down' "$RECON" 'teardown b-cls: done'
@@ -246,8 +278,10 @@ SH
   local_commit "$b" 'beta feature' >/dev/null
   git -C "$RH/projects/beta-svc" remote add fm-archive "$T/elsewhere.git"
   rm -rf "$c_wt/ignored/vendor" && printf 'uncommitted\n' > "$c_wt/wip.txt"
+  parked a-ship 9
   reconcile run
-  check 'reconcile: an already parked ship is not parked again' "$(logged park | grep -c 'park a-ship')" 1
+  has 'reconcile: the wait is measured from the official park record' "$RECON" "waiting 1 merge-pending PR(s) holding a copy: $PR/1 (9 days)"
+  has 'reconcile: a wait over 7 days is notified' "$RECON" "notify a-ship: PR $PR/1 has waited 9 days for merge"
   has 'reconcile: a lease taken after the scan is refused' "$RECON" "refused $race_wt: lease changed before cleanup"
   check 'reconcile: the raced copy keeps its file and the other lease' \
     "$(cat "$race_wt/race.txt") $(jq -r --arg p "$race_wt" '.[] | select(.path == $p) | .lease_holder' "$TH/slots.json")" 'race another-captain'
@@ -275,6 +309,7 @@ SH
   printf 'alpha %s\n* %s\n' "$T/lossy-archive.git" "$T/shared-archive.git" > "$RH/config/archive-remotes"
   reconcile run
   has 'reconcile: an archive missing an object is refused before release' "$RECON" "refused c-ship: archive ref refs/heads/fm-archive/c-ship at $T/lossy-archive.git does not hold $c_sha"
+  lacks 'reconcile: a notified wait is not notified again' "$RECON" 'notify a-ship'
   check 'reconcile: the unverified ship is not torn down' "$(logged teardown | grep -c '^c-ship$') $(present "$RH/state/c-ship.meta")" '0 present'
 
   # Round 4: a verified archive releases the stopped ship; a failed fetch-back keeps another; an owner
@@ -315,6 +350,45 @@ SH
   has 'reconcile: content written after the archive is refused' "$RECON" "refused $changed_wt: it changed after the archive"
   check 'reconcile: the changed copy keeps both files' "$(cat "$changed_wt/first.txt") $(cat "$changed_wt/late-write.txt")" 'first arrived late'
   rm -f "$TH/after-lease"
+
+  # Round 6: the parked lane's PR merges; a closed PR replaced by another lane's PR; an unreadable PR.
+  local f_wt f1 f2 h_wt h1 sf sh su
+  forge 1 MERGED "$a_sha"
+  f_wt=$(slot_add alpha 10) && f1=$(local_commit "$f_wt" 'f pr head') && f2=$(local_commit "$f_wt" 'f unpublished') \
+    && h_wt=$(slot_add alpha 11) && h1=$(local_commit "$h_wt" 'h replacement') || { bad 'reconcile: run F/H copies'; return; }
+  sf="$RH/data/run-f/workflow.json" sh="$RH/data/run-h/workflow.json" su="$RH/data/run-u/workflow.json"
+  task_meta f-ship alpha "$f_wt" ship f-s "$PR/2"; forge 2 CLOSED "$f1"
+  ship_run "$bd" "$sf" f-ship f-s "$base_a" "$f2" && "$W" next "$bd" "$sf" --outcome done >/dev/null
+  task_meta h-ship alpha "$h_wt" ship h-s "$PR/3"; forge 3 OPEN "$h1"; parked h-ship 3
+  ship_run "$bd" "$sh" h-ship h-s "$base_a" "$h1" && "$W" next "$bd" "$sh" --outcome done >/dev/null
+  task_meta u-ship alpha "$T/nowhere" ship u-s "$PR/9"
+  ship_run "$bd" "$su" u-ship u-s "$base_a" "$f1" && "$W" next "$bd" "$su" --outcome done >/dev/null
+  printf '#!/bin/sh\necho "archive unavailable" >&2\nexit 1\n' > "$T/shared-archive.git/hooks/pre-receive"
+  chmod +x "$T/shared-archive.git/hooks/pre-receive"
+  reconcile run
+  has 'reconcile: a merged parked lane goes through official merge-time cleanup' "$RECON" "cleaned up a-ship: PR $PR/1 merged"
+  check 'reconcile: the merged parked lane returns its copy to the pool' "$(slot_status alpha 1) $(present "$RH/state/a-ship.meta")" 'available gone'
+  has 'reconcile: a closed PR head the archive does not take is refused' "$RECON" 'refused f-ship: remote: archive unavailable'
+  has 'reconcile: the refusal names the closed PR head archive ref' "$RECON" "push of refs/heads/fm-archive/f-ship-pr2 to $T/shared-archive.git failed"
+  check 'reconcile: a closed PR whose head is not archived is never torn down' "$(logged teardown | grep -c '^f-ship$') $(present "$RH/state/f-ship.meta")" '0 present'
+  has 'reconcile: an unreadable forge state releases nothing' "$RECON" "kept u-ship: PR $PR/9 state is unknown"
+  check 'reconcile: the unknown PR is never torn down' "$(logged teardown | grep -c '^u-ship$') $(present "$RH/state/u-ship.meta")" '0 present'
+  # The closed PR reopens between its archive and its release: a stale state releases nothing.
+  rm -f "$T/shared-archive.git/hooks/pre-receive"
+  printf 'OPEN %s\n' "$f1" > "$TH/forge/2.next"
+  reconcile run
+  has 'reconcile: a PR whose state changed after the archive is refused' "$RECON" "refused f-ship: PR $PR/2 is no longer closed at $f1"
+  check 'reconcile: the reopened PR is not torn down' "$(logged teardown | grep -c '^f-ship$') $(present "$RH/state/f-ship.meta")" '0 present'
+  forge 2 CLOSED "$f1"
+  reconcile run
+  has 'reconcile: the closed PR head is archived' "$RECON" "archived f-ship: $T/shared-archive.git refs/heads/fm-archive/f-ship-pr2=$f1"
+  check 'reconcile: the archive holds the exact closed PR head' "$(git --git-dir="$T/shared-archive.git" rev-parse refs/heads/fm-archive/f-ship-pr2)" "$f1"
+  check 'reconcile: the unpublished local ship head is archived too' "$(git --git-dir="$T/shared-archive.git" rev-parse refs/heads/fm-archive/f-ship)" "$f2"
+  has 'reconcile: the closed PR lane is then torn down normally' "$RECON" 'teardown f-ship: done'
+  check 'reconcile: the closed PR lane returns its copy' "$(slot_status alpha 10)" available
+  check 'reconcile: the replacement keeps its record, copy and commit' "$(present "$RH/state/h-ship.meta") $(git -C "$h_wt" rev-parse HEAD)" "present $h1"
+  has 'reconcile: the replacement PR is counted as waiting' "$RECON" "waiting 1 merge-pending PR(s) holding a copy: $PR/3 (3 days)"
+  lacks 'reconcile: a wait under 7 days is not notified' "$RECON" 'notify h-ship'
 
   # Archive identity: origin under any spelling, alias or push URL is never an archive, checked before a push.
   local guard_wt

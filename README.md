@@ -30,10 +30,11 @@ cd firstmate-config
 ./install.sh
 ```
 
-[`install.sh`](install.sh) creates the operational home, records the backend
-in `~/.config/firstmate-config/env` and `$FM_HOME/config/backend`, links the
-routing profile, shared skills and OMP role agents, and installs the `fm` link
-under `~/.local/bin`. Add that directory to `PATH`. Installation requires this
+[`install.sh`](install.sh) creates the operational home and, when absent, its
+`config/park-on-review` flag (an existing entry is never changed), records the
+backend in `~/.config/firstmate-config/env` and `$FM_HOME/config/backend`, links
+the routing profile, shared skills and OMP role agents, and installs the `fm`
+link under `~/.local/bin`. Add that directory to `PATH`. Installation requires this
 directory to be the Git root; a nested dotfiles copy is refused before machine
 state is touched.
 
@@ -439,9 +440,11 @@ exact head. The state and report snapshots live in the task's data folder
 beside the retro log. Existing engine-2 runs keep their original behavior.
 [`bin/fm-reconcile run`](bin/fm-reconcile), at every session start and after a
 round or run releases a task, tears released tasks down through official
-`fm-teardown.sh` (never forced) after archiving unpublished ship heads, parks
-merge-pending ships through official `fm-park.sh` (their work stays open), and
-archives then returns unowned dirty pool copies; see
+`fm-teardown.sh` (never forced) after archiving unpublished ship heads, leaves
+merge-pending ships and their copies to official park-on-review until their PR
+merges (counting them, with their wait, on one `waiting` line), archives a
+closed PR's exact head before tearing its ship down, and archives then returns
+unowned dirty pool copies; see
 [policy §8, copies](firstmate/policy/8-workflows-copies.md#reconcile).
 
 Only an explicit per-task `--parallel` on the initial `build-test-review`

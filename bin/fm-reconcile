@@ -4,9 +4,9 @@
 # right after a workflow round or run releases a task.
 #
 # Usage:
-#   fm-reconcile run                        tear down every released task of every workflow run, park
-#                                           every merge-pending ship, then archive and return every
-#                                           unowned dirty pool copy
+#   fm-reconcile run                        tear down every released task of every workflow run, settle
+#                                           every merge-pending ship by its PR's forge state, then archive
+#                                           and return every unowned dirty pool copy
 #   fm-reconcile archive-remote <project>   print the archive remote of a registered project
 #
 # Reads only configuration, never a built-in list: workflow runs are $FM_HOME/data/*/workflow.json
@@ -23,10 +23,15 @@
 # push URL, is never an archive remote; this is checked before anything is pushed.
 #
 # Official tools are called only through their public commands: $FIRSTMATE_ROOT/bin/fm-teardown.sh
-# <task> (never --force) for released tasks, $FIRSTMATE_ROOT/bin/fm-park.sh park <task> for a
-# merge-pending ship (official teardown would close its backlog item and its merge poll, so a
-# merge-pending ship is never torn down here), and `treehouse status --json`, `treehouse lease` and
-# `treehouse return`. `treehouse return --force` is used only on an unowned copy this run leased
+# <task> (never --force) for released tasks, `gh pr view` for one fresh forge read of a merge-pending
+# ship's recorded pr=, $FIRSTMATE_ROOT/bin/fm-park.sh land <task> --if-eligible for a merged one,
+# and `treehouse status --json`, `treehouse lease` and `treehouse return`. A merge-pending ship
+# keeps its copy while its PR is open: official park-on-review (config/park-on-review, created by
+# install.sh) parks it and its merge-time cleanup returns the copy; official teardown of an open PR
+# would close its backlog item and merge poll. A PR the forge reports closed without merge has its
+# exact forge head archived and verified, the forge read again (still closed at that head), and only
+# then the ship torn down like a released one; an unreadable or changed forge state releases nothing.
+# `treehouse return --force` is used only on an unowned copy this run leased
 # itself, after its outer state and every nested repository were archived and verified, ownership
 # and content were confirmed again under that lease, and `git clean -ffdq` ran; it is conditioned on
 # that lease identity. An outer copy is archived with HEAD as its only parent: the branches, tags
@@ -34,9 +39,12 @@
 # with its own Git directory is archived with all its ref tips. Ignored files are not archived:
 # they are regenerable or seeded, and can hold credentials.
 #
-# Output: one line per action - teardown, archived, parked, reclaimed, kept (left untouched on
-# purpose: live work, another session's task, a run this engine cannot read, unpublished history)
-# and refused (with the reason). Exit 1 if anything was refused.
+# Output: one line per action - teardown, archived, cleaned up (official merge-time cleanup), reclaimed,
+# kept (left untouched on purpose: live work, another session's task, a run this engine cannot read,
+# unpublished history, an unknown PR state), refused (with the reason) and notify (a PR waiting for
+# merge more than 7 days, measured from its official park record's parked_at; once per task and PR) -
+# and one `waiting <n> merge-pending PR(s) holding a copy: <pr> (<days> days | age unknown)` line.
+# Exit 1 if anything was refused.
 set -u
 
 self=${BASH_SOURCE[0]}
@@ -143,19 +151,18 @@ snapshot_commit() { # <dir> <tree> <message> <all refs 0|1>: a commit of the tre
 own_git_dir() { [ "$(cd "$1" && cd "$(git rev-parse --git-common-dir)" 2>/dev/null && pwd -P)" = "$(real "$1/.git")" ]; }
 
 # --- tasks of workflow runs -------------------------------------------------------------------
-archive_ship() { # <task> <worktree> <project root>: make an unpublished ship head visible as landed
-  local task=$1 wt=$2 root=$3 url sha ref have why
+archive_ship() { # <task> <worktree> <project root> <commit> <name>: archive the commit as refs/heads/fm-archive/<name>, visible as landed
+  local task=$1 wt=$2 root=$3 sha=$4 name=$5 ref="refs/heads/fm-archive/$5" url have why
   url=$(archive_remote "$(basename "$root")" "$root") || { refuse "$task" "$url"; return 1; }
-  sha=$(git -C "$wt" rev-parse HEAD) ref="refs/heads/fm-archive/$task"
   have=$(git -C "$root" remote get-url fm-archive 2>/dev/null)
   if [ -n "$have" ] && [ "$(url_ids "$root" "$have")" != "$(url_ids "$root" "$url")" ]; then
     refuse "$task" "mismatched destination: remote fm-archive is $have, not the archive remote $url"; return 1
   fi
   why=$(push_verified "$wt" "$url" "$sha" "$ref") || { refuse "$task" "$why"; return 1; }
   [ -n "$have" ] || git -C "$root" remote add fm-archive "$url" || { refuse "$task" "cannot add remote fm-archive"; return 1; }
-  git -C "$root" fetch -q fm-archive "+$ref:refs/remotes/fm-archive/fm-archive/$task" \
+  git -C "$root" fetch -q fm-archive "+$ref:refs/remotes/fm-archive/fm-archive/$name" \
     || { refuse "$task" "cannot fetch $ref back from $url"; return 1; }
-  [ -z "$(git -C "$wt" rev-list -n 1 HEAD --not --remotes)" ] \
+  [ -z "$(git -C "$wt" rev-list -n 1 "$sha" --not --remotes)" ] \
     || { refuse "$task" "archived head is not reachable from a remote-tracking ref"; return 1; }
   say "archived $task: $url $ref=$sha"
 }
@@ -168,7 +175,9 @@ teardown_task() { # <task>
     [ -z "$nested" ] || { refuse "$task" "nested Git repository ${nested%/.git} in $wt; preserved"; return; }
     [ -z "$(git -C "$wt" status --porcelain --untracked-files=all)" ] \
       || { refuse "$task" "uncommitted work in $wt; preserved"; return; }
-    if [ -n "$(git -C "$wt" rev-list -n 1 HEAD --not --remotes)" ]; then archive_ship "$task" "$wt" "$root" || return; fi
+    if [ -n "$(git -C "$wt" rev-list -n 1 HEAD --not --remotes)" ]; then
+      archive_ship "$task" "$wt" "$root" "$(git -C "$wt" rev-parse HEAD)" "$task" || return
+    fi
   fi
   if out=$("$FIRSTMATE_ROOT/bin/fm-teardown.sh" "$task" 2>&1); then say "teardown $task: done"
   else refuse "$task" "fm-teardown.sh refused: $(printf '%s\n' "$out" | tail -n 1)"; fi
@@ -186,12 +195,46 @@ own_task() { # <state> <task>: its live record carries the session this run reco
   return 1
 }
 
-park_task() { # <task>: retire a merge-pending ship through official fm-park.sh; the work stays open
+forge_pr() { # <pr url>: one fresh forge read, "<OPEN|CLOSED|MERGED> <head sha>"; anything else fails with the reason
   local out
-  [ ! -e "$FM_HOME/state/$1.review-park" ] || return 0
-  if out=$("$FIRSTMATE_ROOT/bin/fm-park.sh" park "$1" 2>&1); then
-    say "parked $1: merge pending; official fm-park.sh stopped its agent and keeps its task and copy"
-  else say "kept $1: merge pending; fm-park.sh park refused: $(printf '%s\n' "$out" | tail -n 1)"; fi
+  out=$(gh pr view "$1" --json state,headRefOid --jq '.state + " " + .headRefOid' 2>&1) \
+    || { printf '%s\n' "$out" | tail -n 1; return 1; }
+  case $out in
+    OPEN\ *|CLOSED\ *|MERGED\ *) if [[ ${out#* } =~ ^[0-9a-f]{40}$ ]]; then printf '%s\n' "$out"; return 0; fi ;;
+  esac
+  printf 'unexpected forge answer: %s\n' "$out"; return 1
+}
+
+WAIT_N=0 WAITING=''
+merge_pending_task() { # <task>: an open PR waits with its copy, a merged one goes to official merge-time
+                       # cleanup, a closed one is archived at its exact forge head and then torn down
+  local task=$1 pr wt read state head at days out
+  pr=$(meta_get "$task" pr) wt=$(meta_get "$task" worktree)
+  [ -n "$pr" ] || { say "kept $task: merge pending, but its record names no PR; nothing released"; return; }
+  read=$(forge_pr "$pr") || { say "kept $task: PR $pr state is unknown ($read); nothing released"; return; }
+  state=${read%% *} head=${read#* }
+  case $state in
+    OPEN)
+      [ -d "$wt" ] || return 0
+      WAIT_N=$((WAIT_N + 1))
+      at=$(sed -n 's/^parked_at=//p' "$FM_HOME/state/$task.review-park" 2>/dev/null | head -n 1)
+      case $at in ''|*[!0-9]*) WAITING="$WAITING, $pr (age unknown: not parked)"; return ;; esac
+      days=$(( ($(date +%s) - at) / 86400 ))
+      WAITING="$WAITING, $pr ($days days)"
+      if [ $(( $(date +%s) - at )) -gt $((7 * 86400)) ] && [ "$(cat "$FM_HOME/data/$task/merge-wait-notified" 2>/dev/null)" != "$pr" ]; then
+        say "notify $task: PR $pr has waited $days days for merge"
+        mkdir -p "$FM_HOME/data/$task" && printf '%s\n' "$pr" > "$FM_HOME/data/$task/merge-wait-notified"
+      fi ;;
+    MERGED)
+      if out=$("$FIRSTMATE_ROOT/bin/fm-park.sh" land "$task" --if-eligible 2>&1); then
+        say "${out:-kept $task: PR $pr merged; it is not parked, so official merge-time cleanup does not own it}"
+      else refuse "$task" "$(printf '%s\n' "$out" | tail -n 1)"; fi ;;
+    CLOSED)
+      archive_ship "$task" "$wt" "$(meta_get "$task" project)" "$head" "$task-pr${pr##*/}" || return
+      read=$(forge_pr "$pr")
+      [ "$read" = "CLOSED $head" ] || { refuse "$task" "PR $pr is no longer closed at $head ($read); nothing released"; return; }
+      teardown_task "$task" ;;
+  esac
 }
 
 reconcile_runs() {
@@ -206,8 +249,9 @@ reconcile_runs() {
       continue
     fi
     for task in $(jq -r '.released[]?' <<<"$view"); do own_task "$st" "$task" && teardown_task "$task"; done
-    for task in $(jq -r '.mergePending[]?' <<<"$view"); do own_task "$st" "$task" && park_task "$task"; done
+    for task in $(jq -r '.mergePending[]?' <<<"$view"); do own_task "$st" "$task" && merge_pending_task "$task"; done
   done
+  say "waiting $WAIT_N merge-pending PR(s) holding a copy${WAITING:+: ${WAITING#, }}"
 }
 
 # --- unowned dirty pool copies ------------------------------------------------------------------
