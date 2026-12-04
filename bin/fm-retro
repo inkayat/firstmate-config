@@ -217,6 +217,8 @@ JQ_REPORT=$(cat <<'JQ'
 | ([$would_save[] as $f | $adjudications[] | select(.task==$f.task and .commit==$f.commit and .detail.base==$f.detail.base)]) as $judged
 | ([$judged[] | select(dget("verdict")=="false-failure")] | length) as $false_fail
 | ([$all[] | select(.event=="merge-conflict" or .event=="fast-check") | dget("preventedRounds") | numbers] | add // 0) as $prevented
+| ([$all[] | select(.event=="rebase-tier")]) as $tiers
+| ([$all[] | select(.event=="merge-ask")]) as $asks
 | [ "fm-retro report: \($ts | length) task(s), \($all | length) record(s), \($skipped) skipped line(s)" ]
   + ( if ($all | length) == 0 then ["no records yet"] else
     [ "workflows:" ]
@@ -238,6 +240,14 @@ JQ_REPORT=$(cat <<'JQ'
     + (if ($fast|length)>0 or $prevented>0 then [
         "deterministic prechecks: \($fast|length) eligible attempts, \($not_run) with NOT_RUN (\(pct($not_run; $fast|length))), \($false_fail) adjudicated false failures, \(($would_save|length)-($judged|length)) failures unadjudicated",
         "  counterfactual saved rounds: \($would_save|length); actual prevented rounds: \($prevented)"
+      ] else [] end)
+    + (if ($tiers|length)>0 then [
+        "rebase tiers: " + ([1,2,3] | map(. as $r | "row \($r) \([$tiers[] | select(dget("row")==$r)] | length)") | join(", "))
+          + ", full path \([$tiers[] | select(dget("row")==4)] | length) (checker fallback \([$tiers[] | select(dget("fallback")==true)] | length))"
+          + "; classification rose \([$all[] | select(.event=="rebase-tier-route" and dget("rose")==true)] | length)"
+      ] else [] end)
+    + (if ($asks|length)>0 then [
+        "merge asks: ready \([$asks[] | select(dget("ready")==true)] | length), withheld stale \([$asks[] | select(dget("reason")=="stale")] | length), CI pending \([$asks[] | select(dget("reason")=="ci-pending")] | length), CI failed \([$asks[] | select(dget("reason")=="ci-failed")] | length)"
       ] else [] end)
     + [ "recurring classes (>= 2 distinct tasks):" ]
     + ( [ $groups[] | select(.tasks >= 2) | "  \(.class) (\(.by)): \(.tasks) tasks, \(.n) findings, layers \(.layers)" ] | if length == 0 then ["  none"] else . end )

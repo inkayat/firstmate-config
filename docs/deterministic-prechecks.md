@@ -9,9 +9,10 @@ path.
 Start with `fm-workflow next <workflow> <state-file> --task <text> --repo
 <project-root> --base-ref refs/remotes/origin/main`, substituting the actual
 authorized tracking ref. Refresh it from the trusted project checkout before
-recording author, classification, or ship-path reports. Repository-bound
-runs use engine 5 in either review mode and cannot be resumed with an older
-engine. The engine is offline:
+recording author, classification, or ship-path reports. New repository-bound
+runs use engine 6 in either review mode; engine-5 runs already in flight keep
+the full post-rebase rerun and have no merge ask. Neither can be resumed with
+an older engine. The engine is offline:
 it never fetches, rebases, pushes, runs a project command on the host, or opens
 or merges a PR. It verifies the recorded owner branch `fm/<worker>` against
 the reported SHA. If you spawn committing workers with another
@@ -36,10 +37,13 @@ Git 2.55).
   fixes. At the cap a conflict escalates; an exact-head QA/review/ship pass and
   a clean preview can open for review without another rebase. Include the
   engine's cap disclosure verbatim. It does not authorize merge.
-- A rebase reruns classification, QA and code review, including a new
-  same-head fork in parallel mode. UI and security steps get the same two-part
-  evidence when required. Returning judges compare against their own last
-  judged base/head. A judge with no prior judgment reviews the full current
+- After a rebase, engine 6 sends the head through the [rebase tiers](#rebase-tiers-engine-6):
+  a deterministic checker decides which gates rerun. On engine 5, and on the
+  full path, a rebase reruns classification, QA and code review, including a
+  new same-head fork in parallel mode. UI and security steps get the same
+  two-part evidence when required. Returning judges compare against their
+  own last judged base/head (for a carried verdict, the range it was judged
+  on). A judge with no prior judgment reviews the full current
   PR diff on the exact new head; the pre-rebase comparison is supplemental.
   The handoff includes `git range-diff` of the old and new PR ranges plus a
   separate upstream patch for paths the PR touches or uses. Trusted bases
@@ -51,7 +55,120 @@ Git 2.55).
   follow-up fix. The open findings remain available for context.
   Classification applies the trusted base rules to the new context and can
   require previously unnecessary security review. Ship requires current-head
-  classification and approvals from every required judge; none transfer.
+  classification and approvals from every required judge: judged on this
+  head, or carried to it by a rebase tier with the original provenance.
+
+## Rebase tiers (engine 6)
+
+When the implementer reports a head on a new base, the engine compares the
+previously accepted change (old base, old head) with the rebased one using Git
+and fixed rules only; no model takes part. It reads:
+
+- `git range-diff` of the old and new PR ranges: empty when every commit pairs
+  with an identical patch (`=`);
+- the conflicts the author had to resolve: the old change replayed on the new
+  base (`git merge-tree --merge-base`);
+- the overlap: upstream paths (old base to new base) that the change touches on
+  either side, or that are its declared or literal direct dependencies;
+- upstream changes to rule files: `REVIEW.md` and `AGENTS.md` at any depth,
+  `roles/`, `workflows/`, `firstmate/policy/` and `crew-dispatch.json`, plus
+  `CLAUDE.md`, `firstmate/primary-policy.md`, the trusted `.firstmate/`
+  declarations, and every path the trusted frozen-core authority
+  (`firstmate/frozen-core.json` on the old or new base) protects, the authority
+  itself included; an unreadable authority is indeterminate;
+- the paths whose own patch changed (ignoring line numbers and blob ids).
+
+| Row | Facts | Gates on the new head |
+| --- | --- | --- |
+| 1 | Empty range-diff; no overlap and no rule-file change | Tests and hosted CI only; every earlier verdict, classification included, is carried (`rebase/unchanged`), QA and ship only with proven mandatory coverage |
+| 2 | Upstream touched the change's paths or rule files without conflict: an empty range-diff, or only document conflicts beside such a clean change | Tests and a fresh classification, then a review of the overlap only; QA is carried only with proven mandatory coverage (`rebase/overlap-review`) |
+| 3 | Only document conflicts were resolved, the patch changed only there, and upstream touched nothing else of the change and no rule file | Tests and a fresh classification, no routine judge; review is carried, and QA and ship only with proven mandatory coverage (`rebase/document-conflict`) |
+| 4 | A code or rule-file conflict was resolved, or a code or rule-file patch changed | The full path: tests, classification, QA and review of the resolution |
+
+The strongest condition wins: any code or rule-file conflict or changed code
+or rule-file patch is row 4, so a `REVIEW.md` conflict is row 4; a clean
+upstream rule-file change is row 2. In rows 2 and 3 the classifier runs again
+on the new head. If its tier is unchanged or lower and it requires no new
+security review, the row continues. If the tier rises or security becomes
+required, the engine records the rise, marks security required
+(`attrs.addedJudges`) and routes through the security review and its
+verifier before ship; row 2 still reviews the overlap.
+
+Documents are `.md`, `.markdown`, `.rst`, `.adoc`, `.asciidoc`, and `.txt`
+under `doc/` or `docs/`; rule files (`AGENTS.md` in every repository included)
+and skills are never documents. Only a Git error or an indeterminate or
+unclassified input takes the full path with `fallback: true`: for example a
+rewritten upstream where the old base is not an ancestor of the new one, a
+changed range-diff with no changed path, or document edits outside every
+resolved conflict. Nothing is downgraded. When the historical comparison
+itself cannot be read (for example pruned old objects), judges review the full
+current change instead of the run stopping. Rows 1 to 3 also take the full path
+when the old head lacks a complete set of passing verdicts, when an isolated
+fast check failed on the rebased head (independent QA then judges it; fast
+checks stay observe-only), or when the target moved again during the rebase.
+
+A carried verdict is a record of the original judgment, not a new one: the
+history entry is bound to the exact new head and keeps the original judge,
+run and report under `carried` (`from` and `fromBase`: the head and base the
+judge actually judged, unchanged across repeated carries; `row`; `record`).
+The verification stamp marks it as carried and not rerun.
+
+Mandatory coverage is proved only against the project's versioned contract:
+the `required` map in `.firstmate/precheck.json` at the trusted new base (see
+Trusted declarations). A check's identity is its exact argv, the exact head it
+ran on and, when the contract names one, its platform; never its name. Each
+mandatory check needs a `PASS` receipt from the isolated runner on the exact
+new head whose argv is exactly the contract's argv, from the named platform
+when one is given, and no stage may report `FAIL` for that argv: a fast-stage
+pass never masks a ship-stage failure (`mandatory.coverage`, status `failed`
+with `failedIn`), and a same-named check with other argv (a fast `test` beside
+a mandatory full `test`) never stands in. Any `FAIL` in an
+exact-head receipt, required or not, also blocks the carry, so ship approval
+is never carried over a failed ship check. Only with every mandatory check
+satisfied and no failure are QA and ship carried (`tested`). `checks` and
+`shipChecks` alone are optional runner declarations, not a mandatory inventory:
+a passing lint beside an empty ship receipt proves nothing. Without a contract,
+with an invalid one, with a failure, or with any mandatory check pending (no
+runner, `NOT_RUN`, another platform), QA reenters for tests only
+(`rerunTests`) and ship judges the head with its receipts, a failed one
+included. QA runs alone, never in
+the parallel review fork, and it is told why: with a contract, only the pending
+checks and their platforms; without one, the standard QA and CI requirements of
+the versioned project rules. Anything it cannot run is reported unverified,
+never passed, and receipts on the head (`receipts`) are supporting evidence
+only. Judges whose verdicts were carried are passed over after its pass, a
+row-2 reviewer is told QA passed only once it has, and ship judges the new head
+under its own evidence policy. Every test or
+CI failure returns to the implementer. For rows 1 and 3 the delivery and the merge ask carry a
+disclosure built from the recorded history of the exact head: the verdicts
+actually carried and the head they were judged on, the judgments made on this
+head (a fresh row-3 classification, a test rerun and any added security
+review; a step judged again supersedes its carried verdict), any
+classification rise, and the residual risk: a semantic interaction through
+paths neither side touches is not reviewed. Each decision is logged to `retro.jsonl` as a
+`rebase-tier` event with the row, rationale, paths and carried steps; a fresh
+row-2 or row-3 classification adds a `rebase-tier-route` event with any rise.
+
+## Merge ask (engine 6)
+
+There is no merge order: the first PR that is ready may be proposed. Before
+asking a human for merge approval, and only for the PR being proposed, refresh
+the authorized target ref, read the live PR head and its required hosted CI
+result, and run `next <workflow> <state> --merge-ask --head <live PR head> --ci
+<passed|failed|pending>` on the delivered engine-6 run. Ask only on
+`mergeAskReady: true` from that call, for that exact head and target tip. A
+later plain read never reports a stored ask as ready; ask again first.
+
+- A live PR head other than the delivered head, or a moved branch, is refused.
+- A head that does not contain the current target is stale: the ask is
+  withheld, a non-executing merge preview runs, and the run returns to the same
+  author with a rebase request (conflict or clean refresh) through the same
+  three-request loop; the author updates only its own `fm/` branch, then the
+  tiers, delivery guard and merge ask run again. At the cap it escalates.
+- Pending CI withholds the ask without moving the run. Failed CI returns
+  the run to the implementer with a `CI-1` finding through the review-fix loop.
+- Other PRs are not refreshed until they are proposed. Nothing here merges;
+  merge authority and the exact-head approval stay with the human.
 
 ## Trusted declarations
 
@@ -72,9 +189,29 @@ files. Include both paths in a rename when needed. Example:
     "lint": ["npm", "run", "lint"],
     "test": ["npm", "test"]
   },
+  "required": {
+    "test": { "argv": ["npm", "test"] },
+    "build": { "argv": ["npm", "run", "build"], "platform": "linux-arm64" }
+  },
   "dependencies": { "src/client.ts": ["src/protocol.ts"] }
 }
 ```
+
+`required` is the project's versioned mandatory-check contract: each key
+(`build`, `lint`, `typecheck`, `test`) labels a check the project requires,
+with the exact `argv` that is its identity and an optional `platform` its
+evidence must come from. The label is not the identity: in the example the fast
+`checks.test` (`npm run test:fast`) shares the name `test` but never satisfies
+the mandatory `npm test`. Only the isolated runner proves a mandatory check, so
+declare each required argv under `checks` or `shipChecks` too: one no runner
+request carries stays pending and blocks ship. A declared but invalid map
+(another key, a non-object value, a missing or empty argv, an empty platform,
+or an unreadable precheck.json) proves nothing and is never read as no
+contract: QA and ship are not carried, and a ship PASS is recorded `BLOCKED`
+with the declaration error, even beside well-formed entries. Only an absent
+`required` means no contract. No host path, installed tool or launcher is ever
+the source of what a project requires: the contract is read only from the
+trusted base.
 
 The deterministic layer runs declared checks only through the approved
 isolated runner, never on the host. A successful rebase with a changed base
@@ -84,17 +221,47 @@ command ran successfully in the guest;
 checks are `NOT_RUN`, not pass. All three statuses are reported; `FAIL` and
 `NOT_RUN` are observe-only. Independent QA and review still judge the change.
 
+Who runs the tests is separate from the gates that consume the results:
+
+| Runs the tests | Where | Consumed by |
+| --- | --- | --- |
+| The operator's isolated launcher, when installed | A disposable guest, from a `git archive` of the exact candidate tree, using argv from the trusted base | The rebase tier (mandatory coverage) and ship (receipts) |
+| The QA worker | Its own exact-head checkout, under the versioned project rules and the workflow's QA instructions, each check through `fm-workflow receipt` | QA verdict, then ship (worker-recorded QA receipts; never mandatory coverage) |
+| The project's hosted CI | The forge, on the pushed exact head | The merge ask (`--ci passed`) |
+
+The engine itself executes no test. A missing launcher or contract never turns
+into a pass: the gate keeps standard QA and CI required and reports the
+uncovered check as unverified.
+
 For repository-bound runs the engine attempts the base's `shipChecks` on
 the exact candidate head through the same isolated runner. Declare the
 project's regular cheap ship commands there (`build`, `lint`, `typecheck`,
 `test`). Ship never executes candidate commands on the host, including on a
 proposed merge, even when the project requires tests. Those requirements call
 for evidence at ship, not a host rerun. Ship prefers approved isolated receipts
-bound to the exact head. For a check that did not run there, including in
-local-only and older workflow runs without isolation, the recorded QA PASS
-stamp is sufficient only if it matches the exact head and names the check and
-its result. A bare or stale PASS does not prove coverage, and a QA stamp does
-not override an isolated FAIL. Missing mandatory evidence blocks ship; an
+bound to the exact head.
+
+Provenance decides what can prove a mandatory check. The engine itself runs the
+operator's launcher and writes its stdout into the state (`shipChecks`, the fast
+`checks`); only those receipts cover a check of the trusted base's `required`
+contract. On a repository-bound run the engine records a ship `PASS` as
+`BLOCKED` (`MANDATORY-1`, routed to the captain) while any contract check lacks
+a passing isolated receipt of its exact argv on the exact head (and platform),
+or any stage failed that argv there, whatever the QA worker recorded. It does
+the same while the declared contract itself is invalid.
+
+For other checks that did not run in isolation, including in local-only and
+older workflow runs, the QA stamp is an executed record, not a name:
+`fm-workflow receipt <state> --check <name> -C <checkout> -- <argv...>` runs
+the argv in the QA worker's clean checkout, prints its output and appends
+`{mode:"qa", base, head, platform, at, results:{<name>:{status, argv, exit,
+outputDigest}}}` (the ship receipt shape) to `<state>.receipts.jsonl`. Ship
+matches it only by exact argv, head and any required platform; a check named in
+report prose, a same-named check with other argv, a stale head or another
+platform does not count, and a QA receipt does not override an isolated FAIL.
+These records are worker-written: any process that can write the task data
+folder can add a line of the same shape, so they are supporting evidence and
+never mandatory coverage. Missing mandatory evidence blocks ship; an
 uncovered advisory check is `NOT_RUN` with its reason, not a pass and not by
 itself a blocker. This does not change independent QA's execution instructions,
 including authorized host runs. The conflict guard on repository-bound runs,
@@ -136,7 +303,9 @@ is installed at `$HOME/.local/libexec/firstmate-precheck-vz`, observations are
    **five-minute wall-clock cap** including boot, then stop/destroy the guest
    and discard its writable disk. Keep the VM in the launcher process (no
    detached VM), so the host watchdog can bound it too. Return one JSON object
-   on stdout keyed by check name, with `PASS`, `FAIL`, or `NOT_RUN`. Omit
+   on stdout keyed by check name, with `PASS`, `FAIL`, or `NOT_RUN`, plus an
+   optional `platform` string naming the guest platform (matched against a
+   `required` check's platform). Omit
    unfinished checks rather than claiming success. The machine owner must
    verify the VM boundary before deployment; fixture receipts do not verify it.
 
@@ -150,6 +319,10 @@ commit and base with `fm-retro record --task <workflow-task-id> --workflow
 <workflow> --event fast-check-adjudication --commit <head> --detail '<json>'`.
 The detail contains `base`, `verdict` (`true-failure` or `false-failure`), and
 `evidence` (what independently settled the outcome).
+
+Rebase tiers (`rebase-tier`) and merge asks (`merge-ask`, with `ready` and
+`reason`) are logged too; `fm-retro report` counts tiers by row, full-path
+fallbacks, and ready, stale and CI-withheld asks.
 
 Propose enforcement only after at least **30 eligible attempts**, all observed
 failures adjudicated, **zero false failures**, and **at most 5% NOT_RUN**.

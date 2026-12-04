@@ -411,24 +411,31 @@ An empty step object uses the shared step unchanged; local fields override share
 | `fm-workflow validate <workflow\|file>` | Schema, roles exist and can produce each step's output, every outcome routed, every step reachable, every cycle passes a limited loop |
 | `fm-workflow check` | The whole army: workflows validate, the selection table resolves, the manifest matches the roles, the call graph has one level, every role is reachable or documented ad hoc |
 | `fm-workflow next <workflow> <state-file> [--task t] [--role alias=role] [--parallel] [--spec] [--worker id --round '<step>#<run>' [--session gen]] [--report f] [--outcome o] [--decide c --reason r]` | Inspect, claim or record a round; at start only, `--role` swaps an alias and `--parallel` opts `build-test-review` into concurrent QA and code review |
+| `fm-workflow next <workflow> <state-file> --merge-ask --head <sha> --ci <passed\|failed\|pending>` | Immediately before a merge-approval ask on a delivered direct-PR run: the live PR head, the refreshed target and hosted CI must all hold, or the ask is withheld |
 | `fm-workflow verdict\|result\|risk <report>` | Strict parse of a report's final fenced block; anything else is a FAIL (verdict) or invalid |
 
 New direct-PR runs of the five code-review workflows bind the project and
 target with `next ... --task <text> --repo <project-root> --base-ref <full-ref>`.
 Before opening a PR, refresh the target and call `next ... --prepare-delivery`;
-only a fresh `deliveryReady: true` authorizes publication of that head. See
-[deterministic prechecks](docs/deterministic-prechecks.md) for what blocks,
-rebase evidence, and Mac runner setup. Local-only runs do not use this
-precheck.
+only a fresh `deliveryReady: true` authorizes publication of that head. After
+a rebase, a deterministic checker (no model) decides which gates rerun, and
+before any merge-approval ask `next ... --merge-ask` must return
+`mergeAskReady: true`. See [deterministic prechecks](docs/deterministic-prechecks.md)
+for what blocks, rebase tiers, the merge ask, and Mac runner setup. Local-only
+runs do not use this precheck.
 
 For the code-review workflows, ship never executes candidate commands on the
-host, even when the project requires tests. Ship uses exact-head isolated
-receipts or, for checks that did not run in isolation, a recorded exact-head QA
-PASS stamp that names the check and its result. Missing mandatory evidence
-blocks ship; uncovered advisory checks are `NOT_RUN` with reasons.
+host, even when the project requires tests. A check's identity is its exact
+argv, head and any required platform, never its name. A mandatory check of the
+trusted base contract is proven only by an isolated receipt the engine captured
+from the operator's runner on the exact head; otherwise a ship PASS is recorded
+BLOCKED. Other checks that did not run in isolation need an executed QA receipt
+(`fm-workflow receipt`) whose argv, head and platform match exactly; it is
+worker-written supporting evidence. Uncovered advisory checks are `NOT_RUN`.
 
-The engine launches or steers nothing. Repository-bound runs use engine 5,
-in either review mode. Other serial runs use engine 3.
+The engine launches or steers nothing. New repository-bound runs use engine 6,
+in either review mode; engine-5 runs already in flight keep the full
+post-rebase rerun and have no merge ask. Other serial runs use engine 3.
 The Captain claims each round, launches once per role alias, binds the original
 `spawn_gen`, and uses FirstMate's inbox for later rounds. A missing or changed
 session stops dispatch rather than triggering a replacement. Distinct aliases stay
