@@ -313,10 +313,11 @@ def gates_pass($head):
 # head's verdicts, unchanged, to the exact new head; they are records of a
 # judgment, not a new one, and always name the head and base actually judged.
 # Row 1 carries classification too; rows 2 and 3 classify again (QA entry then
-# applies precheck_tier_route). QA and ship carry only when isolated receipts
-# show every declared check passing on the new head; otherwise QA runs the
-# tests there. A missing verdict, an isolated fast-check FAIL or a further
-# target move takes the full path.
+# applies precheck_tier_route). QA and ship are never carried: runner
+# declarations are optional, not the project's mandatory-test inventory, so no
+# receipt can prove complete coverage and both judge the exact new head. A
+# missing verdict, an isolated fast-check FAIL or a further target move takes
+# the full path.
 precheck_apply_tier() { # stdin: proposed state; <previous state> <tier> <target tip> <new base> <ship receipt|null>
   jq --argjson old "$1" --argjson tier "$2" --arg tip "$3" --arg nb "$4" --argjson receipt "$5" "$PRECHECK_JQ_GATES"'
     def demote($why): .rationale = "\($why); the checker proposed row \(.row): \(.rationale)" | .row = 4 | .gates = "full";
@@ -327,29 +328,24 @@ precheck_apply_tier() { # stdin: proposed state; <previous state> <tier> <target
         elif $fast_fail then demote("an isolated fast check failed on the rebased head, so independent QA judges it")
         elif $tip != $nb then demote("the target moved to \($tip) during the rebase")
         else . end) as $t
-    # NOT_RUN is not evidence: the new head is tested only when both its fast and its
-    # ship receipts exist and every check either declares passed there.
-    | ([$receipt, .deterministic.checks] | map(select(. != null and .head == $nh))) as $receipts
-    | ([$receipts[] | (if .mode == "ship" then "ship" else "fast" end) as $kind | .results | to_entries[]
+    # Receipts on this head are supporting evidence for QA, never proof of coverage.
+    | ([[$receipt, .deterministic.checks][] | select(. != null and .head == $nh)
+        | (if .mode == "ship" then "ship" else "fast" end) as $kind | .results | to_entries[]
         | select(.value.argv != null) | {kind:$kind, check:.key, status:.value.status, argv:.value.argv}
           + (if .value.reason then {reason:.value.reason} else {} end)]) as $declared
-    | (($receipts | length) == 2 and ($declared | length) > 0 and all($declared[]; .status == "PASS")) as $tested
-    | (if $tested then ["qa"] else [] end) as $tests
-    | (["review", "verify-review", "security", "verify-security"] + (if $tested then ["ship"] else [] end)) as $judged_later
-    | (if $t.row == 1 then ["classify"] + $tests + ["ui-verify"] + $judged_later
-       elif $t.row == 2 then $tests + ["ui-verify"]
-       elif $t.row == 3 then $tests + ["ui-verify"] + $judged_later
+    | (["review", "verify-review", "security", "verify-security"]) as $judged_later
+    | (if $t.row == 1 then ["classify", "ui-verify"] + $judged_later
+       elif $t.row == 2 then ["ui-verify"]
+       elif $t.row == 3 then ["ui-verify"] + $judged_later
        else [] end) as $steps
     | ({"1":"rebase/unchanged", "2":"rebase/overlap-review", "3":"rebase/document-conflict"}[$t.row | tostring]) as $record
     | ([ $steps[] as $s | $old.history | to_entries | map(select(.value.step == $s and .value.outcome != "redo")) | last
-         | select(. != null and .value.commit == $oh and ($s != "ship" or .value.outcome == "pass")) ]
+         | select(. != null and .value.commit == $oh) ]
        | sort_by(.key)
        | map(.value + {commit:$nh, base:$nb, carried:{from:(.value.carried.from // $oh), fromBase:(.value.carried.fromBase // $ob),
                                                      row:$t.row, record:$record}})) as $carried
     | .deterministic.tier = ($t
-        + (if $t.row < 4 then {tested:$tested}
-             + (if $tested then {} else {rerunTests:"qa", testsRequired:[$declared[] | select(.status != "PASS")]} end)
-           else {} end)
+        + (if $t.row < 4 then {rerunTests:"qa", receipts:$declared} else {} end)
         + (if $t.row == 2 or $t.row == 3 then {previous:($old.attrs | {tier, security, commit})} else {} end))
     | .emit += [{event:"rebase-tier", step:$old.current, run:$old.runs[$old.current], commit:$nh,
                  detail:(.deterministic.tier + {carried:[$carried[].step]})}]
@@ -357,8 +353,7 @@ precheck_apply_tier() { # stdin: proposed state; <previous state> <tier> <target
       elif $t.row == 1 then
         .attrs = ($old.attrs + {commit:$nh, carried:{from:($old.attrs.carried.from // $oh), row:$t.row}})
         | .history += $carried
-        | (if ($tested | not) then "qa" elif any($carried[]; .step == "ship") then .definition.steps.ship.on.pass else "ship" end) as $next
-        | .runs[.current] -= 1 | .current = $next | .runs[$next] = ((.runs[$next] // 0) + 1)
+        | .runs[.current] -= 1 | .current = "qa" | .runs.qa = ((.runs.qa // 0) + 1)
         | .deterministic.shipChecks = $receipt
       else
         .history += $carried
@@ -367,9 +362,8 @@ precheck_apply_tier() { # stdin: proposed state; <previous state> <tier> <target
 }
 
 # At QA entry after a row-2 or row-3 rebase, the fresh classification decides:
-# unchanged or lower, the row continues (row 2: the overlap review; row 3: ship
-# or delivery). A higher tier or a newly required security review adds the
-# security judge before ship. Without tested receipts QA runs here first.
+# a higher tier or a newly required security review adds the security judge
+# before ship. QA itself always runs on the new head, so the route stays here.
 precheck_tier_route() { # stdin: proposed state at QA entry
   jq "$PRECHECK_JQ_GATES"'
     def rank: if . == null then 3 else ({"low":0, "medium":1, "high":2}[.] // 3) end;
@@ -383,12 +377,8 @@ precheck_tier_route() { # stdin: proposed state at QA entry
              .deterministic.tier.escalated = {from:{tier:$p.tier, security:$p.security}, to:$now}
              | .attrs.security = "required" | .attrs.addedJudges = ["security"]
            else . end)
-        | (if (current_pass("qa"; $h) | not) then .current
-           elif $t.row == 2 then "review" elif $rose then "security"
-           elif current_pass("ship"; $h) then .definition.steps.ship.on.pass else "ship" end) as $next
         | .emit += [{event:"rebase-tier-route", step:.current, run:.runs[.current], commit:$h,
-                     detail:{row:$t.row, rose:$rose, next:$next, from:{tier:$p.tier, security:$p.security}, to:$now}}]
-        | if $next == .current then . else .runs[.current] -= 1 | .current = $next | .runs[$next] = ((.runs[$next] // 0) + 1) end
+                     detail:{row:$t.row, rose:$rose, next:.current, from:{tier:$p.tier, security:$p.security}, to:$now}}]
       end'
 }
 

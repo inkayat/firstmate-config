@@ -458,26 +458,31 @@ rebase_tiers() {
   rebase_onto_main
   implement "$MAIN"
   expect 'row 1: an unchanged patch series without overlap needs tests and CI only' \
-    '[.deterministic.tier.row,.deterministic.tier.gates,.deterministic.tier.fallback,.step] | join(" ")' '1 tests-and-ci false ship'
-  check 'row 1: classification, QA and review carry to the exact new head' "$(carried)" 'classify qa review'
+    '[.deterministic.tier.row,.deterministic.tier.gates,.deterministic.tier.fallback,.step] | join(" ")' '1 tests-and-ci false qa'
+  check 'row 1: classification and review carry; QA and ship judge the exact new head' "$(carried)" 'classify review'
   check 'row 1: every carried verdict is recorded as rebase/unchanged' \
     "$(jq -r --arg h "$HEAD" '[.history[] | select(.commit == $h and .carried != null) | .carried.record] | unique | join(" ")' "$S")" rebase/unchanged
+  local reviewer
+  reviewer=$(jq -r --arg o "$OLD" '[.history[] | select(.step == "review" and .commit == $o)] | last | .worker' "$S")
   check 'row 1: carried verdicts keep their original judge, run and base' \
-    "$(jq -r --arg h "$HEAD" '[.history[] | select(.step == "qa" and .commit == $h)] | last | [.worker,.run,.carried.fromBase] | join(" ")' "$S")" "fixture-qa 1 $BASE"
+    "$(jq -r --arg h "$HEAD" '[.history[] | select(.step == "review" and .commit == $h)] | last | [.worker,.run,.carried.fromBase] | join(" ")' "$S")" "$reviewer 1 $BASE"
   expect 'row 1: the carried classification is bound to the new head and names its source' \
     '[.attrs.commit,.attrs.carried.from,.attrs.tier] | join(" ")' "$HEAD $OLD low"
   check 'row 1: tier, rationale and paths are logged to retro' \
     "$(tier_event '[.detail.row,(.detail.rationale | length > 0),(.detail.paths.overlap | length),.detail.newHead] | join(" ")')" "1 true 0 $HEAD"
+  has 'row 1: passing receipts never stand in for the QA test rerun' "$(view .spec)" 'supporting evidence only'
+  verdict "$HEAD"
+  expect 'row 1: the carried review is skipped after the fresh QA pass' .step ship
   has 'row 1: the ship check gets a receipt for the new head' "$(view .spec)" "Independent ship checks (base $MAIN, head $HEAD)"
   verdict "$HEAD"
   OUT=$(next --prepare-delivery)
   expect 'row 1: the carried head is prepared on the current target' .deliveryReady true
-  has 'row 1: the stamp says the QA verdict was carried, not rerun' "$(view .spec)" "carried from $OLD"
+  has 'row 1: the stamp says a carried verdict was carried, not rerun' "$(view .spec)" "carried from $OLD"
   lacks 'row 1: the stamp never calls a carried verdict stale' "$(view .spec)" STALE
   has 'row 1: the PR disclosure states the residual semantic interaction risk' "$(view .spec)" 'Residual risk'
   has 'row 1: the disclosure names exactly the carried verdicts and their judged head' "$(view .spec)" \
-    "Carried from the judged head $OLD, not rerun: classify, qa, review."
-  has 'row 1: the disclosure names the judgment made on this head' "$(view .spec)" 'Judged on this head: ship.'
+    "Carried from the judged head $OLD, not rerun: classify, review."
+  has 'row 1: the disclosure names the judgments made on this head' "$(view .spec)" 'Judged on this head: qa, ship.'
   OUT=$(next --outcome done)
   expect 'row 1: delivery completes' .status complete
   has 'a complete run tells the Captain to run the merge ask first' "$(view .spec)" '--merge-ask'
@@ -498,11 +503,12 @@ rebase_tiers() {
   expect 'row 1 chain: a stale ask returns for a refresh' '[.step,.deterministic.request.reason] | join(" ")' 'implement lagging'
   rebase_onto_main
   implement "$MAIN"
-  expect 'row 1 chain: the second refresh carries again' '[.deterministic.tier.row,.step] | join(" ")' '1 deliver'
+  expect 'row 1 chain: the second refresh carries again and reruns QA' '[.deterministic.tier.row,.step] | join(" ")' '1 qa'
   check 'row 1 chain: a re-carried verdict keeps the judged head, base, judge and run' \
-    "$(jq -r --arg h "$HEAD" '[.history[] | select(.step == "qa" and .commit == $h)] | last | [.carried.from,.carried.fromBase,.worker,.run] | join(" ")' "$S")" \
-    "$judged $BASE fixture-qa 1"
+    "$(jq -r --arg h "$HEAD" '[.history[] | select(.step == "review" and .commit == $h)] | last | [.carried.from,.carried.fromBase,.worker,.run] | join(" ")' "$S")" \
+    "$judged $BASE $reviewer 1"
   expect 'row 1 chain: the re-carried classification keeps its judged head' .attrs.carried.from "$judged"
+  verdict "$HEAD"; verdict "$HEAD"
   OUT=$(next --prepare-delivery)
   OUT=$(next --outcome done)
   on_main 'upstream appends to a PR path' app.txt "$APP_LINES
@@ -512,6 +518,8 @@ ten-upstream"
   implement "$MAIN"
   expect 'chain row 2: the classifier reruns first' '[.deterministic.tier.row,.step] | join(" ")' '2 classify'
   classify
+  expect 'chain row 2: QA reruns the tests after the fresh classification' .step qa
+  verdict "$HEAD"
   expect 'chain row 2: the overlap review follows' .step review
   expect 'chain row 2: the reviewer compares the range it actually judged' \
     '.inputs[] | select(.from=="rebase-delta") | [.oldBase,.oldHead] | join(" ")' "$BASE $judged"
@@ -524,12 +532,15 @@ ten-upstream"
   expect 'row 2: upstream touched a PR path without conflict: fresh classification, then overlap review' \
     '[.deterministic.tier.row,.deterministic.tier.gates,.step,(.deterministic.tier.paths.overlap | join(","))] | join(" ")' \
     '2 tests-and-overlap-review classify app.txt'
-  check 'row 2: QA carries; classification and review rerun' "$(carried)" 'qa'
+  check 'row 2: nothing is carried; classification, QA and review rerun' "$(carried)" ''
   has 'row 2: the classifier is told which row it reruns for' "$(view .spec)" 'Deterministic rebase row 2'
   lacks 'row 2: the classifier is not narrowed to the overlap' "$(view .spec)" 'Review only how'
   classify
-  expect 'row 2: an unchanged classification continues to the overlap review' \
-    '[.step,(.attrs.addedJudges // [] | length)] | join(" ")' 'review 0'
+  expect 'row 2: an unchanged classification continues to the test rerun' \
+    '[.step,(.attrs.addedJudges // [] | length)] | join(" ")' 'qa 0'
+  lacks 'row 2: QA is not narrowed to the overlap' "$(view .spec)" 'Review only how'
+  verdict "$HEAD"
+  expect 'row 2: the overlap review follows the QA pass' .step review
   has 'row 2: the review is scoped to the overlap' "$(view .spec)" 'Review only how these upstream changes interact'
   has 'row 2: the overlap artifact holds the upstream change' "$(cat "$(view .deterministic.tier.overlapDiff)")" ten-upstream
   verdict "$OLD"
@@ -545,7 +556,9 @@ ten-upstream"
   classify required 'authorization surface'
   expect 'row 2 rise: a fresh classification that requires security adds it' \
     '[.step,.attrs.tier,.attrs.security,.deterministic.tier.escalated.from.tier,.deterministic.tier.escalated.to.tier] | join(" ")' \
-    'review medium required low medium'
+    'qa medium required low medium'
+  verdict "$HEAD"
+  expect 'row 2 rise: the overlap review follows the QA pass' .step review
   verdict "$HEAD"
   expect 'row 2 rise: the overlap review routes to the added security judge' .step security
   verdict "$HEAD"
@@ -570,17 +583,19 @@ topic notes'
   implement "$MAIN"
   expect 'row 3: only a document conflict was resolved: tests and a fresh classification' \
     '[.deterministic.tier.row,.deterministic.tier.gates,.step,(.deterministic.tier.paths.conflicts | join(","))] | join(" ")' '3 tests classify notes.md'
-  check 'row 3: QA and review carry; classification reruns' "$(carried)" 'qa review'
+  check 'row 3: review carries; classification, QA and ship rerun' "$(carried)" 'review'
   check 'row 3: verdicts carry as rebase/document-conflict' \
     "$(jq -r --arg h "$HEAD" '[.history[] | select(.commit == $h and .carried != null) | .carried.record] | unique | join(" ")' "$S")" rebase/document-conflict
   classify
-  expect 'row 3: an unchanged classification continues to ship with no routine judge' .step ship
+  expect 'row 3: an unchanged classification continues to the test rerun' .step qa
+  verdict "$HEAD"
+  expect 'row 3: no routine judge runs before ship' .step ship
   verdict "$HEAD"
   OUT=$(next --prepare-delivery)
   has 'row 3: the PR disclosure states the residual semantic interaction risk' "$(view .spec)" 'Residual risk'
   has 'row 3: the disclosure reports only the truly carried verdicts' "$(view .spec)" \
-    "Carried from the judged head $OLD, not rerun: qa, review."
-  has 'row 3: the disclosure reports the fresh classification' "$(view .spec)" 'Judged on this head: classify, ship.'
+    "Carried from the judged head $OLD, not rerun: review."
+  has 'row 3: the disclosure reports the fresh classification and tests' "$(view .spec)" 'Judged on this head: classify, qa, ship.'
   lacks 'row 3: the disclosure never claims classification was carried' "$(view .spec)" 'Classification, QA and review verdicts were carried'
   lacks 'row 3: an unchanged classification reports no added judge' "$(view .spec)" 'Classification rose'
 
@@ -593,14 +608,16 @@ topic notes'
   implement "$MAIN"
   classify not-required '' medium
   expect 'row 3 rise: a higher tier adds security even when the classifier did not require it' \
-    '[.step,.attrs.tier,.attrs.security,(.attrs.addedJudges | join(","))] | join(" ")' 'security medium required security'
+    '[.step,.attrs.tier,.attrs.security,(.attrs.addedJudges | join(","))] | join(" ")' 'qa medium required security'
+  verdict "$HEAD"
+  expect 'row 3 rise: the added security judge follows the QA pass' .step security
   verdict "$HEAD"
   expect 'row 3 rise: ship follows the added security pass' .step ship
   verdict "$HEAD"
   OUT=$(next --prepare-delivery)
   expect 'row 3 rise: delivery is authorized after the added judge' .deliveryReady true
   has 'row 3 rise: the disclosure reports the fresh classification and the added security review' "$(view .spec)" \
-    'Judged on this head: classify, security, ship.'
+    'Judged on this head: classify, qa, security, ship.'
   has 'row 3 rise: the disclosure reports the rise and the added judge' "$(view .spec)" \
     'Classification rose from low/not-required to medium/not-required; added judges: security.'
   has 'row 3 rise: the disclosure keeps the residual semantic interaction warning' "$(view .spec)" 'Residual risk'
@@ -618,15 +635,17 @@ topic notes'
   rebase_onto_main notes.md 'upstream notes
 topic notes'
   implement "$MAIN"
-  check 'ship-rise: ship is carried with tested receipts' "$(carried)" 'qa review ship'
+  check 'ship-rise: ship is never carried' "$(carried)" 'review'
   classify not-required '' medium
+  verdict "$HEAD"
+  expect 'ship-rise: the added security judge follows the QA pass' .step security
   verdict "$HEAD"
   expect 'ship-rise: the added security review reruns ship on the same head' .step ship
   verdict "$HEAD"
   OUT=$(next --prepare-delivery)
   has 'ship-rise: the disclosure lists only verdicts still carried' "$(view .spec)" \
-    "Carried from the judged head $OLD, not rerun: qa, review."
-  has 'ship-rise: the rerun ship is reported as judged on this head' "$(view .spec)" 'Judged on this head: classify, security, ship.'
+    "Carried from the judged head $OLD, not rerun: review."
+  has 'ship-rise: the fresh judgments are reported as judged on this head' "$(view .spec)" 'Judged on this head: classify, qa, security, ship.'
 
   setup tier-row1-untested
   pass_to_ship_lag on_main 'unrelated upstream' unrelated.txt 'unrelated upstream'
@@ -634,20 +653,20 @@ topic notes'
   no_runner
   implement "$MAIN"
   pass_runner
-  expect 'untested row 1: without passing isolated receipts QA reruns on the exact head' \
+  expect 'no runner, row 1: QA reruns on the exact head' \
     '[.deterministic.tier.row,.step,.deterministic.tier.rerunTests] | join(" ")' '1 qa qa'
-  check 'untested row 1: neither QA nor ship is carried' "$(carried)" 'classify review'
-  has 'untested row 1: QA is told to run the project tests on this head' "$(view .spec)" 'run the project tests on this exact head'
-  lacks 'untested row 1: the test rerun is not narrowed to an overlap' "$(view .spec)" 'Review only how'
+  check 'no runner, row 1: neither QA nor ship is carried' "$(carried)" 'classify review'
+  has 'no runner, row 1: QA is told to run every required test on this head' "$(view .spec)" 'run every test the project requires on this exact head'
+  lacks 'no runner, row 1: the test rerun is not narrowed to an overlap' "$(view .spec)" 'Review only how'
   verdict "$HEAD"
-  expect 'untested row 1: a carried review is skipped after the fresh QA pass' .step ship
+  expect 'no runner, row 1: a carried review is skipped after the fresh QA pass' .step ship
   verdict "$HEAD"
   OUT=$(next --prepare-delivery)
-  has 'untested row 1: the disclosure reports the fresh test judgment' "$(view .spec)" 'Judged on this head: qa, ship.'
+  has 'no runner, row 1: the disclosure reports the fresh test judgment' "$(view .spec)" 'Judged on this head: qa, ship.'
 
-  setup tier-fast-untested
-  on_main 'fast test, ship lint only' .firstmate/precheck.json \
-    '{"checks":{"test":["fixture-test"]},"shipChecks":{"lint":["fixture-ship-lint"]}}'
+  # Regression: passing optional lint plus an empty ship receipt cannot skip mandatory tests.
+  setup tier-lint-only
+  on_main 'optional runner declares lint only' .firstmate/precheck.json '{"checks":{"lint":["fixture-lint"]}}'
   g rebase -q "$MAIN"
   BASE=$MAIN
   pass_to_ship_lag on_main 'unrelated upstream' unrelated.txt 'unrelated upstream'
@@ -655,13 +674,21 @@ topic notes'
   lint_only_runner
   implement "$MAIN"
   pass_runner
-  expect 'fast NOT_RUN: a passing ship receipt alone is not test evidence' \
-    '[.deterministic.tier.row,.deterministic.tier.tested,.step] | join(" ")' '1 false qa'
-  check 'fast NOT_RUN: QA is sent only the declared checks without passing evidence' \
-    "$(jq -r '.deterministic.tier.testsRequired | map("\(.kind):\(.check):\(.status)") | join(",")' "$S")" 'fast:test:NOT_RUN'
-  has 'fast NOT_RUN: the QA handoff names the required check' "$(view .spec)" 'fixture-test'
-  lacks 'fast NOT_RUN: a check that already passed is not dispatched again' "$(view .spec)" 'fixture-ship-lint'
-  check 'fast NOT_RUN: neither QA nor ship is carried' "$(carried)" 'classify review'
+  check 'lint only: the receipts are a passing lint and an empty ship receipt' \
+    "$(jq -r '[.deterministic.checks.results.lint.status,.deterministic.shipChecks.eligible,(.deterministic.tier.receipts | map("\(.kind):\(.check):\(.status)") | join(","))] | join(" ")' "$S")" \
+    'PASS false fast:lint:PASS'
+  expect 'lint only: mandatory tests still run on the exact head' '[.deterministic.tier.row,.step] | join(" ")' '1 qa'
+  check 'lint only: neither QA nor ship is carried' "$(carried)" 'classify review'
+  has 'lint only: QA runs every required test, not just the declared runner checks' "$(view .spec)" \
+    'not the project mandatory test inventory, so no receipt proves complete coverage'
+  has 'lint only: the passing lint receipt is supporting evidence only' "$(view .spec)" \
+    'supporting evidence only: lint ["fixture-lint"] (fast receipt PASS)'
+  verdict "$HEAD"
+  expect 'lint only: ship judges the exact head after QA' .step ship
+  verdict "$HEAD"
+  OUT=$(next --prepare-delivery)
+  expect 'lint only: delivery waits for both fresh judgments' .deliveryReady true
+  has 'lint only: the disclosure reports QA and ship as judged on this head' "$(view .spec)" 'Judged on this head: qa, ship.'
 
   setup tier-parallel-untested fm/ parallel
   implement "$BASE"
@@ -773,7 +800,9 @@ topic notes'
     '[.deterministic.tier.row,.step] | join(" ")' '2 classify'
   has 'mixed: the rationale names the rule file' "$(view .deterministic.tier.rationale)" REVIEW.md
   classify
-  expect 'mixed: the overlap review follows the fresh classification' .step review
+  expect 'mixed: QA reruns the tests after the fresh classification' .step qa
+  verdict "$HEAD"
+  expect 'mixed: the overlap review follows the QA pass' .step review
   has 'mixed: the overlap review covers the resolved document' "$(view .spec)" notes.md
 
   setup tier-rewrite
@@ -823,7 +852,11 @@ ten-upstream"
   expect 'parallel row 2: the classifier reruns first, without a fork' \
     '[.deterministic.tier.row,.step,(.fork == null)] | join(" ")' '2 classify true'
   classify
-  expect 'parallel row 2: only the overlap review runs, without a fork' '[.step,(.fork == null)] | join(" ")' 'review true'
+  expect 'parallel row 2: QA runs alone, without a fork' '[.step,(.fork == null)] | join(" ")' 'qa true'
+  claim_member qa
+  write_verdict "$HEAD" PASS
+  record_member
+  expect 'parallel row 2: only the overlap review follows, without a fork' '[.step,(.fork == null)] | join(" ")' 'review true'
   claim_member review
   write_verdict "$HEAD" PASS
   record_member
@@ -893,9 +926,10 @@ merge_asks() {
     "$(jq -s -r '[.[] | select(.event == "merge-ask")] | last | [.detail.ready,.detail.reason] | join(" ")' "$T/data/pa/retro.jsonl")" 'false stale'
   g rebase -q "$MAIN"
   implement "$MAIN"
-  expect 'a clean refresh without overlap carries every verdict, ship included' \
-    '[.deterministic.tier.row,.step] | join(" ")' '1 deliver'
-  check 'the refresh carries ship as well' "$(carried)" 'classify qa review ship'
+  expect 'a clean refresh without overlap reruns QA on the exact head' \
+    '[.deterministic.tier.row,.step] | join(" ")' '1 qa'
+  check 'the refresh never carries QA or ship' "$(carried)" 'classify review'
+  verdict "$HEAD"; verdict "$HEAD"
   OUT=$(next --prepare-delivery)
   expect 'the refreshed head is authorized for its own branch' .deliveryReady true
   OUT=$(next --outcome done)

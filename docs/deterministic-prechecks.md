@@ -80,9 +80,9 @@ and fixed rules only; no model takes part. It reads:
 
 | Row | Facts | Gates on the new head |
 | --- | --- | --- |
-| 1 | Empty range-diff; no overlap and no rule-file change | Tests and hosted CI only; every earlier verdict, classification included, is carried (`rebase/unchanged`), QA and ship only with tested receipts |
-| 2 | Upstream touched the change's paths or rule files without conflict: an empty range-diff, or only document conflicts beside such a clean change | Tests and a fresh classification, then a review of the overlap only; QA is carried with tested receipts (`rebase/overlap-review`) |
-| 3 | Only document conflicts were resolved, the patch changed only there, and upstream touched nothing else of the change and no rule file | Tests and a fresh classification, no routine judge; review is carried, and QA and ship with tested receipts (`rebase/document-conflict`) |
+| 1 | Empty range-diff; no overlap and no rule-file change | Tests and hosted CI only: QA reruns the tests and ship judges the new head; every other verdict, classification included, is carried (`rebase/unchanged`) |
+| 2 | Upstream touched the change's paths or rule files without conflict: an empty range-diff, or only document conflicts beside such a clean change | Tests and a fresh classification, then a review of the overlap only (`rebase/overlap-review`) |
+| 3 | Only document conflicts were resolved, the patch changed only there, and upstream touched nothing else of the change and no rule file | Tests and a fresh classification, no routine judge; review is carried (`rebase/document-conflict`) |
 | 4 | A code or rule-file conflict was resolved, or a code or rule-file patch changed | The full path: tests, classification, QA and review of the resolution |
 
 The strongest condition wins: any code or rule-file conflict or changed code
@@ -111,15 +111,15 @@ A carried verdict is a record of the original judgment, not a new one: the
 history entry is bound to the exact new head and keeps the original judge,
 run and report under `carried` (`from` and `fromBase`: the head and base the
 judge actually judged, unchanged across repeated carries; `row`; `record`).
-The verification stamp marks it as carried and not rerun. QA and ship are
-carried only when the new head has both its fast and its ship receipt and every
-check either one declares passed (`tested`); `NOT_RUN` is not evidence, and a
-passing ship receipt does not cover a fast check that did not run. Otherwise QA
-reenters for tests only (`rerunTests`): it runs alone, never in the parallel
-review fork, and is sent the declared checks that lack a passing receipt
-(`testsRequired`). Judges whose verdicts were carried are passed over after its
-pass, a row-2 reviewer is told QA passed only once it has, and ship judges the
-new head. Every test or
+The verification stamp marks it as carried and not rerun. QA and ship are never
+carried: runner declarations in `.firstmate/precheck.json` are optional and are
+not the project's mandatory-test inventory, so no receipt, passing or empty, can
+prove complete coverage. QA reenters for tests only (`rerunTests`): it runs
+alone, never in the parallel review fork, runs every test the project requires
+on the exact new head, and is handed the isolated receipts on that head
+(`receipts`) as supporting evidence only. Judges whose verdicts were carried are
+passed over after its pass, a row-2 reviewer is told QA passed only once it has,
+and ship judges the new head under its own evidence policy. Every test or
 CI failure returns to the implementer. For rows 1 and 3 the delivery and the merge ask carry a
 disclosure built from the recorded history of the exact head: the verdicts
 actually carried and the head they were judged on, the judgments made on this

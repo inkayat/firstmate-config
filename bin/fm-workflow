@@ -508,9 +508,9 @@ def resolve_inputs($st; $step):
         $st.deterministic.deltas[$st.current] as $d
         | ($st.deterministic.tier | if .row == 2 and .newHead == $st.change.head and $step.output != "risk"
             and ($d.supplemental | not) and $st.current != .rerunTests then
-              . + {testState: (.rerunTests as $t | if $t == null then "carried"
-                elif any($st.history[]; .step == $t and .commit == $st.change.head and .carried == null and .outcome == "pass") then "passed"
-                else "pending" end)}
+              . + {testState: (.rerunTests as $t
+                | if any($st.history[]; .step == $t and .commit == $st.change.head and .carried == null and .outcome == "pass") then "passed"
+                  else "pending" end)}
             else null end) as $scope
         | if $d != null then $d + {name:$i.name, from:"rebase-delta", scope:$scope}
           elif $step.output == "risk" then empty
@@ -552,7 +552,7 @@ def render_input:
   elif .from == "rebase-delta" and .unavailable != null then
     "- \(.name): \(.unavailable). Review the full current change \(.newBase)..\(.newHead) on this exact head; its complete patch is at \(.currentDiff). No earlier judgment or comparison narrows this review."
   elif .from == "rebase-delta" and .scope != null then
-    "- \(.name): Deterministic rebase row 2 (\(.scope.oldHead) rebased to \(.scope.newHead)): \(.scope.rationale). Review only how these upstream changes interact with this change, including any resolved document conflict, and judge this exact head; the upstream changes to \(.scope.paths.overlap + .scope.paths.rules | unique | join(", ")) are at \(.scope.overlapDiff). " + ({"carried":"QA was carried, not rerun", "passed":"QA ran the tests again on this head and passed", "pending":"QA has not yet passed the test rerun on this head"}[.scope.testState]) + "; classification ran again on this head. Supporting data: range-diff at \(.rangeDiff)" + (if .currentDiff then "; complete current PR patch at \(.currentDiff)." else "." end)
+    "- \(.name): Deterministic rebase row 2 (\(.scope.oldHead) rebased to \(.scope.newHead)): \(.scope.rationale). Review only how these upstream changes interact with this change, including any resolved document conflict, and judge this exact head; the upstream changes to \(.scope.paths.overlap + .scope.paths.rules | unique | join(", ")) are at \(.scope.overlapDiff). " + ({"passed":"QA ran the tests again on this head and passed", "pending":"QA has not yet passed the test rerun on this head"}[.scope.testState]) + "; classification ran again on this head. Supporting data: range-diff at \(.rangeDiff)" + (if .currentDiff then "; complete current PR patch at \(.currentDiff)." else "." end)
   elif .from == "rebase-delta" then
     (if .supplemental then
       "- \(.name): Review the full current change \(.newBase)..\(.newHead) on this exact head. These artifacts are supplemental; they neither narrow the review nor establish prior approval. Pre-rebase comparison: \(.oldBase)..\(.oldHead)."
@@ -1081,9 +1081,9 @@ fork_view as $fork
         else "" end)
     else "" end)
   + ($st.deterministic.tier | if .rerunTests != null and .rerunTests == $st.current and .newHead == $st.change.head then
-      "\n\nDeterministic rebase row \(.row): this is a test-only reentry. Isolated receipts do not show every declared check passing on this head, so run the project tests on this exact head and report each check and its result; do not re-judge the rest of the change, whose carried verdicts stand. "
-      + (if (.testsRequired // []) == [] then "No check is declared on the trusted base: run the project test command and name it."
-         else "Checks required on this head (passing receipts already cover the rest): " + ([.testsRequired[] | "\(.check) \(.argv | tojson) (\(.kind) receipt \(.status)" + (if .reason then ": \(.reason)" else "" end) + ")"] | join("; ")) + "." end)
+      "\n\nDeterministic rebase row \(.row): this is a test-only reentry. Runner declarations are optional and are not the project mandatory test inventory, so no receipt proves complete coverage: run every test the project requires on this exact head and report each check and its result; do not re-judge the rest of the change, whose carried verdicts stand. "
+      + (if (.receipts // []) == [] then "No isolated receipt covers this head."
+         else "Isolated receipts on this head, supporting evidence only: " + ([.receipts[] | "\(.check) \(.argv | tojson) (\(.kind) receipt \(.status)" + (if .reason then ": \(.reason)" else "" end) + ")"] | join("; ")) + "." end)
     else "" end)) as $risk_delta_note
 | (if $ship_check_policy then
       "\n\nShip check policy: Do not run candidate commands on the host, including on a proposed merge, even when the project requires tests."
