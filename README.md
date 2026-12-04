@@ -297,7 +297,7 @@ separate: the route is model/effort, the skills come with the role. The
 
 ### The army
 
-Eighteen roles. [`roles/manifest.json`](roles/manifest.json) is the one place
+Seventeen roles. [`roles/manifest.json`](roles/manifest.json) is the one place
 that records each role's mode, what it may change, the final block it can end
 with and the roles it may call; `bin/fm-workflow check` validates it against the
 role files and the workflows. Every role body has the same contract: working
