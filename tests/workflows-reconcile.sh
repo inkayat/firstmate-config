@@ -27,12 +27,12 @@ case $1 in
       jq -c --arg st "$st" '. + {status: $st} | del(.project)' <<<"$s"
     done | jq -s . ;;
   lease)
-    [ ! -x "$TH/before-lease" ] || "$TH/before-lease"
+    [ ! -x "$TH/before-lease" ] || "$TH/before-lease" "$2"
     holder=$(jq -r --arg p "$proj" --arg n "$2" '.[] | select(.project == $p and .name == $n) | .lease_holder' "$db")
     [ -z "$holder" ] || { echo "worktree $2 is already leased (holder: \"$holder\")" >&2; exit 1; }
     id="lease-$2-$RANDOM"
     put "map(if .project == \"$proj\" and .name == \"$2\" then .lease_id = \"$id\" | .lease_holder = \"fm-reconcile\" else . end)"
-    [ ! -x "$TH/after-lease" ] || "$TH/after-lease"
+    [ ! -x "$TH/after-lease" ] || "$TH/after-lease" "$2"
     echo "🌳 Leased worktree $2. Run 'treehouse return' to release it." >&2
     jq -nc --arg id "$id" '{lease_id: $id}' ;;
   return)
@@ -230,7 +230,13 @@ reconcile_cases() {
     && git -C "$nested_wt/scratch/fixture" add -A && git -C "$nested_wt/scratch/fixture" commit -qm nested \
     && git -C "$nested_wt/scratch/fixture" branch side && printf 'nested dirt\n' > "$nested_wt/scratch/fixture/dirt.txt" \
     || { bad 'reconcile: nested fixture'; return; }
-  local nested_sha; nested_sha=$(git -C "$nested_wt/scratch/fixture" rev-parse HEAD)
+  # Nested history only its own refs reach: a side branch, a remote-tracking-only commit, two stashes.
+  local nf="$nested_wt/scratch/fixture" nested_sha side_sha gone_sha st0 st1
+  nested_sha=$(git -C "$nf" rev-parse HEAD)
+  side_sha=$(git -C "$nf" commit-tree 'HEAD^{tree}' -p HEAD -m side) && git -C "$nf" update-ref refs/heads/side "$side_sha" \
+    && gone_sha=$(git -C "$nf" commit-tree 'HEAD^{tree}' -p HEAD -m gone) && git -C "$nf" update-ref refs/remotes/fx/gone "$gone_sha" \
+    && printf 'one\n' >> "$nf/n.txt" && git -C "$nf" stash -q && printf 'two\n' >> "$nf/n.txt" && git -C "$nf" stash -q \
+    && st0=$(git -C "$nf" rev-parse 'stash@{0}') && st1=$(git -C "$nf" rev-parse 'stash@{1}') || { bad 'reconcile: nested refs fixture'; return; }
   kept_sha=$(local_commit "$kept_wt" 'unpublished') && printf 'x\n' > "$kept_wt/x.txt"
   printf 'race\n' > "$race_wt/race.txt"
   mkdir -p "$bad_wt/broken" && git -C "$bad_wt/broken" init -q && printf 'not a ref\n' > "$bad_wt/broken/.git/HEAD" \
@@ -282,6 +288,11 @@ reconcile_cases() {
   check 'reconcile: the archived nested snapshot keeps its uncommitted file' "$(git --git-dir="$arch" show "$nested_ref:dirt.txt")" 'nested dirt'
   check 'reconcile: the nested commit is reachable from the archive' \
     "$(git --git-dir="$arch" merge-base --is-ancestor "$nested_sha" "$nested_ref" && echo reachable)" reachable
+  local tip
+  for tip in side_sha gone_sha st0 st1; do
+    check "reconcile: nested history only its own refs reach is archived ($tip)" \
+      "$(git --git-dir="$arch" merge-base --is-ancestor "${!tip}" "$nested_ref" && echo reachable)" reachable
+  done
   has 'reconcile: the forced return is conditioned on the reconcile lease' "$(cat "$TH/calls.log")" "return $nested_wt --force --if-lease-id lease-2-"
   has 'reconcile: a copy with unpublished commits is reported' "$RECON" "kept $kept_wt: HEAD carries commits"
   check 'reconcile: the unpublished copy is untouched' "$(git -C "$kept_wt" rev-parse HEAD) $(cat "$kept_wt/x.txt") $(slot_status alpha 3)" "$kept_sha x dirty"
@@ -368,21 +379,49 @@ SH
   check 'reconcile: the late-owned copy is not cleaned' "$(cat "$late_wt/late.txt")" late
   rm -f "$TH/after-lease" "$RH/state/late-owner.meta"
 
-  # Round 5: a copy whose content changes after its archive, under the reconcile lease, is not cleaned.
+  # Round 5: a copy whose content changes after its archive, under the reconcile lease, is not cleaned:
+  # outer files, a nested repository's files or commits, or a nested repository that appears.
+  local nw1 nw2 nw3
   changed_wt=$(slot_add alpha 7) && printf 'first\n' > "$changed_wt/first.txt"
+  nw1=$(slot_add alpha 15) && nw2=$(slot_add alpha 16) && nw3=$(slot_add alpha 17) || { bad 'reconcile: nested change copies'; return; }
+  for p in "$nw1" "$nw2"; do
+    git init -q "$p/sub" && printf 'n\n' > "$p/sub/n.txt" && git -C "$p/sub" add -A && git -C "$p/sub" commit -qm n \
+      || { bad 'reconcile: nested change fixture'; return; }
+  done
+  printf 'x\n' > "$nw3/x.txt"
   cat > "$TH/after-lease" <<SH
 #!/bin/bash
-[ -e "$changed_wt/first.txt" ] && printf 'arrived late\n' > "$changed_wt/late-write.txt"
+case \$1 in
+  7) [ -e "$changed_wt/first.txt" ] && printf 'arrived late\n' > "$changed_wt/late-write.txt" ;;
+  15) printf 'late\n' > "$nw1/sub/late.txt" ;;
+  16) git -C "$nw2/sub" commit -q --allow-empty -m late ;;
+  17) git init -q "$nw3/late" && printf 'late\n' > "$nw3/late/l.txt" ;;
+esac
 SH
   chmod +x "$TH/after-lease"
   reconcile run
   has 'reconcile: content written after the archive is refused' "$RECON" "refused $changed_wt: it changed after the archive"
   check 'reconcile: the changed copy keeps both files' "$(cat "$changed_wt/first.txt") $(cat "$changed_wt/late-write.txt")" 'first arrived late'
+  has 'reconcile: a nested file written after the archive is refused' "$RECON" "refused $nw1: nested repository sub changed after the archive"
+  has 'reconcile: a nested commit made after the archive is refused' "$RECON" "refused $nw2: nested repository sub changed after the archive"
+  has 'reconcile: a nested repository that appears after the archive is refused' "$RECON" "refused $nw3: its nested repositories changed after the archive"
+  check 'reconcile: late nested work is preserved' \
+    "$(cat "$nw1/sub/late.txt") $(git -C "$nw2/sub" log -1 --format=%s) $(cat "$nw3/late/l.txt")" 'late late late'
+  check 'reconcile: copies with late nested work stay leased, never returned' \
+    "$(slot_status alpha 15) $(slot_status alpha 16) $(slot_status alpha 17)" 'leased leased leased'
   rm -f "$TH/after-lease"
+  # Run R (alpha) delivered; reconcile sees its record under the run's own session and binds the lane.
+  local r_wt r1 r2
+  r_wt=$(slot_add alpha 12) && r1=$(local_commit "$r_wt" 'r delivered') || { bad 'reconcile: run R copy'; return; }
+  task_meta r-ship alpha "$r_wt" ship r-s "$PR/4"; forge 4 OPEN "$r1"
+  ship_run "$bd" "$RH/data/run-r/workflow.json" r-ship r-s "$base_a" "$r1" && "$W" next "$bd" "$RH/data/run-r/workflow.json" --outcome done >/dev/null
+  rm -f "$RH/data/run-r/retro.jsonl"
+  reconcile run
+  has 'reconcile: a lane seen under its own session is counted' "$RECON" "$PR/4 (age unknown: no delivery or park record)"
 
   # Round 6: the parked lane's PR merges; a closed PR replaced by another lane's PR; an unreadable PR;
-  # a lane officially resumed under a new session; reused ids whose copy does not carry the run's head.
-  local f_wt f1 f2 h_wt h1 sf sh su r_wt r1 r2 n_wt m_wt
+  # a lane officially resumed under a new session and rebased; reused ids not bound to the run.
+  local f_wt f1 f2 h_wt h1 sf sh su n_wt m_wt s_wt s1 s2
   forge 1 MERGED "$a_sha"
   f_wt=$(slot_add alpha 10) && f1=$(local_commit "$f_wt" 'f pr head') && f2=$(local_commit "$f_wt" 'f unpublished') \
     && h_wt=$(slot_add alpha 11) && h1=$(local_commit "$h_wt" 'h replacement') || { bad 'reconcile: run F/H copies'; return; }
@@ -394,12 +433,16 @@ SH
   rm -f "$RH/data/run-h/retro.jsonl"
   task_meta u-ship alpha "$T/nowhere" ship u-s "$PR/9"
   ship_run "$bd" "$su" u-ship u-s "$base_a" "$f1" && "$W" next "$bd" "$su" --outcome done >/dev/null
-  # Run R: delivered, then officially resumed (relaunch: new spawn_gen, same copy, a new commit).
-  r_wt=$(slot_add alpha 12) && r1=$(local_commit "$r_wt" 'r delivered') || { bad 'reconcile: run R copy'; return; }
-  task_meta r-ship alpha "$r_wt" ship r-s "$PR/4"
-  ship_run "$bd" "$RH/data/run-r/workflow.json" r-ship r-s "$base_a" "$r1" && "$W" next "$bd" "$RH/data/run-r/workflow.json" --outcome done >/dev/null
-  rm -f "$RH/data/run-r/retro.jsonl"
-  task_meta r-ship alpha "$r_wt" ship g-r-relaunched "$PR/4"; r2=$(local_commit "$r_wt" 'r review fix'); forge 4 OPEN "$r2"
+  # Run R is officially resumed (relaunch: new spawn_gen, same copy and PR) and its branch rebased.
+  task_meta r-ship alpha "$r_wt" ship g-r-relaunched "$PR/4"
+  printf 'rebased\n' >> "$r_wt/app.txt" && git -C "$r_wt" commit -q -a --amend -m 'r rebased' && r2=$(git -C "$r_wt" rev-parse HEAD)
+  forge 4 OPEN "$r2"
+  # Run S: a reused id under a new session whose copy carries the old run's head, with its own PR.
+  s_wt=$(slot_add alpha 18) && s1=$(local_commit "$s_wt" 's delivered') && s2=$(local_commit "$s_wt" 's other lane') \
+    || { bad 'reconcile: run S copy'; return; }
+  ship_run "$bd" "$RH/data/run-s/workflow.json" s-ship s-old "$base_a" "$s1" && "$W" next "$bd" "$RH/data/run-s/workflow.json" --outcome done >/dev/null
+  delivered_ago run-s 9
+  task_meta s-ship alpha "$s_wt" ship s-new "$PR/7"; forge 7 OPEN "$s2"
   # Runs N and M: reused ids under new sessions; N's copy lacks its head, M's head is on the default branch.
   n_wt=$(slot_add alpha 13) && m_wt=$(slot_add alpha 14) || { bad 'reconcile: run N/M copies'; return; }
   ship_run "$bd" "$RH/data/run-n/workflow.json" n-ship n-s "$base_a" "$h1" && "$W" next "$bd" "$RH/data/run-n/workflow.json" --outcome done >/dev/null
@@ -409,8 +452,9 @@ SH
   printf '#!/bin/sh\necho "archive unavailable" >&2\nexit 1\n' > "$T/shared-archive.git/hooks/pre-receive"
   chmod +x "$T/shared-archive.git/hooks/pre-receive"
   reconcile run
-  has 'reconcile: an officially resumed lane is still counted, and an age is never guessed' "$RECON" \
-    "waiting 2 merge-pending PR(s) holding a copy: $PR/3 (3 days), $PR/4 (age unknown: no delivery or park record)"
+  has 'reconcile: a resumed and rebased lane is still counted; an unbound reused id is counted unverified, never aged' "$RECON" \
+    "waiting 3 merge-pending PR(s) holding a copy: $PR/3 (3 days), $PR/4 (age unknown: no delivery or park record), $PR/7 (identity unverified: age unknown)"
+  lacks 'reconcile: an unbound reused id is never notified from the old run delivery' "$RECON" 'notify s-ship'
   has 'reconcile: a reused id whose copy lacks the run head is kept' "$RECON" 'kept n-ship: its live record (spawn_gen gen-NEW-n)'
   has 'reconcile: a reused id whose run head is on the default branch is kept' "$RECON" 'kept m-ship: its live record (spawn_gen gen-NEW-m)'
   check 'reconcile: reused merge-pending ids are never archived or torn down' \
@@ -424,10 +468,15 @@ SH
   check 'reconcile: the unknown PR is never torn down' "$(logged teardown | grep -c '^u-ship$') $(present "$RH/state/u-ship.meta")" '0 present'
   # The closed PR reopens between its archive and its release: a stale state releases nothing.
   rm -f "$T/shared-archive.git/hooks/pre-receive"
-  printf 'OPEN %s\n' "$f1" > "$TH/forge/2.next"
+  printf 'OPEN %s\n' "$f1" > "$TH/forge/2.next"; forge 7 CLOSED "$s2"
   reconcile run
   has 'reconcile: a PR whose state changed after the archive is refused' "$RECON" "refused f-ship: PR $PR/2 is no longer closed at $f1"
   check 'reconcile: the reopened PR is not torn down' "$(logged teardown | grep -c '^f-ship$') $(present "$RH/state/f-ship.meta")" '0 present'
+  has 'reconcile: an unbound reused id whose PR closed is kept' "$RECON" 'kept s-ship: its live record (spawn_gen s-new) is not bound to this run'
+  check 'reconcile: the unbound reused id is never archived or torn down' \
+    "$(logged teardown | grep -c '^s-ship$') $(git --git-dir="$T/shared-archive.git" for-each-ref 'refs/heads/fm-archive/s-ship*' | wc -l | tr -d ' ')" '0 0'
+  # The reused id's own run records its session: the old run leaves it to that run.
+  ship_run "$bd" "$RH/data/run-t/workflow.json" s-ship s-new "$base_a" "$s2" && "$W" next "$bd" "$RH/data/run-t/workflow.json" --outcome done >/dev/null
   forge 2 CLOSED "$f1"
   reconcile run
   has 'reconcile: the closed PR head is archived' "$RECON" "archived f-ship: $T/shared-archive.git refs/heads/fm-archive/f-ship-pr2=$f1"
@@ -438,6 +487,8 @@ SH
   check 'reconcile: the replacement keeps its record, copy and commit' "$(present "$RH/state/h-ship.meta") $(git -C "$h_wt" rev-parse HEAD)" "present $h1"
   has 'reconcile: the replacement PR is counted as waiting' "$RECON" "waiting 2 merge-pending PR(s) holding a copy: $PR/3 (3 days), $PR/4"
   lacks 'reconcile: a wait under 7 days is not notified' "$RECON" 'notify h-ship'
+  has 'reconcile: the reused id is settled by its own run' "$RECON" "archived s-ship: $T/shared-archive.git refs/heads/fm-archive/s-ship-pr7=$s2"
+  lacks 'reconcile: the old run says nothing about a task another run records' "$RECON" 'kept s-ship'
   # The resumed lane's PR is closed: its exact forge head is archived, then it is torn down.
   forge 4 CLOSED "$r2"
   reconcile run

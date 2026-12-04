@@ -15,9 +15,10 @@
 # $FM_HOME/projects/<name>, and the archive remote is the project's line, else the `*` line, of
 # $FM_HOME/config/archive-remotes ("<project|*> <url>"), else $FM_HOME/archive/<project>.git
 # (created bare on first use). A task is acted on only when its live record carries the spawn_gen
-# the run recorded for it (a reused task id belongs to someone else) - or, for a merge-pending ship,
-# when it is an official relaunch in a copy that carries the run's delivered head - and no other run
-# still holds it (an open round, an unreleased ship, an unreadable run) or lists it merge pending.
+# the run recorded for it (a reused task id belongs to someone else) and no other run still holds it
+# (an open round, an unreleased ship, an unreadable run) or lists it merge pending. A merge-pending
+# ship seen under its run's session has its pr= and copy bound (data/<task>/merge-bound); an official
+# relaunch (new spawn_gen) with that pr= and copy stays the ship; any other record is only counted.
 #
 # Archive identity is canonical: the archive URL and origin are both expanded through the project's
 # insteadOf/pushInsteadOf rules, then compared as resolved local paths or as lowercase host/path
@@ -34,12 +35,13 @@
 # exact forge head archived and verified, the forge read again (still closed at that head), and only
 # then the ship torn down like a released one; an unreadable or changed forge state releases nothing.
 # `treehouse return --force` is used only on an unowned copy this run leased
-# itself, after its outer state and every nested repository were archived and verified, ownership
-# and content were confirmed again under that lease, and `git clean -ffdq` ran; it is conditioned on
+# itself, after its outer state and every nested repository were archived and verified, ownership,
+# the nested repository list, each nested repository's files and ref tips, and the copy's content
+# were confirmed again under that lease, and `git clean -ffdq` ran; it is conditioned on
 # that lease identity. An outer copy is archived with HEAD as its only parent: the branches, tags
 # and stashes of a pool copy are shared with every other lane of the project. A nested repository
-# with its own Git directory is archived with all its ref tips. Ignored files are not archived:
-# they are regenerable or seeded, and can hold credentials.
+# with its own Git directory is archived with every ref tip (`--all`) and every stash entry. Ignored
+# files are not archived: they are regenerable or seeded, and can hold credentials.
 #
 # Output: one line per action - teardown, archived, cleaned up (official merge-time cleanup), reclaimed,
 # kept (left untouched on purpose: live work, another session's task, a task another run holds, a run
@@ -143,15 +145,31 @@ snapshot() { # <dir> [excluded paths...]: a tree of tracked and untracked (not i
   [ -n "$tree" ] && printf '%s\n' "$tree"
 }
 
-snapshot_commit() { # <dir> <tree> <message> <all refs 0|1>: a commit of the tree over HEAD, and every ref tip if asked
+own_git_dir() { [ "$(cd "$1" && cd "$(git rev-parse --git-common-dir)" 2>/dev/null && pwd -P)" = "$(real "$1/.git")" ]; }
+tips() { # <dir>: the commits an archive of this repository must reach: HEAD, and with its own Git
+         # directory every ref tip (branches, tags, remote-tracking, notes, stash) and every stash entry
+  local all
+  all=$(git -C "$1" rev-parse -q --verify HEAD) || all=''
+  if own_git_dir "$1"; then
+    all="$all
+$(git -C "$1" rev-list --no-walk=unsorted --all)" || return 1
+    all="$all
+$(git -C "$1" log -g --format=%H refs/stash -- 2>/dev/null)"
+  fi
+  printf '%s\n' "$all" | awk 'NF && !seen[$0]++'
+}
+state_of() { # <dir>: "<tree> <tip>..." - what an archive of this nested repository holds
+  local tree t
+  tree=$(snapshot "$1") && t=$(tips "$1") || return 1
+  printf '%s %s\n' "$tree" "$(printf '%s' "$t" | tr '\n' ' ')"
+}
+snapshot_commit() { # <dir> <tree> <message> [<parent>...]: a commit of the tree over the given parents
   local dir=$1 tree=$2 msg=$3 parents=() c
-  for c in $({ git -C "$dir" rev-parse -q --verify HEAD
-               [ "$4" = 0 ] || git -C "$dir" rev-list --no-walk=unsorted --branches --tags --glob=refs/stash; } 2>/dev/null | awk '!seen[$0]++'); do
-    parents+=(-p "$c")
-  done
+  shift 3
+  for c in "$@"; do parents+=(-p "$c"); done
   git -C "$dir" commit-tree "$tree" ${parents[@]+"${parents[@]}"} -m "$msg"
 }
-own_git_dir() { [ "$(cd "$1" && cd "$(git rev-parse --git-common-dir)" 2>/dev/null && pwd -P)" = "$(real "$1/.git")" ]; }
+nested_of() { (cd "$1" && find . -mindepth 2 -name .git -prune -print | sed 's#^\./##; s#/\.git$##' | sort); }
 
 # --- tasks of workflow runs -------------------------------------------------------------------
 archive_ship() { # <task> <worktree> <project root> <commit> <name>: archive the commit as refs/heads/fm-archive/<name>, visible as landed
@@ -186,27 +204,37 @@ teardown_task() { # <task>
   else refuse "$task" "fm-teardown.sh refused: $(printf '%s\n' "$out" | tail -n 1)"; fi
 }
 
-own_task() { # <state> <task> [lane]: its live record carries the session this run recorded for it, or
-             # (lane: a merge-pending ship) it is an official relaunch of that ship in the same copy
+session_of() { # <state> <task> <spawn_gen>: the run recorded this session for the task
+  [ -n "$3" ] && jq -e --arg w "$2" --arg g "$3" \
+    'any(.history[], ((.slots // {})[]); .worker == $w and .session == $g)' "$1" >/dev/null 2>&1
+}
+
+own_task() { # <state> <task>: its live record carries the session this run recorded for it
   local gen
   [ -f "$FM_HOME/state/$2.meta" ] || return 1
   gen=$(meta_get "$2" spawn_gen)
-  if [ -n "$gen" ] && jq -e --arg w "$2" --arg g "$gen" \
-    'any(.history[], ((.slots // {})[]); .worker == $w and .session == $g)' "$1" >/dev/null 2>&1; then
-    return 0
-  fi
-  [ -z "${3:-}" ] || ! relaunched "$1" "$2" || return 0
+  session_of "$1" "$2" "$gen" && return 0
   say "kept $2: its live record (spawn_gen ${gen:-none}) is not the session this run recorded for it; left untouched"
   return 1
 }
 
-relaunched() { # <state> <task>: the live copy carries the run's delivered head, and the default branch does not
-  local head wt def
-  head=$(jq -r '.change.head // empty' "$1") wt=$(meta_get "$2" worktree)
-  [ -n "$head" ] && [ -d "$wt" ] && git -C "$wt" merge-base --is-ancestor "$head" HEAD 2>/dev/null || return 1
-  def=$(git -C "$wt" rev-parse -q --verify refs/remotes/origin/HEAD || git -C "$wt" rev-parse -q --verify refs/remotes/origin/main \
-    || git -C "$wt" rev-parse -q --verify refs/remotes/origin/master) || return 1
-  ! git -C "$wt" merge-base --is-ancestor "$head" "$def"
+lane_identity() { # <state> <task>: how a merge-pending ship's live record belongs to this run's delivery:
+  # session  the run recorded its spawn_gen; its pr= and copy are bound to the run (data/<task>/merge-bound)
+  # bound    an official relaunch (new spawn_gen) with the pr= and copy bound while the session matched
+  # other    another run recorded its spawn_gen; that run settles it
+  # unverified  anything else (a reused id): counted, never aged, archived or torn down
+  local gen pr bind f s
+  gen=$(meta_get "$2" spawn_gen) pr=$(meta_get "$2" pr) f="$FM_HOME/data/$2/merge-bound"
+  bind=$(printf 'run=%s\npr=%s\nworktree=%s' "$1" "$pr" "$(real "$(meta_get "$2" worktree)")")
+  if session_of "$1" "$2" "$gen"; then
+    [ -z "$pr" ] || [ "$(cat "$f" 2>/dev/null)" = "$bind" ] || { mkdir -p "$(dirname "$f")" && printf '%s\n' "$bind" > "$f"; }
+    echo session; return
+  fi
+  if [ -n "$pr" ] && [ "$(cat "$f" 2>/dev/null)" = "$bind" ]; then echo bound; return; fi
+  for s in "$FM_HOME"/data/*/workflow.json; do
+    [ "$s" = "$1" ] || ! session_of "$s" "$2" "$gen" || { echo other; return; }
+  done
+  echo unverified
 }
 
 free() { # <state> <task> <kinds>: no other run holds the task in one of <kinds> (held|pending)
@@ -226,13 +254,19 @@ forge_pr() { # <pr url>: one fresh forge read, "<OPEN|CLOSED|MERGED> <head sha>"
 }
 
 WAIT_N=0 WAITING=''
-merge_pending_task() { # <task> <state>: an open PR waits with its copy, a merged one goes to official merge-time
-                       # cleanup, a closed one is archived at its exact forge head and then torn down
+merge_pending_task() { # <task> <state> <verified 1|0>: an open PR waits with its copy, a merged one goes to official
+                       # merge-time cleanup, a closed one is archived at its exact forge head and then torn down;
+                       # an unverified record is only counted while its PR is open
   local task=$1 pr wt read state head at days out
   pr=$(meta_get "$task" pr) wt=$(meta_get "$task" worktree)
   [ -n "$pr" ] || { say "kept $task: merge pending, but its record names no PR; nothing released"; return; }
   read=$(forge_pr "$pr") || { say "kept $task: PR $pr state is unknown ($read); nothing released"; return; }
   state=${read%% *} head=${read#* }
+  if [ "$3" = 0 ]; then
+    if [ "$state" = OPEN ] && [ -d "$wt" ]; then WAIT_N=$((WAIT_N + 1)) WAITING="$WAITING, $pr (identity unverified: age unknown)"
+    else say "kept $task: its live record (spawn_gen $(meta_get "$task" spawn_gen)) is not bound to this run's delivery; PR $pr is $state; nothing released"; fi
+    return
+  fi
   case $state in
     OPEN)
       [ -d "$wt" ] || return 0
@@ -287,7 +321,11 @@ reconcile_runs() {
       free "$st" "$task" 'held|pending' && own_task "$st" "$task" && teardown_task "$task"
     done
     for task in $(jq -r '.mergePending[]?' <<<"$view"); do
-      free "$st" "$task" held && own_task "$st" "$task" lane && merge_pending_task "$task" "$st"
+      free "$st" "$task" held && [ -f "$FM_HOME/state/$task.meta" ] || continue
+      case $(lane_identity "$st" "$task") in
+        session|bound) merge_pending_task "$task" "$st" 1 ;;
+        unverified) merge_pending_task "$task" "$st" 0 ;;
+      esac
     done
   done
   say "waiting $WAIT_N merge-pending PR(s) holding a copy${WAITING:+: ${WAITING#, }}"
@@ -299,7 +337,7 @@ pool() { (cd "$1" && treehouse "${@:2}") 2>"$POOL_ERR"; }
 pool_err() { tr '\n' ' ' < "$POOL_ERR"; }
 
 reclaim_copy() { # <project name> <project root> <slot json>
-  local name=$1 root=$2 slot=$3 path p slotname url stamp base n nested=() refs='' tree sha why lease lid owner check own
+  local name=$1 root=$2 slot=$3 path p slotname url stamp base n i nested=() states=() refs='' tree sha why lease lid owner check s
   path=$(jq -r .path <<<"$slot") slotname=$(jq -r .name <<<"$slot")
   p=$(real "$path")
   owner=$(owner_of "$p") && return 0
@@ -310,19 +348,21 @@ reclaim_copy() { # <project name> <project root> <slot json>
   url=$(archive_remote "$name" "$root") || { refuse "$p" "$url"; return; }
   stamp=$(date +%s) base="refs/heads/fm-archive/unowned/$name/$slotname-$stamp"
   while IFS= read -r n; do [ -n "$n" ] && nested+=("$n"); done <<EOF
-$(cd "$p" && find . -mindepth 2 -name .git -prune -print | sed 's#^\./##; s#/\.git$##')
+$(nested_of "$p")
 EOF
   for n in ${nested[@]+"${nested[@]}"}; do
     [ "$(git -C "$p/$n" rev-parse --show-toplevel 2>/dev/null)" = "$(real "$p/$n")" ] \
       || { refuse "$p" "nested repository $n is unreadable; its history is unchecked"; return; }
-    own=0; ! own_git_dir "$p/$n" || own=1
-    tree=$(snapshot "$p/$n") && sha=$(snapshot_commit "$p/$n" "$tree" "fm-archive: nested $n of $p" "$own") \
+    # shellcheck disable=SC2086 # the tips after the tree are separate parents
+    s=$(state_of "$p/$n") && sha=$(snapshot_commit "$p/$n" "${s%% *}" "fm-archive: nested $n of $p" ${s#* }) \
       || { refuse "$p" "cannot snapshot nested repository $n; its history is unchecked"; return; }
     why=$(push_verified "$p/$n" "$url" "$sha" "$base/nested/$(printf '%s' "$n" | tr -c 'A-Za-z0-9._-' '_')") \
       || { refuse "$p" "$why"; return; }
-    refs="$refs $n=$sha"
+    states+=("$s") refs="$refs $n=$sha"
   done
-  tree=$(snapshot "$p" ${nested[@]+"${nested[@]}"}) && sha=$(snapshot_commit "$p" "$tree" "fm-archive: unowned copy $p" 0) \
+  # shellcheck disable=SC2046 # no HEAD (an unborn branch) means no parent
+  tree=$(snapshot "$p" ${nested[@]+"${nested[@]}"}) \
+    && sha=$(snapshot_commit "$p" "$tree" "fm-archive: unowned copy $p" $(git -C "$p" rev-parse -q --verify HEAD)) \
     || { refuse "$p" "cannot snapshot the copy"; return; }
   why=$(push_verified "$p" "$url" "$sha" "$base/copy") || { refuse "$p" "$why"; return; }
   say "archived $p: $url $base copy=$sha$refs"
@@ -333,6 +373,12 @@ EOF
   lid=$(jq -er .lease_id <<<"$lease" 2>/dev/null) \
     || { refuse "$p" "unreadable lease identity; left leased to fm-reconcile: $lease"; return; }
   if owner=$(owner_of "$p"); then refuse "$p" "task $owner claimed it before cleanup; left leased to fm-reconcile ($lid)"; return; fi
+  [ "$(nested_of "$p")" = "$(printf '%s\n' ${nested[@]+"${nested[@]}"})" ] \
+    || { refuse "$p" "its nested repositories changed after the archive; left leased to fm-reconcile ($lid)"; return; }
+  for i in ${nested[@]+"${!nested[@]}"}; do
+    [ "$(state_of "$p/${nested[$i]}")" = "${states[$i]}" ] \
+      || { refuse "$p" "nested repository ${nested[$i]} changed after the archive; left leased to fm-reconcile ($lid)"; return; }
+  done
   check=$(snapshot "$p" ${nested[@]+"${nested[@]}"})
   [ "$check" = "$tree" ] || { refuse "$p" "it changed after the archive; left leased to fm-reconcile ($lid)"; return; }
   git -C "$p" clean -ffdq || { refuse "$p" "git clean failed; left leased to fm-reconcile ($lid)"; return; }

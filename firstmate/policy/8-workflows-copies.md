@@ -26,9 +26,13 @@ definition, `$FM_HOME/config/archive-remotes`).
   escalated run's ship waits for the captain, a complete run's ship for merge.
 - A released id is acted on only while its live record carries the session the
   run recorded for it (`spawn_gen`); a reused task id belongs to another task.
-  A merge-pending ship officially relaunched by review activity (a new
-  `spawn_gen` in the same task record) stays that ship while its copy carries
-  the run's delivered head and the default branch does not.
+  A merge-pending ship seen by reconcile under its run's session has its
+  `pr=` and copy bound to that run (`data/<task>/merge-bound`). An official
+  relaunch by review activity (a new `spawn_gen` with the same `pr=` and copy)
+  stays that ship, even after a rebase. Any other record of that id is only
+  counted as `identity unverified` while its PR is open; it is never aged,
+  archived or torn down by this run, and a run that recorded its session
+  settles it.
 - No run releases a task that another run still holds (an open round, an
   unreleased ship, a run the engine cannot read) or lists as merge pending:
   the same task and session can serve more than one run.
@@ -86,10 +90,11 @@ live task record or a lease holds. It:
    running process): its tracked and untracked files over HEAD (never the
    branches, tags or stashes it shares with other lanes), and every nested
    repository with its uncommitted files and, when it has its own Git
-   directory, all its ref tips, are pushed under
+   directory, every ref tip and stash entry, are pushed under
    `refs/heads/fm-archive/unowned/<project>/<slot>-<time>/` and verified. It
-   then takes the slot's lease, confirms ownership and the copy's content
-   again, runs `git clean -ffdq`, and returns the slot with
+   then takes the slot's lease, confirms ownership, the nested repository list,
+   each nested repository's files and ref tips, and the copy's content again,
+   runs `git clean -ffdq`, and returns the slot with
    `treehouse return --force --if-lease-id <its lease>`. That is the only forced
    call. Ignored files are not archived: they are regenerable or seeded, and can
    hold credentials.
