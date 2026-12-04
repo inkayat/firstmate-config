@@ -229,9 +229,9 @@ two or more tasks) and the route prune candidates (unused roles, misrouted work)
 through a normal PR approved by a human, never auto-applied and never by editing a role from inside a running task; the frozen-core
 policy's [application ring](../self-improvement/README.md#application-ring) routes its surviving proposals.
 At Workflow complete, run `$FM_CONFIG_ROOT/bin/fm-self-improve-trigger <task-id>` and open one proposals-only improver task per `queued:` line.
-The improver writes no ledger record; record each outcome yourself with `$FM_CONFIG_ROOT/bin/fm-self-improve-ledger`, only on its evidence: `proposed` (a `status: done` report naming
-`[PROP-n] class <c>` in its Proposals section), `rejected` (a tenth-man FAIL verdict naming it, written after the proposal was recorded, or `--by captain --reason`), `merged`
-(its merge commit on this checkout's fetched `origin/HEAD` branch, naming `[PROP-n] class <c>` and the PR's `#<number>`). A failed run or one without a proposal id records nothing.
+The improver writes no ledger record; record each outcome yourself with `$FM_CONFIG_ROOT/bin/fm-self-improve-ledger`, only on its evidence: `proposed` (a `status: done` report whose
+final `proposals` block has one entry for the class that fewer than 2 of 3 helpers refuted), `rejected` (a tenth-man FAIL verdict naming it, written after the proposal was recorded, or `--by captain --reason`), `merged`
+(its merge commit on this checkout's fetched `origin/HEAD` branch, naming `[PROP-n] class <c>` (the ring PR's title) and `#<number>`). A failed run or one without a proposal id records nothing.
 `tests/evals.sh` scores role or workflow changes.
 
 The [frozen-core policy](../self-improvement/README.md) governs protected and

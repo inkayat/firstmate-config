@@ -32,9 +32,20 @@ rows() { # <home> <outcome>: improver rows with that outcome
 }
 queued() { rows "$1" queued; }
 misc() { cat "$1/data/retro/misc.jsonl" 2>/dev/null; }
-report() { # <file> <status line> [header]...: an improver report, headers in its Proposals section
-  { printf '%s\n\n1. Log findings: quoted.\n\n2. Proposals\n' "$2"; shift 2; for h in "$@"; do printf '%s\n  evidence: cited\n' "$h"; done
-    printf '\n3. Rejected proposals: none.\n'; } > "$1"
+# report <file> <status line> [header]...: an improver report as its role defines it; each
+# header is a proposal in the prose and an entry of the final proposals block, which one
+# tenth-man helper of three refuted (it survives)
+report() {
+  local f=$1 st=$2 h
+  shift 2
+  { printf '%s\n\n1. Log findings: quoted.\n\n2. Proposals\n' "$st"
+    for h in "$@"; do printf '%s\n  evidence: cited\n' "$h"; done
+    printf '\n3. Rejected proposals: none.\nNothing was applied: proposals only.\n\n```proposals\n'
+    for h in "$@"; do
+      jq -nc --arg id "$(printf '%s' "$h" | sed 's/^\[\([^]]*\)\].*/\1/')" --arg c "${h#*] class }" \
+        '{id: $id, class: $c, kind: "feature", scope: ["README.md"], evidence: ["t1", "t2"], tenthMan: ["survive", "refute", "survive"], change: "x"}'
+    done | jq -sc '{proposals: .}'
+    printf '```\n'; } > "$f"
 }
 DROPPED='{"ts":3,"event":"dropped","id":"REV-1"}'
 verdict() { # <file> <PASS|FAIL> <header>: a tenth-man report naming the proposal it judges
@@ -128,14 +139,21 @@ check 'a missing report is refused' "$RC" 1
 FM_HOME="$H" run "$LED" proposed lost-update --report "$T/imp-other.md"
 check 'a pattern that was never queued has no provenance to propose' "$RC" 1
 has 'the refusal names the missing queue row' "$OUT" 'class lost-update is not queued'
-# a candidate the improver's own helpers refuted sits under Rejected: no proposal id was produced
-printf 'status: done\n\n1. Log findings: quoted.\n\n2. Proposals\nNo proposal survived.\n\n3. Rejected proposals\n[PROP-1] class stale-verdict\n  refuted 2 of 3\n' > "$T/imp-refuted.md"
+# a candidate the improver's own helpers refuted is listed in the block too: no proposal survived
+report "$T/imp-refuted.md" 'status: done' '[PROP-1] class stale-verdict'
+jq -Rr 'if test("\"tenthMan\"") then sub("\\[\"survive\",\"refute\",\"survive\"\\]"; "[\"refute\",\"refute\",\"survive\"]") else . end' \
+  "$T/imp-refuted.md" > "$T/imp-refuted.tmp" && mv "$T/imp-refuted.tmp" "$T/imp-refuted.md"
 FM_HOME="$H" run "$LED" proposed stale-verdict --report "$T/imp-refuted.md"
-check 'a refuted candidate under Rejected records nothing' "$RC" 1
-has 'the refusal names the Proposals section' "$OUT" 'no proposal id for class stale-verdict in the Proposals section'
-printf 'status: done\n[PROP-1] class stale-verdict\n' > "$T/imp-nosection.md"
-FM_HOME="$H" run "$LED" proposed stale-verdict --report "$T/imp-nosection.md"
-check 'a heading outside the Proposals section records nothing' "$RC" 1
+check 'a candidate two of three tenth-man helpers refuted records nothing' "$RC" 1
+has 'the refusal names the refutation' "$OUT" '2 of 3 tenth-man helpers refuted [PROP-1] class stale-verdict'
+# the proposals block is the machine-readable source: prose alone, or text after the block, is no proposal
+printf 'status: done\n\n2. Proposals\n[PROP-1] class stale-verdict\n' > "$T/imp-prose.md"
+FM_HOME="$H" run "$LED" proposed stale-verdict --report "$T/imp-prose.md"
+check 'a report without its proposals block records nothing' "$RC" 1
+has 'the refusal names the block' "$OUT" 'does not end with its proposals block'
+{ cat "$T/imp-ok.md"; printf 'one more line\n'; } > "$T/imp-tail.md"
+FM_HOME="$H" run "$LED" proposed stale-verdict --report "$T/imp-tail.md"
+check 'text after the proposals block records nothing' "$RC" 1
 check 'refused proposals wrote nothing' "$(misc "$H")" "$snap"
 FM_HOME="$H" run "$LED" proposed stale-verdict --report "$T/imp-ok.md"
 check 'a done report proposing the queued pattern is recorded' "$RC" 0
@@ -202,7 +220,7 @@ check 'an earlier cycle report cannot propose again' "$RC" 1
 has 'the replay refusal names the report' "$OUT" 'already recorded'
 # the next attempt reuses the positional id [PROP-1]
 report "$T/imp-2.md" 'status: done' '[PROP-1] class stale-verdict'
-printf 'second attempt\n' >> "$T/imp-2.md"
+{ head -n 1 "$T/imp-2.md"; printf '\nSecond attempt.\n'; tail -n +2 "$T/imp-2.md"; } > "$T/imp-2.tmp" && mv "$T/imp-2.tmp" "$T/imp-2.md"
 FM_HOME="$H" run "$LED" proposed stale-verdict --report "$T/imp-2.md"
 check 'a fresh report proposes the requeued pattern' "$RC" 0
 FM_HOME="$H" run "$LED" rejected stale-verdict --by tenth-man --verdict "$T/tm-left.md"

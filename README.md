@@ -479,8 +479,8 @@ once per completion. Each row asks for one proposals-only improver task. The
 improver writes nothing to the ledger: the Captain records each outcome with
 [`$FM_CONFIG_ROOT/bin/fm-self-improve-ledger`](bin/fm-self-improve-ledger), which
 refuses any write from a task session and accepts only verifiable evidence:
-`proposed` from a `status: done` improver report naming `[PROP-n] class <c>` in
-its Proposals section (a candidate refuted under Rejected records nothing),
+`proposed` from a `status: done` improver report whose final `proposals` block
+has one entry for the class that fewer than 2 of its 3 tenth-man helpers refuted,
 `rejected` from a tenth-man FAIL verdict naming that proposal and written after
 it was recorded, or the Captain's own reason, `merged` from a commit on the
 forge default branch (`origin/HEAD`, as last fetched) of the configuration

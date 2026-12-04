@@ -12,8 +12,8 @@
 # Usage:
 #   $FM_CONFIG_ROOT/bin/fm-self-improve-ledger proposed <class> --report <improver-report>
 #       The improver task for queued <class> finished: its report starts `status: done` and
-#       holds exactly one `[PROP-n] class <class>` header in its Proposals section (one under
-#       Rejected is a refuted candidate, not a proposal). Records the id and report digest.
+#       ends with the role's `proposals` block holding exactly one entry for <class>, which
+#       fewer than 2 of its 3 tenth-man helpers refuted. Records the id and report digest.
 #   $FM_CONFIG_ROOT/bin/fm-self-improve-ledger rejected <class> --by tenth-man --verdict <report>
 #       The tenth-man report ends with a valid FAIL verdict block, names the pending
 #       `[PROP-n] class <class>` and was written after the proposal was recorded (PROP-n is
@@ -86,15 +86,28 @@ if [ "$op" = proposed ]; then
   readable "$report"
   [ "$(head -n 1 "$report")" = 'status: done' ] \
     || die "the improver run did not complete: $report does not start with 'status: done'; nothing recorded"
-  # only a header in the Proposals section is a proposal; the role lists refuted candidates
-  # under Rejected with the same header, and the section lines are the role's report sections
-  ids=$(awk -v c="$cls" '
-    { l = tolower($0) }
-    l ~ /^[ \t#*>_-]*([0-9]\.[ \t]*)?(log findings|proposals|rejected|prune|open questions|helpers|unverified)/ {
-      sec = l; sub(/^[ \t#*>_-]*([0-9]\.[ \t]*)?/, "", sec); next }
-    sec ~ /^proposals/ && match($0, /^\[PROP-[0-9]+\] class /) && substr($0, RLENGTH + 1) == c { print substr($0, 2, index($0, "]") - 2) }' "$report")
-  [ -n "$ids" ] || die "no proposal id for class $cls in the Proposals section of $report; nothing recorded"
-  [ "$(printf '%s\n' "$ids" | wc -l | tr -d ' ')" -eq 1 ] || die "ambiguous: $report holds more than one proposal id for class $cls; nothing recorded"
+  # the report's final fenced block, tagged proposals, with nothing after it: the improver
+  # role's machine-readable contract, read as bin/fm-self-improve-route reads it. It lists
+  # every proposal, surviving and refuted; only one fewer than 2 of 3 tenth-man helpers refuted
+  # is a proposal (the router's own rejected rule).
+  block=$(awk '
+    { sub(/\r$/, "") }
+    /^```/ && !inb { inb = 1; info = substr($0, 4); sub(/[ \t]+$/, "", info); body = ""; next }
+    inb && /^```[ \t]*$/ { inb = 0; li = info; lb = body; le = NR; seen = 1; next }
+    inb { body = body $0 "\n"; next }
+    /[^ \t]/ { tail = NR }
+    END { if (inb || !seen || tail > le || li != "proposals") exit 1; printf "%s", lb }' "$report") \
+    || die "$report does not end with its proposals block; nothing recorded"
+  entry=$(jq -ce --arg c "$cls" '[.proposals[] | select(type == "object" and .class == $c)]' <<<"$block" 2>/dev/null) \
+    || die "the proposals block of $report is not a JSON object with a proposals array; nothing recorded"
+  [ "$(jq length <<<"$entry")" -gt 0 ] || die "no proposal id for class $cls in the proposals block of $report; nothing recorded"
+  [ "$(jq length <<<"$entry")" -eq 1 ] || die "ambiguous: $report holds more than one proposal for class $cls; nothing recorded"
+  ids=$(jq -r '.[0].id | select(type == "string" and test("^PROP-[0-9]+$"))' <<<"$entry")
+  [ -n "$ids" ] || die "no proposal id for class $cls in the proposals block of $report; nothing recorded"
+  jq -e '.[0].tenthMan | type == "array" and length == 3 and all(.[]; . == "survive" or . == "refute")' <<<"$entry" >/dev/null \
+    || die "[$ids] class $cls was not challenged by three tenth-man helpers; nothing recorded"
+  refutes=$(jq '[.[0].tenthMan[] | select(. == "refute")] | length' <<<"$entry")
+  [ "$refutes" -lt 2 ] || die "$refutes of 3 tenth-man helpers refuted [$ids] class $cls in $report: no proposal survived; nothing recorded"
   [ "$st" != proposed ] || die "class $cls is in flight ([$prop] proposed); nothing recorded"
   [ "$(jq -r .pending <<<"$state")" = true ] || die "class $cls is not queued; a proposal needs a queue row from a workflow completion"
   digest=$(sha "$report")
