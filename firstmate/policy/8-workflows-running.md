@@ -220,19 +220,19 @@ the third attempt is let through (recorded escaped), so no gate wedges a run.
 
 ### Self-improvement
 
-`bin/fm-retro` keeps and reads the loop's log (bash and jq; no service, no
-network). The engine appends a record for every finding, confirmation, dropped
-finding, answer, gate result, round cap, escalation, change of direction and
-completion to `retro.jsonl` in the task's data folder, outside every
-repository; `bin/fm-retro record` adds what it cannot see: a reverted PR, and
-the `route` of every worker launch (section 8, Forcing). `report` aggregates
-recurring classes per role, rounds-to-pass per workflow, escalation, noise and
-the adjudication of disputed findings per workflow (`--since`/`--until` bound
-the window); `propose` prints PROPOSALS only (a class in two or more tasks) and
-the route prune candidates (unused roles, misrouted work). The `improver` role
-turns proposals into a change through a normal PR approved by a human, never
-auto-applied and never by editing a role from inside a running task; the frozen-core policy's
-[application ring](../self-improvement/README.md#application-ring) routes its surviving proposals. `tests/evals.sh` scores role or workflow changes.
+`bin/fm-retro` keeps and reads the loop's log (bash and jq; no service, no network). The engine appends a record for every finding,
+confirmation, dropped finding, answer, gate result, round cap, escalation, change of direction and completion to `retro.jsonl` in the
+task's data folder, outside every repository; `bin/fm-retro record` adds what it cannot see: a reverted PR, and the `route` of every
+worker launch (section 8, Forcing). `report` aggregates recurring classes per role, rounds-to-pass per workflow, escalation, noise and
+the adjudication of disputed findings per workflow (`--since`/`--until` bound the window); `propose` prints PROPOSALS only (a class in
+two or more tasks) and the route prune candidates (unused roles, misrouted work). The `improver` role turns proposals into a change
+through a normal PR approved by a human, never auto-applied and never by editing a role from inside a running task; the frozen-core
+policy's [application ring](../self-improvement/README.md#application-ring) routes its surviving proposals.
+At Workflow complete, run `$FM_CONFIG_ROOT/bin/fm-self-improve-trigger <task-id>` and open one proposals-only improver task per `queued:` line.
+The improver writes no ledger record; record each outcome yourself with `$FM_CONFIG_ROOT/bin/fm-self-improve-ledger`, only on its evidence: `proposed` (a `status: done` report naming
+`[PROP-n] class <c>` in its Proposals section), `rejected` (a tenth-man FAIL verdict naming it, written after the proposal was recorded, or `--by captain --reason`), `merged`
+(its merge commit on this checkout's fetched `origin/HEAD` branch, naming `[PROP-n] class <c>` and the PR's `#<number>`). A failed run or one without a proposal id records nothing.
+`tests/evals.sh` scores role or workflow changes.
 
 The [frozen-core policy](../self-improvement/README.md) governs protected and
 unknown changes and the automated gate's enforcement prerequisites. Neither
