@@ -192,7 +192,8 @@ check 'the log traces the ledger per pattern' \
   "$(jq -r 'select(.event == "improver" and .detail != null) | "\(.outcome):\(.detail.proposal // "-")"' "$H/data/retro/misc.jsonl" | paste -sd ' ' -)" \
   'queued:- queued:- queued:- proposed:PROP-1 rejected:PROP-1 queued:- proposed:PROP-3 rejected:PROP-3'
 
-# --- 7. merged: a commit on the default ref, after the proposal; a recurrence reopens it -------
+# --- 7. merged: a commit on the configuration checkout's origin default branch, after the
+#        proposal; a recurrence after the merge (its commit time) reopens it -------------------
 M="$T/merged"
 log "$M" g1 "$(finding lost-update)" "$COMPLETE"
 log "$M" g2 "$(finding lost-update)" "$COMPLETE"
@@ -200,44 +201,78 @@ FM_HOME="$M" run "$TRIG" g2
 report "$T/imp-m.md" 'status: done' '[PROP-2] class lost-update'
 FM_HOME="$M" run "$LED" proposed lost-update --report "$T/imp-m.md"
 check 'the merge fixture has a pending proposal' "$RC" 0
+# the ledger runs from a configuration checkout cloned from its forge (here a local bare remote)
+O="$T/remotes/config.git"
+git init -q --bare -b main "$O"
+git init -q -b main "$T/seed"
+GIT_COMMITTER_DATE='@1000 +0000' git -C "$T/seed" commit -q --allow-empty -m 'before the proposal'
+git -C "$T/seed" push -q "$O" main
 G="$T/config"
-git init -q -b main "$G"
-GIT_COMMITTER_DATE='@1000 +0000' git -C "$G" commit -q --allow-empty -m 'before the proposal'
+git clone -q "$O" "$G"
 old=$(git -C "$G" rev-parse HEAD)
+CT=$(date +%s)
 git -C "$G" checkout -q -b side
-CT=$(( $(date +%s) + 5 ))
 GIT_COMMITTER_DATE="@$CT +0000" git -C "$G" commit -q --allow-empty -m 'unmerged side'
 side=$(git -C "$G" rev-parse HEAD)
+git -C "$G" push -q origin side
 git -C "$G" checkout -q main
 GIT_COMMITTER_DATE="@$CT +0000" git -C "$G" commit -q --allow-empty -m 'Apply PROP-2'
 fix=$(git -C "$G" rev-parse HEAD)
+git -C "$G" push -q origin main
+# a local commit on the checked-out default branch, never pushed: local main is ahead of origin
+GIT_COMMITTER_DATE="@$CT +0000" git -C "$G" commit -q --allow-empty -m 'never pushed'
+unpushed=$(git -C "$G" rev-parse HEAD)
+git init -q -b main "$T/other"
+GIT_COMMITTER_DATE="@$CT +0000" git -C "$T/other" commit -q --allow-empty -m 'another repository'
+alien=$(git -C "$T/other" rev-parse HEAD)
+mkdir -p "$G/bin"
+cp "$FIX_SRC/bin/fm-self-improve-ledger" "$FIX_SRC/bin/fm-self-improve-lib.sh" "$G/bin/"
+GLED="$G/bin/fm-self-improve-ledger"
 PR=https://example.invalid/o/r/pull/9
 snap=$(misc "$M")
-FM_HOME="$M" run "$LED" merged lost-update --pr "$PR" --repo "$G" --ref main --commit "$side"
-check 'a commit not on the default ref is not a merge' "$RC" 1
-has 'the refusal names the ref' "$OUT" 'is not on main'
-FM_HOME="$M" run "$LED" merged lost-update --pr "$PR" --repo "$G" --ref main --commit "$old"
+FM_HOME="$M" run "$GLED" merged lost-update --pr "$PR" --commit "$side"
+check 'a commit on another forge branch is not a merge' "$RC" 1
+has 'the refusal names the default branch' "$OUT" 'is not on origin/main'
+FM_HOME="$M" run "$GLED" merged lost-update --pr "$PR" --commit "$unpushed"
+check 'a local commit never pushed is not a merge' "$RC" 1
+FM_HOME="$M" run "$GLED" merged lost-update --pr "$PR" --commit "$alien"
+check 'a commit of another repository is refused' "$RC" 1
+has 'the refusal names the configuration checkout' "$OUT" "unknown commit $alien in $G"
+FM_HOME="$M" run "$GLED" merged lost-update --pr "$PR" --ref side --commit "$side"
+check 'the caller cannot choose the ref' "$RC" 2
+FM_HOME="$M" run "$GLED" merged lost-update --pr "$PR" --repo "$T/other" --commit "$alien"
+check 'the caller cannot choose the repository' "$RC" 2
+git -C "$G" remote set-head origin -d
+FM_HOME="$M" run "$GLED" merged lost-update --pr "$PR" --commit "$fix"
+check 'without a known forge default branch nothing is recorded' "$RC" 1
+has 'the refusal names the missing default branch' "$OUT" 'cannot resolve the default branch'
+git -C "$G" remote set-head origin main
+FM_HOME="$M" run "$GLED" merged lost-update --pr "$PR" --commit "$old"
 check 'a commit older than the proposal is stale' "$RC" 1
 has 'the stale refusal names the proposal' "$OUT" 'predates the proposal'
-FM_HOME="$M" run "$LED" merged lost-update --pr "$PR" --repo "$G" --ref main --commit 0123456789abcdef0123456789abcdef01234567
+FM_HOME="$M" run "$GLED" merged lost-update --pr "$PR" --commit 0123456789abcdef0123456789abcdef01234567
 check 'an unknown commit is refused' "$RC" 1
-FM_HOME="$M" run "$LED" merged lost-update --pr 'PR 9' --repo "$G" --ref main --commit "$fix"
+FM_HOME="$M" run "$GLED" merged lost-update --pr 'PR 9' --commit "$fix"
 check 'a PR that is not a URL is refused' "$RC" 1
-FM_HOME="$M" run "$LED" merged stale-verdict --pr "$PR" --repo "$G" --ref main --commit "$fix"
+FM_HOME="$M" run "$GLED" merged stale-verdict --pr "$PR" --commit "$fix"
 check 'a merge for a pattern with no pending proposal is refused' "$RC" 1
 check 'refused merges wrote nothing' "$(misc "$M")" "$snap"
-FM_HOME="$M" run "$LED" merged lost-update --pr "$PR" --repo "$G" --ref main --commit "$fix"
-check 'a merge commit on the default ref after the proposal is recorded' "$RC" 0
+sleep 2 # record the merge strictly later than the merge commit and the recurrence below
+FM_HOME="$M" run "$GLED" merged lost-update --pr "$PR" --commit "$fix"
+check 'a merge commit on the origin default branch after the proposal is recorded' "$RC" 0
 has 'the ledger names the merge' "$OUT" "merged: class lost-update [PROP-2] in $fix"
-check 'the merged row carries the commit time as the merge date' \
-  "$(jq -r 'select(.outcome == "merged") | [.detail.proposal, .detail.pr, .detail.commit, .detail.mergedAt] | join("|")' "$M/data/retro/misc.jsonl")" \
-  "PROP-2|$PR|$fix|$CT"
-FM_HOME="$M" run "$LED" merged lost-update --pr "$PR" --repo "$G" --ref main --commit "$fix"
+check 'the merged row carries the commit time as the merge date and the verified branch' \
+  "$(jq -r 'select(.outcome == "merged") | [.detail.proposal, .detail.pr, .detail.commit, .detail.ref, .detail.mergedAt] | join("|")' "$M/data/retro/misc.jsonl")" \
+  "PROP-2|$PR|$fix|origin/main|$CT"
+FM_HOME="$M" run "$GLED" merged lost-update --pr "$PR" --commit "$fix"
 check 'a replayed merge is refused' "$RC" 1
 log "$M" g3 "$(finding other-class)" "$COMPLETE"
 FM_HOME="$M" run "$TRIG" g3
 has 'no recurrence after the merge keeps the pattern closed' "$OUT" 'skipped: class lost-update merged; no new case since the merge'
-log "$M" g4 "$(finding lost-update BLOCKER "$((CT + 100))")" "$COMPLETE"
+# a recurrence after the merge commit but before the merge was recorded still counts
+log "$M" g4 "$(finding lost-update BLOCKER "$((CT + 1))")" "$COMPLETE"
+check 'the fixture records the merge after the recurrence' \
+  "$(jq -r --argjson r "$((CT + 1))" 'select(.outcome == "merged") | .ts > $r' "$M/data/retro/misc.jsonl")" true
 FM_HOME="$M" run "$TRIG" g4
 check 'a recurrence after the merge exits 0' "$RC" 0
 has 'a recurrence after the merge requeues the pattern and marks the fix' "$OUT" \

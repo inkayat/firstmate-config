@@ -5,7 +5,7 @@
 # row per class proposal whose class and tasks the retro log backs and whose ledger state
 # (bin/fm-self-improve-ledger) lets it in: a new pattern, or one whose earlier improver
 # run recorded nothing; a rejected one after 2 new cases since the rejection; a merged
-# one that recurred after the merge, marking that proposal `ineffective` (the fix did not
+# one that recurred after its merge commit's time, marking that proposal `ineffective` (the fix did not
 # work). A proposed pattern is in flight and skipped. A queue row is an `improver` record
 # with outcome `queued` in the misc retro log: a request for one improver task, scoped to
 # that class and those tasks. The same completion never queues a pattern twice. It

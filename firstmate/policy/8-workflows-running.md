@@ -232,7 +232,7 @@ from inside a running task. At Workflow complete, run `$FM_CONFIG_ROOT/bin/fm-se
 and open one proposals-only improver task per `queued:` line. The improver writes no ledger record; record each
 outcome yourself with `$FM_CONFIG_ROOT/bin/fm-self-improve-ledger`, only on its evidence: `proposed` (a `status: done`
 report naming `[PROP-n] class <c>`), `rejected` (a tenth-man FAIL verdict naming it, or `--by captain --reason`), `merged` (its merge
-commit on the default ref). A failed run or one without a proposal id records nothing. `tests/evals.sh` scores each role or workflow change against fixtures of past failure patterns.
+commit on this checkout's fetched `origin/HEAD` branch). A failed run or one without a proposal id records nothing. `tests/evals.sh` scores each role or workflow change against fixtures of past failure patterns.
 
 The [frozen-core policy](../self-improvement/README.md) governs protected and
 unknown changes and the automated gate's enforcement prerequisites. Neither

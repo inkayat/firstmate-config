@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # fm-self-improve-ledger - record what became of a queued improver pattern, only from an
 # event the Captain can verify: a done improver report, a tenth-man FAIL verdict, the
-# Captain's own rejection, or a merge commit on the default ref. The improver never runs
+# Captain's own rejection, or a merge commit on the forge's default branch. The improver never runs
 # this: it only reports, and every write from a task session (FM_TASK_ID set) is refused.
 # bin/fm-self-improve-trigger reads the ledger: a proposed pattern is not queued again;
 # a rejected one only after 2 new cases since the rejection; a merged one as soon as it
@@ -18,12 +18,14 @@
 #       `[PROP-n] class <class>`; a verdict already recorded is refused.
 #   $FM_CONFIG_ROOT/bin/fm-self-improve-ledger rejected <class> --by captain --reason <text>
 #       The Captain rejected the pending proposal.
-#   $FM_CONFIG_ROOT/bin/fm-self-improve-ledger merged <class> --pr <url> --repo <checkout> --ref <default-ref> --commit <sha>
-#       The full <sha> applying the pending proposal is on <ref> in <checkout> and was
-#       committed after the proposal; its commit time is the merge date.
+#   $FM_CONFIG_ROOT/bin/fm-self-improve-ledger merged <class> --pr <url> --commit <sha>
+#       The full <sha> applying the pending proposal is on the forge's default branch of the
+#       configuration checkout holding this command (refs/remotes/origin/HEAD, as fetched)
+#       and was committed after the proposal; its commit time is the merge date. The
+#       repository and branch are never the caller's choice.
 #   Exit 0 when recorded, 1 on a refusal (nothing written), 2 on usage.
 #
-# Needs bash, jq and git. No network: the merge is checked in a local checkout.
+# Needs bash, jq and git. No network: the merge is checked in this checkout as last fetched.
 set -u
 
 self=${BASH_SOURCE[0]}
@@ -42,12 +44,12 @@ command -v jq >/dev/null 2>&1 || die 'jq is required'
 [ "$#" -ge 2 ] || usage
 op=$1 cls=$2
 shift 2
-report='' by='' verdict='' reason='' pr='' repo='' ref='' commit=''
+report='' by='' verdict='' reason='' pr='' commit=''
 while [ "$#" -gt 0 ]; do
   [ "$#" -ge 2 ] || usage
   case $1 in
     --report) report=$2 ;; --by) by=$2 ;; --verdict) verdict=$2 ;; --reason) reason=$2 ;;
-    --pr) pr=$2 ;; --repo) repo=$2 ;; --ref) ref=$2 ;; --commit) commit=$2 ;;
+    --pr) pr=$2 ;; --commit) commit=$2 ;;
     *) usage ;;
   esac
   shift 2
@@ -55,7 +57,7 @@ done
 case $op in
   proposed) [ -n "$report" ] || usage ;;
   rejected) case $by in tenth-man) [ -n "$verdict" ] || usage ;; captain) [ -n "$reason" ] || usage ;; *) usage ;; esac ;;
-  merged) [ -n "$pr" ] && [ -n "$repo" ] && [ -n "$ref" ] && [ -n "$commit" ] || usage ;;
+  merged) [ -n "$pr" ] && [ -n "$commit" ] || usage ;;
   *) usage ;;
 esac
 printf '%s' "$cls" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' || die "class must be a plain pattern name: $cls"
@@ -106,10 +108,12 @@ elif [ "$op" = rejected ]; then
 else
   printf '%s' "$pr" | grep -Eq '^https://[^[:space:]]+$' || die "the PR must be its https:// URL: $pr"
   printf '%s' "$commit" | grep -Eq '^[0-9a-f]{40}$' || die "the commit must be a full lowercase sha: $commit"
-  git -C "$repo" cat-file -e "$commit^{commit}" 2>/dev/null || die "unknown commit $commit in $repo; nothing recorded"
-  git -C "$repo" rev-parse -q --verify "$ref^{commit}" >/dev/null || die "unknown ref $ref in $repo; nothing recorded"
-  git -C "$repo" merge-base --is-ancestor "$commit" "$ref" || die "$commit is not on $ref; nothing recorded"
-  at=$(git -C "$repo" log -1 --format=%ct "$commit") || die "cannot read the commit time of $commit"
+  git -C "$SELF_ROOT" cat-file -e "$commit^{commit}" 2>/dev/null || die "unknown commit $commit in $SELF_ROOT; nothing recorded"
+  head=$(git -C "$SELF_ROOT" symbolic-ref -q refs/remotes/origin/HEAD) && case $head in refs/remotes/origin/?*) ;; *) false ;; esac \
+    || die "cannot resolve the default branch of $SELF_ROOT (refs/remotes/origin/HEAD); run git remote set-head origin --auto there; nothing recorded"
+  ref=${head#refs/remotes/}
+  git -C "$SELF_ROOT" merge-base --is-ancestor "$commit" "$head" || die "$commit is not on $ref (fetch first if it was just merged); nothing recorded"
+  at=$(git -C "$SELF_ROOT" log -1 --format=%ct "$commit") || die "cannot read the commit time of $commit"
   since=$(jq -r .ts <<<"$state")
   [ "$at" -ge "$since" ] || die "$commit predates the proposal [$prop] (committed $at, proposed $since): stale; nothing recorded"
   si_append merged "$cls" "$(jq -nc --arg p "$prop" --arg u "$pr" --arg c "$commit" --arg r "$ref" --argjson at "$at" '{proposal: $p, pr: $u, commit: $c, ref: $r, mergedAt: $at}')"

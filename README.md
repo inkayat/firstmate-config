@@ -473,9 +473,12 @@ improver writes nothing to the ledger: the Captain records each outcome with
 refuses any write from a task session and accepts only verifiable evidence:
 `proposed` from a `status: done` improver report naming `[PROP-n] class <c>`,
 `rejected` from a tenth-man FAIL verdict naming that proposal or the Captain's
-own reason, `merged` from a merge commit on the default ref committed after the
-proposal. A proposed pattern is not queued again; a rejected one only after two
-new cases since the rejection; a merged one as soon as it recurs, which marks
+own reason, `merged` from a commit on the forge default branch
+(`origin/HEAD`, as last fetched) of the configuration checkout running it,
+committed after the proposal; the caller names neither repository nor branch.
+A proposed pattern is not queued again; a rejected one only after two
+new cases since the rejection; a merged one as soon as it recurs after the
+merge commit's time, which marks
 the proposal `ineffective` (the fix did not work). An improver run that is
 interrupted, fails or names no proposal id records nothing, so the next
 completion evaluates the pattern again. An unreadable log or a malformed
