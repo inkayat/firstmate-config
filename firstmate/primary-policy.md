@@ -10,9 +10,10 @@ session start. Each section lives in its own file under
 task MUST run a workflow: before the first worker is launched, resolve it with
 `bin/fm-workflow select <kind> --delivery <mode>` and start it with
 `bin/fm-workflow next`. Only the closed list of exceptions in section 8 runs
-none. In new runs, assign one session per role alias and send every repeat
-round to it through its task inbox; do not launch a replacement. This rule
-is stated here so it holds before section 8 is read.
+none. In new runs, assign one session per role alias that commits and send
+its repeat rounds to it through its task inbox; a judge alias gets a fresh
+task for every round. Never launch a replacement for a lost session. This
+rule is stated here so it holds before section 8 is read.
 
 When reporting whether work is running or waiting, run
 `$FM_CONFIG_ROOT/bin/fm-status` in the same turn and include its observation
@@ -40,3 +41,4 @@ the file for that section below.
 | 7. Completion | `policy/7-completion.md` | reporting any task finished, review under a delivery path, browser or manual verification |
 | 8. Workflows | `policy/8-workflows.md` | resolving a task's workflow or its exception |
 | 8. Workflows, continued | `policy/8-workflows-running.md` | the first step of a workflow run: running, convergence, gates, self-improvement |
+| 8. Workflows, copies | `policy/8-workflows-copies.md` | dispatching or recording any round, every session start, and any run that ends: judge and ship copies, teardown, archives, reconcile |

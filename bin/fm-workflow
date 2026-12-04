@@ -34,17 +34,27 @@
 #       step when it does not exist; --task is required then; --role swaps the role bound to a
 #       definition alias for this task only, validated like any definition). With one: record the
 #       result of the current step, take the transition the definition names, print the next step.
-#       On a new-engine work step, --worker claims the round: launch, send or await.
-#       After launch, bind its original spawn_gen with --session before recording.
-#       Continuations and work results require that same session and exact round.
+#       On a new-engine work step, --worker claims the round: launch, send or await. A judge (an alias
+#       whose steps never commit) gets a fresh launch every round, except to correct its own refused
+#       report; the committing alias keeps its task. A launch never reuses a task or session that
+#       already served this run. After launch, bind its original spawn_gen with --session before
+#       recording. Continuations and work results require that same session and exact round.
+#       `released` lists the tasks that hold no open round of this run: a judge whose round is
+#       recorded, and every task once the run is no longer running.
 #       --parallel starts a build-test-review run with a same-head QA/review fork.
 #       While open, claim each fork.members round separately and record its report.
 #         result, verdict, risk step   --report <file>   the outcome is parsed from the final block
 #         report step                  --outcome <done|blocked|change-direction>, optionally --report
 #         decision step                --decide <choice> --reason <text>
 #         deliver step                 --outcome <done|blocked>
-#       Output is JSON (status, step, role, handoff, inputs, loops, spec ...);
-#       --spec prints only the pasteable `spec`. An escalated or closed state is terminal.
+#       Output is JSON (status, step, role, handoff, inputs, loops, spec, released ...);
+#       --spec prints only the pasteable `spec`.
+#   fm-workflow next <workflow> <state-file> --reopen --reason <text>
+#       Reopen a complete run (delivered, merge pending) at the step that committed its head: the slots
+#       are cleared, so the ship relaunches fresh from the carried head with the reason as its direction.
+#   fm-workflow next <workflow> <state-file> --stop --reason <text>
+#       Stop a running run (stopped, or superseded by a new run named in the reason).
+#       An escalated, closed or stopped state is terminal.
 #
 # The state file belongs to the task: put it in the task's own data folder
 # (`$FM_HOME/data/<task-id>/workflow.json`), never in a repository; a path inside
@@ -473,14 +483,35 @@ def selected_step($round):
   if .fork != null and $round != "" then
     . as $st | [.definition.parallel.steps[] | . as $n | select(($st | step_round($n)) == $round)] | first // null
   else .current end;
+# The last result for step $n was a refused report of task $w: only that task corrects it.
+def report_refused($n; $w):
+  ([.history[] | select(.step == $n)] | last) as $h | $h != null and $h.outcome == "redo" and $h.worker == $w;
+def round_recorded($slot):
+  ($slot.round | split("#")) as [$n, $r]
+  | any(.history[]; .step == $n and (.run | tostring) == $r and .worker == $slot.worker and .outcome != "redo")
+    or (.fork.held[$n] != null and step_round($n) == $slot.round);
 def assignment_for($n):
   .definition.steps[$n] as $step
   | if .slots == null or .status != "running" or $step.kind != "work" then null
     else
       .slots[$step.role] as $slot | step_round($n) as $round
-      | {role: $step.role, round: $round, worker: $slot.worker, session: $slot.session,
-         commits: any(.definition.steps[]; .role == $step.role and .commits == true),
-         next: (if $slot == null then "launch" elif $slot.round == $round then "await" else "send" end)}
+      | any(.definition.steps[]; .role == $step.role and .commits == true) as $commits
+      | (if $slot == null then "launch" elif $slot.round == $round then "await"
+         elif $commits or report_refused($n; $slot.worker) then "send" else "launch" end) as $next
+      | {role: $step.role, round: $round,
+         worker: (if $next == "launch" then null else $slot.worker end),
+         session: (if $next == "launch" then null else $slot.session end),
+         commits: $commits, next: $next}
+    end;
+def released:
+  . as $st
+  | ([.history[].worker, ((.slots // {})[] | .worker)] | map(select(type == "string" and . != "")) | unique) as $all
+  | if .status != "running" then $all
+    else [ $all[] | . as $w
+           | ([($st.slots // {}) | to_entries[] | select(.value.worker == $w)] | first) as $s
+           | select($s == null
+               or ((any($st.definition.steps[]; .role == $s.key and .commits == true) | not)
+                   and ($st | round_recorded($s.value)))) ]
     end;
 def parallel_steps: .definition.parallel.steps;
 def parallel_verifier: . as $st | parallel_steps[1] | $st.definition.steps[.].on.fail;
@@ -602,15 +633,43 @@ JQ_CLAIM=$(cat <<'JQ'
     error("task \($worker) already serves another slot")
   elif $a.next == "launch" then
     if $session != "" then error("claim the launch before binding its original session")
+    elif any(.history[]; .worker == $worker) then error("task \($worker) already served this run; launch a new task for this round")
     else .slots[$a.role] = {worker: $worker, round: $round} end
   elif $a.session != null and ($session != $a.session) then
     error("task \($worker) must provide its original session \($a.session); do not replace it")
   elif $a.session == null and $session != "" then
     if any(.slots[]; .session == $session) then error("the session already serves another slot")
+    elif any(.history[]; .session == $session) then error("the session already served this run")
     else .slots[$a.role].session = $session end
   elif $a.next == "send" then .slots[$a.role].round = $round
   else . end
 | {state: ., action: $a.next, changed: (. != $before)}
+JQ
+)
+
+# A delivered run whose merge is still pending reopens at the step that committed
+# its head. Every task of the complete run was released, so no slot is kept: the
+# ship relaunches fresh from the carried head.
+JQ_REOPEN=$(cat <<'JQ'
+. as $st
+| ([.history[] | select(.outcome != "redo" and .commit != null and $st.definition.steps[.step].commits == true)] | last) as $h
+| if .status != "complete" then error("only a complete run reopens; this one is \(.status)")
+  elif $h == null or .change.head == null then error("the run carries no committed head to reopen from")
+  else .status = "running" | .current = $h.step | .runs[$h.step] += 1 | .slots = {}
+    | .direction = {step: "reopen", run: .runs[$h.step], text: ("reopened after delivery: " + $reason)}
+    | (if .deterministic != null then .deterministic.delivery = null else . end)
+    | .emit = [{event: "reopened", step: $h.step, run: .runs[$h.step], detail: {head: .change.head, reason: $reason}}]
+  end
+JQ
+)
+
+# A stopped or superseded run is terminal like a closed one; the reason is kept.
+JQ_STOP=$(cat <<'JQ'
+if .status != "running" then error("only a running run stops; this one is \(.status)")
+else .status = "stopped"
+  | .escalation = {reason: $reason, loop: null, step: .current, outcome: "stopped", feedback: .feedback}
+  | .emit = [{event: "stopped", step: .current, run: .runs[.current], detail: {reason: $reason}}]
+end
 JQ
 )
 
@@ -1048,6 +1107,8 @@ fork_view as $fork
      "Workflow escalated to the captain\n\nReason: \($st.escalation.reason)"
      + (if $st.escalation.loop != null or ($st.stepBack != null and $st.escalation.step == $st.stepBack.to) then "\n\nThe round cap is reached: no further round is taken. The author must step back and reconsider the approach before anything continues; granting more rounds, reshaping or closing the task is the captain decision, never an edit of the state file." else "" end)
      + "\n\nAccumulated feedback, every entry verbatim:\n\(feedback_dump($st))"
+   elif $st.status == "stopped" then
+     "Workflow stopped\n\nReason: \($st.escalation.reason)\n\nA stopped or superseded run is terminal: nothing is delivered and no round is dispatched. Its tasks are released for reconciliation."
    elif $step.kind == "work" then
      "Workflow step: \($st.workflow) v\($st.version), step \($st.current), run #\($st.runs[$st.current])\n\nStep \($st.current), role \($step.role) -> \($roleName). "
      + (if $assignment == null then "A fresh worker with this role handoff; everything it needs is in this step."
@@ -1057,8 +1118,8 @@ fork_view as $fork
              else " Re-run the required checks and bind the report to this round's exact commit." end)
           + "\n" + checkout_text($st.change.head; $assignment.commits; $first_ship; $report_retry;
               if $st.deterministic != null then $rebase.base // $st.change.base else null end)
-          + "\nUse a new scratch directory under your task data directory, outside the worktree for this round. Keep probe files, build outputs and other scratch there, including files Git would ignore; do not use an earlier round's scratch as input."
-          + "\nBefore reporting or pausing, repeat the clean-copy check. If it fails, report blocked, name the remaining files, and preserve them."
+          + "\nUse a new scratch directory under your task data directory, outside the worktree for this round. Keep test fixtures, probe files, build outputs and other scratch there, including files Git would ignore; do not use an earlier round's scratch as input."
+          + "\nBefore reporting or pausing, repeat the clean-copy check and confirm there is no nested Git repository below the worktree root other than a registered submodule (`find . -mindepth 2 -name .git -prune -print`). If either check fails, report blocked, name the remaining files, and preserve them."
           + "\nSave this round's report, append a paused line to your task status file with round \($assignment.round) and the report path, and await the next inbox instruction in this same session. A round result is not task done: do not announce task done, publish, or start delivery until explicitly instructed."
         end)
      + "\n\nStep instruction: "
@@ -1099,7 +1160,7 @@ fork_view as $fork
     escalation: $st.escalation, spec: $spec,
     assignment: (if $action == "" then $assignment else $assignment + {next: $action} end),
     shipSetup: (if $first_ship then "1. First action: use Round checkout in Firstmate spec to create the task branch; do not create it separately." else null end),
-    slots: $st.slots, branchOwner: $st.branchOwner
+    slots: $st.slots, branchOwner: $st.branchOwner, released: ($st | released)
   } + $fork + (if $st.deterministic == null then {} else {engine:$st.engine, deterministic:$st.deterministic, deliveryReady:$ready} end)
 JQ
 )
@@ -1386,7 +1447,7 @@ cmd_next() (
   [ "$#" -ge 2 ] || usage
   local wf=$1 state=$2 task='' have_task=0 spec_only=0 report='' outcome='' decide='' reason='' have_reason=0 swaps='' defjson sw
   local worker='' session='' round='' recording=0 action='' engine=$ENGINE lock parallel=0 target_round=''
-  local repo='' base_ref='' branch_prefix='fm/' have_prefix=0 prepare=0 deterministic=null active
+  local repo='' base_ref='' branch_prefix='fm/' have_prefix=0 prepare=0 deterministic=null active lifecycle=''
   shift 2
   while [ "$#" -gt 0 ]; do
     case $1 in
@@ -1409,10 +1470,20 @@ cmd_next() (
       --round) [ "$#" -ge 2 ] && [ -n "$2" ] || usage; round=$2; shift 2 ;;
       --role) [ "$#" -ge 2 ] || usage; case $2 in *=*) ;; *) usage ;; esac; swaps="$swaps$2"$'\n'; shift 2 ;;
       --reason) [ "$#" -ge 2 ] || usage; reason=$2; have_reason=1; shift 2 ;;
+      --reopen|--stop)
+        [ -z "$lifecycle" ] || die 'use one of --reopen or --stop'
+        lifecycle=${1#--}; shift ;;
       *) usage ;;
     esac
   done
-  [ -z "$outcome$report$decide" ] && [ "$have_reason" -eq 0 ] || recording=1
+  if [ -n "$lifecycle" ]; then
+    [ "$have_reason" -eq 1 ] && [ -n "$reason" ] || die "--$lifecycle needs --reason <why>; the reason is recorded"
+    [ -z "$outcome$report$decide$worker$round$session$repo$base_ref$swaps" ] && [ "$have_task" -eq 0 ] \
+      && [ "$prepare" -eq 0 ] && [ "$parallel" -eq 0 ] && [ "$have_prefix" -eq 0 ] && [ "$spec_only" -eq 0 ] \
+      || die "--$lifecycle takes only --reason"
+  elif [ -n "$outcome$report$decide" ] || [ "$have_reason" -eq 1 ]; then
+    recording=1
+  fi
   if [ "$prepare" -eq 1 ]; then
     [ "$recording" -eq 0 ] && [ "$have_task" -eq 0 ] && [ "$have_prefix" -eq 0 ] && [ "$parallel" -eq 0 ] && [ -z "$worker$repo$base_ref$swaps" ] || usage
   fi
@@ -1425,7 +1496,7 @@ cmd_next() (
   local wfname file st_json
   wfname=$(basename "$(def_file "$wf")" .json)
   state_guard "$state"
-  if [ "$have_task" -eq 1 ] || [ "$recording" -eq 1 ] || [ -n "$worker" ] || [ "$prepare" -eq 1 ]; then
+  if [ "$have_task" -eq 1 ] || [ "$recording" -eq 1 ] || [ -n "$worker$lifecycle" ] || [ "$prepare" -eq 1 ]; then
     lock="$state.lock"
     mkdir "$lock" 2>/dev/null || die "cannot claim workflow state lock $lock; resolve any interrupted writer before retrying"
     trap 'rmdir "$lock"' EXIT
@@ -1510,6 +1581,7 @@ EOF
   fi
   if [ "$engine" = "$LEGACY_ENGINE" ]; then
     [ -z "$worker" ] || die 'engine 2 has no assignments; finish this run without --worker'
+    [ -z "$lifecycle" ] || die "engine 2 has no assignments; --$lifecycle needs a newer run"
   elif [ -n "$worker" ] && [ "$recording" -eq 0 ]; then
     local claim
     claim=$(jq -e --arg worker "$worker" --arg round "$round" --arg session "$session" "$JQ_LIB $JQ_CLAIM" "$state") \
@@ -1519,6 +1591,13 @@ EOF
     if [ "$(printf '%s' "$claim" | jq -r .changed)" = true ]; then
       write_state "$state" "$(printf '%s' "$claim" | jq .state)"
     fi
+  fi
+  if [ -n "$lifecycle" ]; then
+    local changed program=$JQ_REOPEN
+    [ "$lifecycle" = reopen ] || program=$JQ_STOP
+    changed=$(jq -e --arg reason "$reason" "$program" "$state") || die "--$lifecycle refused"
+    write_state "$state" "$(jq 'del(.emit)' <<<"$changed")"
+    append_retro "$state" "$(jq -c '.emit[]?' <<<"$changed")"
   fi
 
   if [ "$recording" -eq 1 ]; then
