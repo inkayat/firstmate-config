@@ -28,6 +28,7 @@
 # REVIEW.md places it in its high or medium risk tier (the gates, the army, installation): paths
 # cannot rule out an R-13 change there, so a human directs it. Runs under bash 3.2.
 set -u
+set -o pipefail
 
 self=${BASH_SOURCE[0]}
 while [ -L "$self" ]; do
@@ -117,8 +118,18 @@ cmd_check_head() {
   [ "$rc" -le 2 ] || rc=2
   [ "$rc" -eq 0 ] || exit "$rc"
   base=$(git_binary -C "$repo" merge-base "$target" "$head") || unknown 'cannot establish a merge base'
-  hits=$(git_binary -C "$repo" diff-tree -r --name-only --no-renames --no-commit-id "$base" "$head" | tier_paths) \
+  local listing paths
+  listing=$(mktemp "${TMPDIR:-/tmp}/fm-self-improve-route.XXXXXX") || unknown 'cannot create a scratch file'
+  trap 'rm -f -- "$listing"' EXIT
+  # raw NUL records, never Git's quoted text form; a failed listing is unknown, never "no hits"
+  git_binary -C "$repo" diff-tree -r -z --name-only --no-renames --no-commit-id "$base" "$head" >"$listing" \
     || unknown 'cannot list the delivered paths'
+  paths=$("$JQ" -Rsr '
+    if . == "" then empty elif endswith("\u0000") then split("\u0000")[:-1][] else error("unterminated listing") end
+    | if test("\\A[ -~]+\\z") and (contains("\\") | not) and (split("/") | all(.[]; . != "" and . != "." and . != ".."))
+      then . else error("uncomparable path") end' "$listing") \
+    || unknown 'a delivered path is not a comparable repository path'
+  hits=$(printf '%s\n' "$paths" | tier_paths) || unknown 'cannot match the delivered paths against the risk tiers'
   [ -z "$hits" ] || {
     "$JQ" -cn --arg h "$hits" --arg why "$TIER_REASON" --arg target "$target" --arg head "$head" \
       '{status: "automation-surface", protected: true, protected_paths: ($h | split("\n") | map(select(length > 0))),
@@ -182,7 +193,8 @@ classify_scope() {
   out=$(run_checker "$TMP/probe.git" "$head") || rc=$?
   case $rc in
     0) local hits
-       hits=$("$JQ" -r '.[]' <<<"$scope" | tier_paths)
+       hits=$("$JQ" -r '.[]' <<<"$scope" | tier_paths) \
+         || { CLS_REASON='cannot match the scope against the risk tiers'; return; }
        if [ -z "$hits" ]; then CLS=clear; else
          CLS=automation-surface CLS_REASON=$TIER_REASON
          CLS_OUT=$("$JQ" -Rsc '{status: "automation-surface", protected_paths: (split("\n") | map(select(length > 0)))}' <<<"$hits")
@@ -242,7 +254,8 @@ cmd_route() {
     else
       nt=$("$JQ" '.tenthMan | length' <<<"$p"); refutes=$("$JQ" '[.tenthMan[] | select(. == "refute")] | length' <<<"$p")
       key=$("$JQ" -r '[.class, .kind, (.scope | map(tostring) | sort | join("\n"))] | join("\n")' <<<"$p")
-      task="si-$(printf '%s' "$key" | git_probe hash-object --stdin | cut -c1-12)"
+      task=$(printf '%s' "$key" | git_probe hash-object --stdin) || unknown 'cannot name the proposal task'
+      task="si-${task:0:12}"
       d=$("$JQ" -c --arg task "$task" '{id, class, kind, scope, evidence, task: $task}' <<<"$p")
       if [ "$nt" -ne 3 ]; then
         d=$("$JQ" -c --arg why "not challenged by three tenth-man helpers ($nt recorded)" '. + {action: "report", reason: $why}' <<<"$d")

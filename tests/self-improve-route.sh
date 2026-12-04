@@ -181,7 +181,13 @@ git -C "$T/probe" checkout -q -b tier "$OK_HEAD"
 printf 'edited\n' >> "$T/probe/roles/qa/ROLE.md"
 git -C "$T/probe" commit -qam 'role body edit'
 TIER_HEAD=$(git -C "$T/probe" rev-parse HEAD)
-git -C "$CFG" fetch -q "$T/probe" main tier
+# REV-7: a name Git would quote without -z (a double quote) on a tier surface
+git -C "$T/probe" checkout -q -b quoted "$OK_HEAD"
+mkdir -p "$T/probe/roles/a\"b"
+printf 'a new role\n' > "$T/probe/roles/a\"b/ROLE.md"
+git -C "$T/probe" add -A && git -C "$T/probe" commit -qm 'quoted role name'
+QUOTED_HEAD=$(git -C "$T/probe" rev-parse HEAD)
+git -C "$CFG" fetch -q "$T/probe" main tier quoted
 run "$ROUTE" check-head --repo "$CFG" --target "$TARGET" --head "$OK_HEAD"
 check '3: an ordinary head is clear (exit 0)' "$RC" 0
 run "$ROUTE" check-head --repo "$CFG" --target "$TARGET" --head "$BAD_HEAD"
@@ -192,6 +198,19 @@ check '3: a head drifting into a gate, army or install surface is not deliverabl
 check '3: ... named with its tier paths' "$(o '[.status, (.protected_paths | join(","))] | join(" ")')" 'automation-surface roles/qa/ROLE.md'
 run "$ROUTE" check-head --repo "$CFG" --target "$TARGET" --head 1111111111111111111111111111111111111111
 check '3: an unavailable head is unknown (exit 2)' "$RC" 2
+run "$ROUTE" check-head --repo "$CFG" --target "$TARGET" --head "$QUOTED_HEAD"
+check '3: a tier path Git would quote is read raw and not deliverable (exit 1)' "$RC" 1
+check '3: ... named as committed' "$(o '[.status, (.protected_paths | join(","))] | join(" ")')" 'automation-surface roles/a"b/ROLE.md'
+# a failed delivered-path listing must never read as no hits
+cat > "$T/failing-git" <<EOF
+#!/bin/bash
+for a in "\$@"; do [ "\$a" = --name-only ] && exit 128; done
+exec "$FM_FROZEN_GIT" "\$@"
+EOF
+chmod +x "$T/failing-git"
+run env FM_FROZEN_GIT="$T/failing-git" "$ROUTE" check-head --repo "$CFG" --target "$TARGET" --head "$OK_HEAD"
+check '3: a failed delivered-path listing is unknown (exit 2)' "$RC" 2
+has '3: ... named' "$OUT" 'cannot list the delivered paths'
 
 # --- 4. the chain, end to end: pattern -> propose -> improver -> route -> workflow -> fake PR --
 for t in p1 p2; do
