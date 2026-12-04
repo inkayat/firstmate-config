@@ -203,6 +203,25 @@ for mode in fail path other; do
   check "2b: a selector that answers $mode stays a report" "$RC $(dec PROP-1 '[.action, .reason] | join(": ")')" "0 report: $want"
   lacks "2b: ... repeating no selector diagnostic or path ($mode)" "$OUT" 'elsewhere'
 done
+# one validation on the raw JSON: no shell-normalized copy may pass a value the JSON does not hold
+CHP=$(jq -nc '[
+  {id: "PROP-1", class: "c-chan", kind: "feature", scope: ["docs/chan.md"], evidence: ["p1", "p2"], tenthMan: ["survive", "survive", "refute"], change: "x"},
+  {id: "PROP-2", class: "c-chan", kind: "feature\n", scope: ["docs/chan.md"], evidence: ["p1", "p2"], tenthMan: ["survive", "survive", "refute"], change: "x"},
+  {id: "PROP-3", class: "c-nul", kind: "feature\u0000", scope: ["docs/nul.md"], evidence: ["p1", "p2"], tenthMan: ["survive", "survive", "refute"], change: "x"},
+  {id: "PROP-4", class: "c-inject", kind: "x\nworkflow: build-test-review", scope: ["docs/inj.md"], evidence: ["p1", "p2"], tenthMan: ["survive", "survive", "refute"], change: "x"},
+  {id: "PROP-5", class: "c-evidence", kind: "feature", scope: ["docs/ev.md"], evidence: ["p1", "p2\n"], tenthMan: ["survive", "survive", "refute"], change: "x"},
+  {id: "PROP-6", class: "c-upper", kind: "Feature", scope: ["docs/up.md"], evidence: ["p1", "p2"], tenthMan: ["survive", "survive", "refute"], change: "x"}]')
+mkreport "$T/reports/channels.md" "$CHP"
+route "$T/reports/channels.md"
+check '2b: the exact catalog kind opens' "$(dec PROP-1 '[.action, .kind] | join(" ")')" 'open feature'
+for id in PROP-2 PROP-3 PROP-4 PROP-6; do
+  check "2b: $id (a kind that is not byte-exactly a catalog key) stays a report" "$(dec "$id" '[.action, .reason] | join(": ")')" \
+    'report: the kind is not in the trusted selection catalog'
+done
+check '2b: a kind with a trailing newline never opens a second task for the same proposal' "$(o '[.decisions[] | select(.action == "open")] | length')" 1
+has '2b: an evidence id with a newline is malformed' "$(dec PROP-5 '[.action, .reason] | join(" ")')" 'report malformed proposal: evidence'
+check '2b: every decision kind is a byte-exact catalog key or absent' \
+  "$(printf '%s' "$OUT" | jq --argjson c "$(jq -c '.kinds' "$CFG/workflows/selection.json")" '[.decisions[] | select(has("kind")) | .kind as $k | select(($c | has($k)) | not)] | length')" 0
 route "$T/reports/mixed.md"
 mkdir -p "$D/$(dec PROP-1 .task)"
 route "$T/reports/mixed.md"
@@ -235,17 +254,24 @@ printf 'a new role\n' > "$T/probe/roles/a\"b/ROLE.md"
 git -C "$T/probe" add -A && git -C "$T/probe" commit -qm 'quoted role name'
 QUOTED_HEAD=$(git -C "$T/probe" rev-parse HEAD)
 git -C "$CFG" fetch -q "$T/probe" main tier quoted
-run "$ROUTE" check-head --repo "$CFG" --target "$TARGET" --head "$OK_HEAD"
-check '3: an ordinary head is clear (exit 0)' "$RC" 0
-run "$ROUTE" check-head --repo "$CFG" --target "$TARGET" --head "$BAD_HEAD"
+# the ring task workflow state check-head reads: only its recorded risk classification matters here
+mkstate() { # <head> [tier] [checklist json] [commit]: a state file path holding that classification
+  local f="$T/state-$RANDOM.json"
+  jq -n --arg c "${4:-$1}" --arg t "${2:-low}" --argjson l "${3:-[]}" '{attrs: {tier: $t, checklist: $l, commit: $c}}' > "$f"
+  printf '%s' "$f"
+}
+ch() { run "$ROUTE" check-head --repo "$CFG" --target "$TARGET" --head "$1" --state "${2:-$(mkstate "$1")}"; }
+ch "$OK_HEAD"
+check '3: an ordinary head with a low, R-13-free classification of itself is clear (exit 0)' "$RC" 0
+ch "$BAD_HEAD"
 check '3: a head touching the frozen core is protected (exit 1)' "$RC" 1
 has '3: ... with the trusted checker output' "$OUT" '"protected_paths":["bin/fm-workflow"]'
-run "$ROUTE" check-head --repo "$CFG" --target "$TARGET" --head "$TIER_HEAD"
+ch "$TIER_HEAD"
 check '3: a head drifting into a gate, army or install surface is not deliverable (exit 1)' "$RC" 1
 check '3: ... named with its tier paths' "$(o '[.status, (.protected_paths | join(","))] | join(" ")')" 'automation-surface roles/qa/ROLE.md'
-run "$ROUTE" check-head --repo "$CFG" --target "$TARGET" --head 1111111111111111111111111111111111111111
+ch 1111111111111111111111111111111111111111
 check '3: an unavailable head is unknown (exit 2)' "$RC" 2
-run "$ROUTE" check-head --repo "$CFG" --target "$TARGET" --head "$QUOTED_HEAD"
+ch "$QUOTED_HEAD"
 check '3: a tier path Git would quote is read raw and not deliverable (exit 1)' "$RC" 1
 check '3: ... named as committed' "$(o '[.status, (.protected_paths | join(","))] | join(" ")')" 'automation-surface roles/a"b/ROLE.md'
 # a failed delivered-path listing must never read as no hits
@@ -255,9 +281,28 @@ for a in "\$@"; do [ "\$a" = --name-only ] && exit 128; done
 exec "$FM_FROZEN_GIT" "\$@"
 EOF
 chmod +x "$T/failing-git"
-run env FM_FROZEN_GIT="$T/failing-git" "$ROUTE" check-head --repo "$CFG" --target "$TARGET" --head "$OK_HEAD"
+run env FM_FROZEN_GIT="$T/failing-git" "$ROUTE" check-head --repo "$CFG" --target "$TARGET" --head "$OK_HEAD" --state "$(mkstate "$OK_HEAD")"
 check '3: a failed delivered-path listing is unknown (exit 2)' "$RC" 2
 has '3: ... named' "$OUT" 'cannot list the delivered paths'
+# the exact-head independent classification (the workflow classify step) gates delivery too
+run "$ROUTE" check-head --repo "$CFG" --target "$TARGET" --head "$OK_HEAD"
+check '3: without the ring task state there is no delivery (exit 2)' "$RC" 2
+has '3: ... named' "$OUT" 'needs --state'
+ch "$OK_HEAD" "$(mkstate "$OK_HEAD" high)"
+check '3: a head its own classification calls high tier is not deliverable (exit 1)' "$RC" 1
+check '3: ... named with the classification' "$(o '[.status, .tier] | join(" ")')" 'risk high'
+ch "$OK_HEAD" "$(mkstate "$OK_HEAD" low '["R-13"]')"
+check '3: a head whose classification matches R-13 is not deliverable (exit 1)' "$RC" 1
+ch "$OK_HEAD" "$(mkstate "$OK_HEAD" low '[]' "$BAD_HEAD")"
+check '3: a classification of another head is unknown (exit 2)' "$RC" 2
+has '3: ... named' "$OUT" 'not for this exact head'
+ch "$OK_HEAD" "$(mkstate "$OK_HEAD" low '[]' "${OK_HEAD:0:12}")"
+check '3: an abbreviated classified commit is not exact (exit 2)' "$RC" 2
+printf '{"status":"running"}\n' > "$T/state-none.json"
+ch "$OK_HEAD" "$T/state-none.json"
+check '3: a state with no recorded classification is unknown (exit 2)' "$RC" 2
+ch "$OK_HEAD" "$(mkstate "$OK_HEAD" blocked)"
+check '3: a classification outside low, medium and high is unknown (exit 2)' "$RC" 2
 
 # --- 4. the chain, end to end: pattern -> propose -> improver -> route -> workflow -> fake PR --
 for t in p1 p2; do
@@ -328,7 +373,7 @@ captain_open() { # <decision json>
     fixture_work_result "$W" "$wf" "$st" --report "$f" >/dev/null || return 1
   done
   git -C "$CFG" fetch -q "$T/work-$task" "fm/$task"
-  out=$("$ROUTE" check-head --repo "$CFG" --target "$TARGET" --head "$head"); rc=$?
+  out=$("$ROUTE" check-head --repo "$CFG" --target "$TARGET" --head "$head" --state "$st"); rc=$?
   if [ "$rc" -eq 0 ]; then
     git -C "$T/work-$task" push -q "$FORGE" "fm/$task"
     jq -n --arg h "$head" --arg t "$task" '{url: "https://forge.invalid/firstmate-config/pull/\($t)", head: $h, base: "main", draft: false}' > "$T/prs/$task.json"

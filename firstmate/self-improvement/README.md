@@ -153,8 +153,11 @@ FM_FROZEN_GIT="$trusted_git" FM_FROZEN_JQ="$trusted_jq" \
 ```
 
 `$target_sha` is the full SHA of the freshly fetched `refs/remotes/origin/main`.
-The router writes nothing and runs no candidate content: the target's own
-checker classifies each proposal's declared scope on a private probe commit
+The router writes nothing and runs no candidate content. It validates the
+whole proposals block once, on the raw JSON: a kind must be byte-exactly a key
+of the target's `workflows/selection.json`, ids and evidence match closed
+patterns, and every later step uses only those accepted values. The target's
+own checker classifies each proposal's declared scope on a private probe commit
 that changes every scope path on top of the target. A path the checker clears
 is still an **automation surface** when the target's `REVIEW.md` places it in
 its high or medium risk tier (the gates, the army, installation): paths cannot
@@ -173,10 +176,15 @@ each decision:
   the workflow's required steps up to a PR ready for review. Record each
   launch's `route` with `"work": "<task>"` and `"proposal": "<id>"` in its
   detail. Immediately before delivery run `fm-self-improve-route check-head
-  --repo "$trusted_repo" --target <fresh target SHA> --head <gated head>`. Only
-  exit 0 is delivered; on 1 (a frozen-core path or an automation surface) or 2
-  record the deliver step `blocked`, publish nothing, and report the output
-  like a report decision.
+  --repo "$trusted_repo" --target <fresh target SHA> --head <gated head>
+  --state "$FM_HOME/data/<task>/workflow.json"`. It repeats the frozen-core and
+  automation-surface checks on the delivered diff, then reads the run's own
+  recorded classification (the classify step, rules read from the base): it
+  must be for that exact head, below high tier, and match no R-13. Only exit 0
+  is delivered; on 1 (a frozen-core path, an automation surface, or a high or
+  R-13 classification) or 2 (unknown, including a missing or stale
+  classification) record the deliver step `blocked`, publish nothing, and
+  report the output like a report decision.
 - **report**: protected, unknown or automation-surface scope, a kind whose
   workflow cannot commit and deliver, too few cases or helpers, or a malformed
   proposal. Tell the captain the reason and any checker output; protected or
