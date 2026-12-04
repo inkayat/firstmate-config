@@ -11,11 +11,14 @@
 #
 # Usage:
 #   $FM_CONFIG_ROOT/bin/fm-self-improve-ledger proposed <class> --report <improver-report>
-#       The improver task for queued <class> finished: its report starts `status: done` and
+#       The improver task for queued <class> finished: its report starts `status: done`,
 #       ends with the role's `proposals` block holding exactly one entry for <class>, which
-#       fewer than 2 of its 3 tenth-man helpers refuted. Records the id and report digest.
+#       fewer than 2 of its 3 tenth-man helpers refuted, and was written after the first queue
+#       row since the class's last outcome (an earlier cycle's report is not this attempt's).
+#       Records the id and report digest.
 #   $FM_CONFIG_ROOT/bin/fm-self-improve-ledger rejected <class> --by tenth-man --verdict <report> [--report <improver-report>]
-#       The tenth-man report ends with a valid FAIL verdict block, names the pending
+#       The tenth-man report ends with a valid FAIL verdict block that names no commit (it
+#       judges the proposal, not a change head such as the ring PR's), names the pending
 #       `[PROP-n] class <class>` and was written after the proposal was recorded (PROP-n is
 #       positional, so an earlier attempt's verdict is stale); a verdict already recorded is refused.
 #   $FM_CONFIG_ROOT/bin/fm-self-improve-ledger rejected <class> --by captain --reason <text> [--report <improver-report>]
@@ -23,8 +26,8 @@
 #   With --report, no proposal is pending: the improver report for queued <class> starts
 #   `status: done` and its proposals block holds exactly one entry for <class>, with a PROP-n
 #   id that 2 or 3 of its tenth-man helpers refuted, so it was never proposed. That id is the
-#   one rejected; a tenth-man verdict must name it and be written after the queue row. A
-#   report already recorded is refused.
+#   one rejected. The report, and a tenth-man verdict naming the id, must be written after
+#   the first queue row since the class's last outcome. A report already recorded is refused.
 #   $FM_CONFIG_ROOT/bin/fm-self-improve-ledger merged <class> --pr <https://.../pull/N> --commit <sha>
 #       The full <sha> applying the pending proposal is on the forge's default branch of the
 #       configuration checkout holding this command (refs/remotes/origin/HEAD, as fetched),
@@ -113,16 +116,19 @@ report_entry() { # sets ids, refutes and digest from the report's one entry for 
   refutes=$(jq '[.[0].tenthMan[] | select(. == "refute")] | length' <<<"$entry")
   digest=$(sha "$report")
 }
-queued_once() { # the class has a queue row and the report is not recorded yet
+this_attempt() { # the class is queued, and the report is unrecorded and written for this queueing
   [ "$(jq -r .pending <<<"$state")" = true ] || die "class $cls is not queued; a proposal needs a queue row from a workflow completion"
   ! used reportSha256 "$digest" || die "this report was already recorded for class $cls; nothing recorded"
+  # an earlier cycle's report (a duplicate improver task's) predates the first queue row since the last outcome
+  since=$(jq -r .queuedAt <<<"$state")
+  [ "$(mtime "$report")" -ge "$since" ] || die "$report predates the queue row (queued $since): not this attempt's report; nothing recorded"
 }
 
 if [ "$op" = proposed ]; then
   report_entry
   [ "$refutes" -lt 2 ] || die "$refutes of 3 tenth-man helpers refuted [$ids] class $cls in $report: no proposal survived; nothing recorded"
   [ "$st" != proposed ] || die "class $cls is in flight ([$prop] proposed); nothing recorded"
-  queued_once
+  this_attempt
   si_append proposed "$cls" "$(jq -nc --arg p "$ids" --arg r "$(abspath "$report")" --arg s "$digest" '{proposal: $p, report: $r, reportSha256: $s}')"
   printf 'proposed: class %s [%s]\n' "$cls" "$ids"
   exit 0
@@ -135,8 +141,8 @@ if [ "$op" = rejected ] && [ -n "$report" ]; then
   [ "$st" != proposed ] || die "class $cls is in flight ([$prop] proposed); reject it without --report; nothing recorded"
   report_entry
   [ "$refutes" -ge 2 ] || die "only $refutes of 3 tenth-man helpers refuted [$ids] class $cls in $report: it survived, record it as proposed; nothing recorded"
-  queued_once
-  prop=$ids since=$(jq -r .queuedAt <<<"$state") after='the queue row'
+  this_attempt
+  prop=$ids after='the queue row'
   detail=$(jq -nc --arg r "$(abspath "$report")" --arg s "$digest" '{report: $r, reportSha256: $s}')
 else
   [ "$st" = proposed ] || die "class $cls has no pending proposal (state: $st); for a proposal its improver's helpers refuted, pass --report <improver report>; nothing recorded"
@@ -147,8 +153,11 @@ if [ "$op" = rejected ] && [ "$by" = captain ]; then
   si_append rejected "$cls" "$(jq -nc --arg p "$prop" --arg r "$reason" --argjson d "$detail" '{proposal: $p, by: "captain", reason: $r} + $d')"
 elif [ "$op" = rejected ]; then
   readable "$verdict"
-  "$SELF_ROOT/bin/fm-workflow" verdict "$verdict" 2>/dev/null | jq -e '.valid == true and .verdict == "FAIL"' >/dev/null \
-    || die "$verdict is not a valid FAIL verdict; nothing recorded"
+  parsed=$("$SELF_ROOT/bin/fm-workflow" verdict "$verdict" 2>/dev/null)
+  jq -e '.valid == true and .verdict == "FAIL"' <<<"$parsed" >/dev/null 2>&1 || die "$verdict is not a valid FAIL verdict; nothing recorded"
+  # a tenth-man judges the proposal, which has no commit; a QA or review FAIL on the ring PR names its head
+  judged=$(jq -r '.commit // empty' <<<"$parsed")
+  [ -z "$judged" ] || die "$verdict judges commit $judged, a change head, not the proposal; nothing recorded"
   names "$verdict" "[$prop] class $cls" \
     || die "$verdict does not name the pending proposal [$prop] class $cls (stale or unknown); nothing recorded"
   [ "$(mtime "$verdict")" -ge "$since" ] || die "$verdict predates $after (recorded $since): stale; nothing recorded"

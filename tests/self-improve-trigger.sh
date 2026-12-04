@@ -191,6 +191,11 @@ FM_HOME="$H" run "$LED" rejected stale-verdict --by tenth-man --verdict "$T/imp-
 check 'the improver report is not tenth-man evidence' "$RC" 1
 FM_HOME="$H" run "$LED" rejected stale-verdict --by improver --verdict "$T/tm-ok.md"
 check 'only tenth-man or captain reject' "$RC" 2
+# a code-review FAIL on the ring PR titled with the proposal judges a change head, not the proposal
+sed 's/{"verdict":"FAIL",/{"verdict":"FAIL","commit":"0123456789abcdef0123456789abcdef01234567",/' "$T/tm-ok.md" > "$T/review-ring.md"
+FM_HOME="$H" run "$LED" rejected stale-verdict --by tenth-man --verdict "$T/review-ring.md"
+check 'a FAIL verdict on a change head does not reject the proposal' "$RC" 1
+has 'the refusal names the judged commit' "$OUT" 'judges commit 0123456789abcdef0123456789abcdef01234567'
 check 'refused rejections wrote nothing' "$(misc "$H")" "$snap"
 FM_HOME="$H" run "$LED" rejected stale-verdict --by tenth-man --verdict "$T/tm-ok.md"
 check 'a tenth-man FAIL on the pending proposal is recorded' "$RC" 0
@@ -218,6 +223,13 @@ check 'the requeue names its new cases' "$(jq -sr '[.[] | select(.outcome == "qu
 FM_HOME="$H" run "$LED" proposed stale-verdict --report "$T/imp-ok.md"
 check 'an earlier cycle report cannot propose again' "$RC" 1
 has 'the replay refusal names the report' "$OUT" 'already recorded'
+# a duplicate improver task of the earlier cycle left an unrecorded report: not this attempt's
+report "$T/imp-dup.md" 'status: done' '[PROP-1] class stale-verdict'
+{ head -n 1 "$T/imp-dup.md"; printf '\nDuplicate task.\n'; tail -n +2 "$T/imp-dup.md"; } > "$T/imp-dup.tmp" && mv "$T/imp-dup.tmp" "$T/imp-dup.md"
+touch -t 202001010000 "$T/imp-dup.md"
+FM_HOME="$H" run "$LED" proposed stale-verdict --report "$T/imp-dup.md"
+check "an earlier cycle's unrecorded report does not propose the requeued pattern" "$RC" 1
+has 'the earlier-cycle refusal names the queue row' "$OUT" "$T/imp-dup.md predates the queue row"
 # the next attempt reuses the positional id [PROP-1]
 report "$T/imp-2.md" 'status: done' '[PROP-1] class stale-verdict'
 { head -n 1 "$T/imp-2.md"; printf '\nSecond attempt.\n'; tail -n +2 "$T/imp-2.md"; } > "$T/imp-2.tmp" && mv "$T/imp-2.tmp" "$T/imp-2.md"
@@ -285,6 +297,15 @@ check 'a FAIL older than the queue row is stale' "$RC" 1
 has 'the stale refusal names the queue row' "$OUT" 'predates the queue row'
 FM_HOME="$Q" run "$LED" rejected thin-check --by tenth-man --verdict "$T/ref-1.md" --report "$T/ref-1.md"
 check 'the improver report is not its own tenth-man evidence' "$RC" 1
+refuted "$T/ref-old.md" 'status: done'
+{ head -n 1 "$T/ref-old.md"; printf '\nEarlier cycle.\n'; tail -n +2 "$T/ref-old.md"; } > "$T/ref-old.tmp" && mv "$T/ref-old.tmp" "$T/ref-old.md"
+touch -t 202001010000 "$T/ref-old.md"
+FM_HOME="$Q" run "$LED" rejected thin-check --by captain --reason 'old' --report "$T/ref-old.md"
+check 'a refuted report older than the queue row is not this attempt' "$RC" 1
+has 'the old-report refusal names the queue row' "$OUT" "$T/ref-old.md predates the queue row"
+sed 's/{"verdict":"FAIL",/{"verdict":"FAIL","commit":"0123456789abcdef0123456789abcdef01234567",/' "$T/rtm-ok.md" > "$T/rreview.md"
+FM_HOME="$Q" run "$LED" rejected thin-check --by tenth-man --verdict "$T/rreview.md" --report "$T/ref-1.md"
+check 'a FAIL on a change head does not reject the refuted id' "$RC" 1
 check 'refused refutations wrote nothing' "$(misc "$Q")" "$snap"
 FM_HOME="$Q" run "$LED" rejected thin-check --by tenth-man --verdict "$T/rtm-ok.md" --report "$T/ref-1.md"
 check 'a tenth-man FAIL on the refuted id is recorded' "$RC" 0
