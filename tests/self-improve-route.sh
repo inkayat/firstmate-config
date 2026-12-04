@@ -124,14 +124,15 @@ PROPS="[$(prop PROP-1 c-open feature '["README.md","docs/new.md"]'),
   $(prop PROP-19 c-select feature '["workflows/selection.json"]'),
   $(prop PROP-20 c-policy feature '["firstmate/policy/8-workflows.md"]'),
   $(prop PROP-21 c-launcher feature '["docs/x.md","bin/fm"]'),
-  $(prop PROP-22 c-decision decision '["docs/decision.md"]')]"
+  $(prop PROP-22 c-decision decision '["docs/decision.md"]'),
+  $(prop PROP-23 c-reconcile feature '["bin/fm-reconcile"]')]"
 mkreport "$T/reports/mixed.md" "$PROPS" '[PROP-99] class c-not-in-block'
 route "$T/reports/mixed.md"
 check '2: a parsed report exits 0' "$RC" 0
 check '2: a prose proposal missing from the block makes the coverage incomplete' "$(o .status)" incomplete
 check '2: ... and is named' "$(o '.coverage.uncovered | join(",")')" PROP-99
 check '2: every block proposal has exactly one decision' "$(o '[.decisions[].id] | join(",")')" \
-  'PROP-1,PROP-2,PROP-3,PROP-4,PROP-5,PROP-6,PROP-7,PROP-8,PROP-9,PROP-10,PROP-11,PROP-12,PROP-13,PROP-14,PROP-15,PROP-16,PROP-17,PROP-18,PROP-19,PROP-20,PROP-21,PROP-22'
+  'PROP-1,PROP-2,PROP-3,PROP-4,PROP-5,PROP-6,PROP-7,PROP-8,PROP-9,PROP-10,PROP-11,PROP-12,PROP-13,PROP-14,PROP-15,PROP-16,PROP-17,PROP-18,PROP-19,PROP-20,PROP-21,PROP-22,PROP-23'
 check '2: an unprotected, challenged proposal opens a workflow task' "$(dec PROP-1 '[.action, .workflow, .delivery] | join(" ")')" 'open build-test-review direct-pr'
 has '2: ... whose brief carries the change' "$(dec PROP-1 .brief)" 'Add a line to README.md, docs/new.md for c-open.'
 has '2: ... and stops at the PR' "$(dec PROP-1 .brief)" 'never merge'
@@ -154,7 +155,7 @@ check '2: an unknown kind stays a report' "$(dec PROP-13 .action)" report
 check '2: the same class, kind and scope in one block is a duplicate' "$(dec PROP-14 '[.action, .task] | join(" ")')" "duplicate $(dec PROP-1 .task)"
 has '2: a proposal without its change is malformed' "$(dec PROP-15 '[.action, .reason] | join(" ")')" 'report malformed proposal'
 # REV-1: surfaces the trusted REVIEW.md places in its high or medium tier stay reports, even with clear paths
-for id in PROP-17 PROP-18 PROP-19 PROP-20 PROP-21; do
+for id in PROP-17 PROP-18 PROP-19 PROP-20 PROP-21 PROP-23; do
   check "2: $id (gate, army or install surface) stays a report" "$(dec "$id" '[.action, .classification] | join(" ")')" 'report automation-surface'
 done
 check '2: ... naming the tier paths only' "$(dec PROP-21 '.protected_paths | join(",")')" bin/fm
@@ -162,7 +163,7 @@ has '2: ... and why' "$(dec PROP-17 .reason)" 'R-13'
 # REV-4: a kind whose workflow cannot commit and deliver never opens
 check '2: a kind whose workflow has no delivery stays a report' "$(dec PROP-22 '[.action, .workflow // "-"] | join(" ")')" 'report -'
 has '2: ... named' "$(dec PROP-22 .reason)" 'research-decide cannot end in a PR'
-check '2: the summary counts each action' "$(o '.summary | [.open, .report, .rejected, .duplicate] | join(" ")')" '1 19 1 1'
+check '2: the summary counts each action' "$(o '.summary | [.open, .report, .rejected, .duplicate] | join(" ")')" '1 20 1 1'
 check '2: routing wrote nothing to the trusted repository' "$(find "$CFG/.git" -type f -exec cksum {} + | sort)" "$before_repo"
 check '2: routing wrote nothing to the data root' "$(find "$D" | sort)" "$before_data"
 
