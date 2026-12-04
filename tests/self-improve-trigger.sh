@@ -226,6 +226,10 @@ check 'a fresh report proposes the requeued pattern' "$RC" 0
 FM_HOME="$H" run "$LED" rejected stale-verdict --by tenth-man --verdict "$T/tm-left.md"
 check 'an unrecorded FAIL from an earlier attempt does not reject the new proposal' "$RC" 1
 has 'the stale-verdict refusal names the proposal time' "$OUT" 'predates the proposal'
+# a pending proposal is rejected without --report; --report is only for a refuted, unrecorded one
+FM_HOME="$H" run "$LED" rejected stale-verdict --by captain --reason 'refuted' --report "$T/imp-refuted.md"
+check 'a refuted report does not reject a proposal already in flight' "$RC" 1
+has 'the in-flight refusal names the pending proposal' "$OUT" 'class stale-verdict is in flight ([PROP-1] proposed)'
 FM_HOME="$H" run "$LED" rejected stale-verdict --by captain
 check 'a Captain rejection needs a reason' "$RC" 2
 FM_HOME="$H" run "$LED" rejected stale-verdict --by captain --reason 'not worth a rule'
@@ -234,6 +238,77 @@ has 'the Captain rejection is recorded' "$OUT" 'rejected: class stale-verdict [P
 check 'the log traces the ledger per pattern' \
   "$(jq -r 'select(.event == "improver" and .detail != null) | "\(.outcome):\(.detail.proposal // "-")"' "$H/data/retro/misc.jsonl" | paste -sd ' ' -)" \
   'queued:- queued:- queued:- proposed:PROP-1 rejected:PROP-1 queued:- proposed:PROP-1 rejected:PROP-1'
+
+# --- 6b. refuted before a proposal: the done report names the id its own helpers refuted; the
+#         rejection is recorded only from a tenth-man FAIL on that id or the Captain -----------
+Q="$T/refuted"
+log "$Q" r1 "$(finding thin-check)" "$COMPLETE"
+log "$Q" r2 "$(finding thin-check)" "$COMPLETE"
+FM_HOME="$Q" run "$TRIG" r2
+has 'the refutation fixture queues the pattern' "$OUT" 'queued: class thin-check (tasks r1, r2)'
+refuted() { # <file> <status line>: a report whose one thin-check entry 2 of 3 helpers refuted
+  report "$1" "$2" '[PROP-3] class thin-check'
+  jq -Rr 'if test("\"tenthMan\"") then sub("\\[\"survive\",\"refute\",\"survive\"\\]"; "[\"refute\",\"survive\",\"refute\"]") else . end' \
+    "$1" > "$1.tmp" && mv "$1.tmp" "$1"
+}
+refuted "$T/ref-1.md" 'status: done'
+refuted "$T/ref-blocked.md" 'status: blocked'
+report "$T/ref-survived.md" 'status: done' '[PROP-3] class thin-check'
+report "$T/ref-noid.md" 'status: done'
+verdict "$T/rtm-ok.md" FAIL '[PROP-3] class thin-check'
+verdict "$T/rtm-pass.md" PASS '[PROP-3] class thin-check'
+verdict "$T/rtm-other.md" FAIL '[PROP-5] class thin-check'
+verdict "$T/rtm-old.md" FAIL '[PROP-3] class thin-check'
+touch -t 202001010000 "$T/rtm-old.md"
+snap=$(misc "$Q")
+FM_HOME="$Q" run "$LED" rejected thin-check --by tenth-man --verdict "$T/rtm-ok.md"
+check 'without the report there is no proposal id to reject' "$RC" 1
+has 'the refusal points at the refuted report' "$OUT" 'pass --report'
+FM_TASK_ID=imp-3 FM_HOME="$Q" run "$LED" rejected thin-check --by tenth-man --verdict "$T/rtm-ok.md" --report "$T/ref-1.md"
+check 'the improver cannot record its own refutation' "$RC" 1
+FM_HOME="$Q" run "$LED" rejected thin-check --by tenth-man --verdict "$T/rtm-ok.md" --report "$T/ref-blocked.md"
+check 'an unfinished improver run records no rejection' "$RC" 1
+has 'the unfinished refusal says the run did not complete' "$OUT" 'did not complete'
+FM_HOME="$Q" run "$LED" rejected thin-check --by captain --reason 'no id' --report "$T/ref-noid.md"
+check 'a report without a proposal id records no rejection' "$RC" 1
+has 'the id-less refusal names the missing id' "$OUT" 'no proposal id for class thin-check'
+FM_HOME="$Q" run "$LED" rejected thin-check --by captain --reason 'survived' --report "$T/ref-survived.md"
+check 'a surviving proposal is proposed first, not rejected from its report' "$RC" 1
+has 'the survivor refusal names the refutation count' "$OUT" '1 of 3 tenth-man helpers refuted [PROP-3] class thin-check'
+FM_HOME="$Q" run "$LED" rejected thin-check --by tenth-man --verdict "$T/rtm-pass.md" --report "$T/ref-1.md"
+check 'a tenth-man PASS does not reject the refuted id' "$RC" 1
+FM_HOME="$Q" run "$LED" rejected thin-check --by tenth-man --verdict "$T/rtm-other.md" --report "$T/ref-1.md"
+check 'a FAIL on another id does not reject it' "$RC" 1
+has 'the other-id refusal names the reported proposal' "$OUT" 'does not name the pending proposal [PROP-3] class thin-check'
+FM_HOME="$Q" run "$LED" rejected thin-check --by tenth-man --verdict "$T/rtm-old.md" --report "$T/ref-1.md"
+check 'a FAIL older than the queue row is stale' "$RC" 1
+has 'the stale refusal names the queue row' "$OUT" 'predates the queue row'
+FM_HOME="$Q" run "$LED" rejected thin-check --by tenth-man --verdict "$T/ref-1.md" --report "$T/ref-1.md"
+check 'the improver report is not its own tenth-man evidence' "$RC" 1
+check 'refused refutations wrote nothing' "$(misc "$Q")" "$snap"
+FM_HOME="$Q" run "$LED" rejected thin-check --by tenth-man --verdict "$T/rtm-ok.md" --report "$T/ref-1.md"
+check 'a tenth-man FAIL on the refuted id is recorded' "$RC" 0
+has 'the refuted rejection names the id' "$OUT" 'rejected: class thin-check [PROP-3] by tenth-man'
+check 'the rejection binds the id to the report and the verdict' \
+  "$(jq -r 'select(.outcome == "rejected") | [.detail.proposal, .detail.by, (.detail.reportSha256 | length), (.detail.verdictSha256 | length)] | join("|")' "$Q/data/retro/misc.jsonl")" \
+  'PROP-3|tenth-man|64|64'
+log "$Q" r3 "$COMPLETE"
+FM_HOME="$Q" run "$TRIG" r3
+has 'a refuted pattern waits for new cases instead of requeueing' "$OUT" 'skipped: class thin-check rejected; 0 of 2 new cases since the rejection'
+check 'still one queue row' "$(queued "$Q")" 1
+RLATER=$(( $(date +%s) + 100 ))
+log "$Q" r4 "$(finding thin-check BLOCKER "$RLATER")" "$COMPLETE"
+log "$Q" r5 "$(finding thin-check BLOCKER "$RLATER")" "$COMPLETE"
+FM_HOME="$Q" run "$TRIG" r5
+has 'two new cases after the refutation requeue it' "$OUT" 'queued: class thin-check (tasks r1, r2, r4, r5)'
+FM_HOME="$Q" run "$LED" rejected thin-check --by captain --reason 'again' --report "$T/ref-1.md"
+check 'an earlier attempt report cannot reject again' "$RC" 1
+has 'the replay refusal names the report' "$OUT" 'already recorded'
+refuted "$T/ref-2.md" 'status: done'
+{ head -n 1 "$T/ref-2.md"; printf '\nSecond attempt.\n'; tail -n +2 "$T/ref-2.md"; } > "$T/ref-2.tmp" && mv "$T/ref-2.tmp" "$T/ref-2.md"
+FM_HOME="$Q" run "$LED" rejected thin-check --by captain --reason 'refuted again' --report "$T/ref-2.md"
+check 'the Captain records a fresh refuted attempt' "$RC" 0
+has 'the Captain refutation is recorded' "$OUT" 'rejected: class thin-check [PROP-3] by captain'
 
 # --- 7. merged: a commit on the configuration checkout's origin default branch, after the
 #        proposal; a recurrence after the merge (its commit time) reopens it -------------------

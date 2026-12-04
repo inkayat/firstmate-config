@@ -482,7 +482,9 @@ refuses any write from a task session and accepts only verifiable evidence:
 `proposed` from a `status: done` improver report whose final `proposals` block
 has one entry for the class that fewer than 2 of its 3 tenth-man helpers refuted,
 `rejected` from a tenth-man FAIL verdict naming that proposal and written after
-it was recorded, or the Captain's own reason, `merged` from a commit on the
+it was recorded, or the Captain's own reason (with `--report`, for the id of a
+done report entry 2 of its 3 helpers refuted, the verdict written after the
+queue row), `merged` from a commit on the
 forge default branch (`origin/HEAD`, as last fetched) of the configuration
 checkout running it, committed after the proposal, whose message names
 `[PROP-n] class <c>` and the PR's `#<number>`; the caller names neither

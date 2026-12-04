@@ -5,7 +5,8 @@
 # The ledger is the `improver` records in $FM_HOME/data/retro/misc.jsonl, one per event:
 #   queued       the trigger, at a workflow completion: a request for one improver task
 #   proposed     a done improver report names one [PROP-n] proposal for the pattern
-#   rejected     a tenth-man FAIL verdict naming that proposal, or the Captain
+#   rejected     a tenth-man FAIL verdict naming that proposal, or the Captain; also for the id
+#                of a done report whose own helpers refuted it, so it was never proposed
 #   merged       the commit applying it is on this checkout's origin/HEAD branch, committed
 #                after the proposal; its commit time (mergedAt) is the merge date
 #   ineffective  a merged pattern recurred: the fix did not work (written with its new queue row)
@@ -48,8 +49,8 @@ si_append() {
 
 # jq definitions. ledger($recs; $c): the pattern's last evidenced state (new, proposed,
 # rejected, merged or ineffective) with its time, proposal and commit; pending is a queue
-# row after it. A merged state's time is its verified commit time (mergedAt), never the
-# time the merge was recorded. Read by the sourcing commands.
+# row after it, queuedAt the first such row's time. A merged state's time is its verified
+# commit time (mergedAt), never the time the merge was recorded. Read by the sourcing commands.
 # shellcheck disable=SC2034
 SI_JQ='
 def evidenced: (.ts | type) == "number" and (.class | type) == "string" and (.detail | type) == "object"
@@ -65,7 +66,7 @@ def evidenced: (.ts | type) == "number" and (.class | type) == "string" and (.de
       else false end);
 def ledger($recs; $c): reduce ($recs[] | select(.event == "improver" and .class == $c and evidenced)) as $r
   ({state: "new", pending: false};
-   if $r.outcome == "queued" then .pending = true
+   if $r.outcome == "queued" then .pending = true | .queuedAt = (.queuedAt // $r.ts)
    else {state: $r.outcome, ts: (if $r.outcome == "merged" then $r.detail.mergedAt else $r.ts end), pending: false,
          proposal: $r.detail.proposal, commit: $r.detail.commit} end);
 '
