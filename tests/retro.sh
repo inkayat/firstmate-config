@@ -484,11 +484,11 @@ rt() { # <task> <ts> <role> <kind> [workflow] [step] [work]: one route record li
 }
 RT="$T/routes"
 for t in used m1a m1b m2a m2b m3 m4 a1 a2 b1 b2; do mkdir -p "$RT/$t"; done
-for role in $(jq -r '.roles | keys[] | select(. != "perf-engineer" and . != "ui-qa")' "$FIX_SRC/roles/manifest.json"); do
+for role in $(jq -r '.roles | keys[] | select(. != "refactorist" and . != "technical-writer")' "$FIX_SRC/roles/manifest.json"); do
   rt used "$((NOW - DAY))" "$role" question '' "$role"
 done > "$RT/used/retro.jsonl"
 OLD=$((NOW - 40 * DAY))
-rt used "$OLD" perf-engineer feature >> "$RT/used/retro.jsonl"
+rt used "$OLD" refactorist feature >> "$RT/used/retro.jsonl"
 # a correction is a fresh task (another role or workflow), linked to its first launch by the unit of work
 for u in m1 m2; do
   rt "${u}a" "$((NOW - 2 * DAY))" chore trivial '' '' "$u" > "$RT/${u}a/retro.jsonl"
@@ -505,9 +505,9 @@ done
 run "$R" propose --root "$RT"
 check '6: propose with route records exits 0' "$RC" 0
 has '6: a role last routed before the window is a prune candidate' "$OUT" \
-  "prune candidate: role perf-engineer unused for >= 30 days (last routed $(day "$OLD")); retire it or record why it stays"
+  "prune candidate: role refactorist unused for >= 30 days (last routed $(day "$OLD")); retire it or record why it stays"
 has '6: a role never routed in a covered window is a prune candidate' "$OUT" \
-  'prune candidate: role ui-qa unused for >= 30 days (never routed in the log); retire it or record why it stays'
+  'prune candidate: role technical-writer unused for >= 30 days (never routed in the log); retire it or record why it stays'
 lacks '6: a role routed inside the window is not a candidate' "$OUT" 'role chore unused'
 has '6: the same re-route in two units of work is a misroute candidate' "$OUT" \
   'misroute candidate: none/chore -> build-test-review/senior-fullstack in 2 units of work (m1, m2); check the selection kind or the routing rule that sent it first'
