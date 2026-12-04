@@ -12,14 +12,16 @@
 #       $FM_HOME/data/retro/misc.jsonl). FM_HOME defaults to $HOME/.firstmate. Refused
 #       inside a git work tree unless the file is git-ignored. A `route` record (one per
 #       worker launch, workflow or not) needs --role, a role of roles/manifest.json, and
-#       --detail '{"kind": K}', a kind of workflows/selection.json.
+#       --detail '{"kind": K, "work": W}': K a kind of workflows/selection.json, W the id
+#       that links every launch of one piece of work, across fresh task ids.
 #   fm-retro report [--root <data dir>] [--workflow W] [--since <epoch>]
 #       Plain-text numbers over every <root>/*/retro.jsonl: rounds-to-pass, escalation,
 #       noise, gates, recurring finding classes, layers, severities.
 #   fm-retro propose [--root <data dir>] [--min-cases 2] [--workflow W] [--unused-days 30]
 #       Proposals (prose) from the log, plus the route prune candidates: roles no record
-#       names within --unused-days (only when the route records span that window) and the
-#       same re-route seen in --min-cases tasks. Writes nothing.
+#       names within --unused-days (only in an unfiltered view whose route records span
+#       that window) and the same re-route seen in --min-cases units of work, or a line
+#       saying why none is named. Writes nothing.
 #   fm-retro eval patterns [--file <patterns.json>] [--config-root <dir>]
 #       Check that the roles and workflows still carry the protection each recorded
 #       failure pattern needs. Exit 1 when any pattern fails.
@@ -97,8 +99,9 @@ cmd_record() {
     [ -n "$role" ] || die '--role is required for a route record'
     jq -e --arg r "$role" '.roles | has($r)' "$CONFIG_ROOT/roles/manifest.json" >/dev/null 2>&1 \
       || die "--role must name a role of roles/manifest.json, not: $role"
-    jq -e --slurpfile s "$CONFIG_ROOT/workflows/selection.json" '.kind as $k | ($k | type == "string") and ($s[0].kinds | has($k))' \
-      <<<"$detail" >/dev/null 2>&1 || die 'a route record needs --detail with "kind", a kind of workflows/selection.json'
+    jq -e --slurpfile s "$CONFIG_ROOT/workflows/selection.json" '.kind as $k | ($k | type == "string") and ($s[0].kinds | has($k))
+      and (.work | type == "string" and test("\\S"))' <<<"$detail" >/dev/null 2>&1 \
+      || die 'a route record needs --detail with "kind", a kind of workflows/selection.json, and "work", the id that links every launch of one piece of work'
   fi
   if [ "$event" = fast-check-adjudication ]; then
     jq -e --arg c "$commit" '
@@ -284,7 +287,8 @@ JQ_PROPOSE=$(cat <<'JQ'
         | "round-cap candidate: round caps recur on loop \(.[0] | dget("loop") // "unknown") (tasks \(map(.task) | unique | join(", "))): look at the classes that kept returning (see recurring classes) and at whether the plan step is missing" ] )
   + ( [$all[] | select(.event == "route" and (.ts | type == "number"))] as $rt
       | now as $now | ($now - $days * 86400) as $from | ($rt | map(.ts) | min) as $oldest
-      | if ($rt | length) == 0 then ["prune: unused roles not assessed: no route records yet"]
+      | if $wf != "" then ["prune: unused roles not assessed: the view is filtered to workflow \($wf); run propose without --workflow"]
+        elif ($rt | length) == 0 then ["prune: unused roles not assessed: no route records yet"]
         elif $oldest > $from then
           ["prune: unused roles not assessed: the route records cover \((($now - $oldest) / 86400) | floor) of the \($days) days asked (oldest \($oldest | todate[0:10]))"]
         else [ $roles[] as $r | select(any($all[]; .role == $r and (.ts // 0) >= $from) | not)
@@ -292,14 +296,20 @@ JQ_PROPOSE=$(cat <<'JQ'
           | "prune candidate: role \($r) unused for >= \($days) days ("
             + (if $last == null then "never routed in the log" else "last routed \($last | todate[0:10])" end) + "); retire it or record why it stays" ]
         end )
-  # a misroute: the next launch of a task changed workflow, or gave the same step another role
-  + ( [ $all | map(select(.event == "route" and (._misc | not))) | group_by(.task)[] | sort_by(._i) | . as $rs
-        | range(1; length) as $j | $rs[$j - 1] as $a | $rs[$j] as $b
-        | select(($a.workflow // "none") != ($b.workflow // "none") or (($a.step // "") == ($b.step // "") and $a.role != $b.role))
-        | {task: $b.task, from: "\($a.workflow // "none")/\($a.role)", to: "\($b.workflow // "none")/\($b.role)"} ]
-      | group_by([.from, .to]) | map(select((map(.task) | unique | length) >= $min))
-      | map((map(.task) | unique) as $t
-        | "misroute candidate: \(.[0].from) -> \(.[0].to) in \($t | length) tasks (\($t | join(", "))); check the selection kind or the routing rule that sent it first") )
+  # a misroute: within one piece of work (detail.work links its launches across fresh task ids), the next
+  # launch changed workflow, or gave the same step another role
+  + ( [$all[] | select(.event == "route" and (._misc | not))] as $rt
+      | [ $rt | group_by(dget("work") // .task)[] | sort_by(.ts // 0, ._i) | . as $rs
+          | range(1; length) as $j | $rs[$j - 1] as $a | $rs[$j] as $b
+          | select(($a.workflow // "none") != ($b.workflow // "none") or (($a.step // "") == ($b.step // "") and $a.role != $b.role))
+          | {work: ($b | dget("work") // .task), from: "\($a.workflow // "none")/\($a.role)", to: "\($b.workflow // "none")/\($b.role)"} ] as $re
+      | ($re | group_by([.from, .to]) | map(select((map(.work) | unique | length) >= $min))) as $cand
+      | if ($rt | length) == 0 then ["misroute: not assessed: no route records yet"]
+        elif ($cand | length) == 0 then
+          ["misroute: no re-route recurs in >= \($min) units of work (\($re | length) re-route(s) over \($rt | map(dget("work") // .task) | unique | length) unit(s) of work)"]
+        else $cand | map((map(.work) | unique) as $u
+          | "misroute candidate: \(.[0].from) -> \(.[0].to) in \($u | length) units of work (\($u | join(", "))); check the selection kind or the routing rule that sent it first")
+        end )
   + [ "prune: list rules with zero hits over the window in the PR description" ]
 | .[]
 JQ
@@ -361,7 +371,7 @@ cmd_propose() {
   load_records "$ROOT" "$WF" "$SINCE"
   local roles
   roles=$(jq -c '.roles | keys' "$CONFIG_ROOT/roles/manifest.json") || die "cannot read $CONFIG_ROOT/roles/manifest.json"
-  printf '%s' "$RECORDS" | jq -r --argjson min "$MIN" --argjson days "$UNUSED" --argjson roles "$roles" "$JQ_LIB$JQ_PROPOSE"
+  printf '%s' "$RECORDS" | jq -r --argjson min "$MIN" --argjson days "$UNUSED" --argjson roles "$roles" --arg wf "$WF" "$JQ_LIB$JQ_PROPOSE"
 }
 
 # ---------------------------------------------------------------- eval patterns

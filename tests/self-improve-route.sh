@@ -16,12 +16,13 @@ FM_FROZEN_GIT=$(command -v git) FM_FROZEN_JQ=$(command -v jq)
 export FM_FROZEN_GIT FM_FROZEN_JQ
 mkdir -p "$D" "$T/reports" "$T/prs"
 
-# The trusted firstmate-config stand-in: the real authority and checker, ordinary and
-# protected files. FORGE is the fake remote a PR branch is pushed to; nothing is merged.
+# The trusted firstmate-config stand-in: the real authority, checker and review rules, ordinary
+# and protected files. FORGE is the fake remote a PR branch is pushed to; nothing is merged.
 CFG="$T/trusted"
 mkdir -p "$CFG/firstmate" "$CFG/bin" "$CFG/roles/qa"
 cp "$FIX_SRC/firstmate/frozen-core.json" "$CFG/firstmate/frozen-core.json"
 cp "$FIX_SRC/bin/fm-frozen-core" "$CFG/bin/fm-frozen-core"
+cp "$FIX_SRC/REVIEW.md" "$CFG/REVIEW.md"
 printf 'qa role\n' > "$CFG/roles/qa/ROLE.md"
 printf 'engine\n' > "$CFG/bin/fm-workflow"
 printf 'readme\n' > "$CFG/README.md"
@@ -36,9 +37,9 @@ run() { OUT=$("$@" 2>&1); RC=$?; }
 o() { printf '%s' "$OUT" | jq -r "$1" 2>/dev/null; }
 dec() { o ".decisions[] | select(.id == \"$1\") | $2"; }
 route() { run "$ROUTE" route --report "$1" --repo "$CFG" --target "$TARGET" --root "$D"; }
-# mkreport <file> <proposals json array> [extra prose]: an improver report ending in its proposals block
+# mkreport <file> <proposals json array> [extra prose] [status]: an improver report ending in its proposals block
 mkreport() {
-  { printf 'status: done\nNothing was applied: proposals only.\n\n2. Proposals\n'
+  { printf 'status: %s\nNothing was applied: proposals only.\n\n2. Proposals\n' "${4:-done}"
     printf '%s' "$2" | jq -r '.[] | "[\(.id // "PROP-?")] class \(.class // "?")"'
     [ -z "${3:-}" ] || printf '%s\n' "$3"
     printf '\n```proposals\n'
@@ -72,6 +73,24 @@ run "$ROUTE" route --report "$T/reports/ok.md" --repo "$CFG" --target 0000000000
 check '1: a target commit that is absent is unknown' "$RC" 2
 run "$ROUTE" route --report "$T/reports/ok.md" --repo "$CFG" --target main --root "$D"
 check '1: a target that is not a full SHA is unknown' "$RC" 2
+# only a done improver report authorizes routing (REV-2)
+for s in change-direction blocked; do
+  mkreport "$T/reports/status-$s.md" "[$P1]" '' "$s"
+  route "$T/reports/status-$s.md"
+  check "1: a status: $s improver report is unknown (exit 2)" "$RC" 2
+  has "1: ... named" "$OUT" "only a status: done report is routed"
+done
+printf 'Proposals follow.\n\n```proposals\n{"proposals": []}\n```\n' > "$T/reports/nostatus.md"
+route "$T/reports/nostatus.md"
+check '1: a report without its status line is unknown' "$RC" 2
+# without the trusted risk tiers nothing can be cleared (REV-1)
+git clone -q "$CFG" "$T/notiers"
+git -C "$T/notiers" rm -q REVIEW.md && git -C "$T/notiers" commit -qm 'no review rules'
+NOTIERS=$(git -C "$T/notiers" rev-parse HEAD)
+git -C "$CFG" fetch -q "$T/notiers" main
+run "$ROUTE" route --report "$T/reports/ok.md" --repo "$CFG" --target "$NOTIERS" --root "$D"
+check '1: a target without REVIEW.md risk tiers is unknown' "$RC" 2
+has '1: ... named' "$OUT" 'REVIEW.md'
 
 # --- 2. per-proposal decisions --------------------------------------------------------------
 before_repo=$(find "$CFG/.git" -type f -exec cksum {} + | sort)
@@ -91,14 +110,20 @@ PROPS="[$(prop PROP-1 c-open feature '["README.md","docs/new.md"]'),
   $(prop PROP-13 c-bogus-kind nonsense '["README.md"]'),
   $(prop PROP-14 c-open feature '["docs/new.md","README.md"]'),
   {\"id\":\"PROP-15\",\"class\":\"c-malformed\",\"kind\":\"feature\",\"scope\":[\"README.md\"],\"evidence\":[\"p1\",\"p2\"],\"tenthMan\":[\"survive\",\"survive\",\"survive\"]},
-  $(prop PROP-16 c-nonascii feature '["docs/caf\u00e9.md"]')]"
-mkreport "$T/reports/mixed.md" "$PROPS" '[PROP-17] class c-not-in-block'
+  $(prop PROP-16 c-nonascii feature '["docs/caf\u00e9.md"]'),
+  $(prop PROP-17 c-judge feature '["roles/tenth-man/ROLE.md"]'),
+  $(prop PROP-18 c-install feature '["install.sh"]'),
+  $(prop PROP-19 c-select feature '["workflows/selection.json"]'),
+  $(prop PROP-20 c-policy feature '["firstmate/policy/8-workflows.md"]'),
+  $(prop PROP-21 c-launcher feature '["docs/x.md","bin/fm"]'),
+  $(prop PROP-22 c-decision decision '["docs/decision.md"]')]"
+mkreport "$T/reports/mixed.md" "$PROPS" '[PROP-99] class c-not-in-block'
 route "$T/reports/mixed.md"
 check '2: a parsed report exits 0' "$RC" 0
 check '2: a prose proposal missing from the block makes the coverage incomplete' "$(o .status)" incomplete
-check '2: ... and is named' "$(o '.coverage.uncovered | join(",")')" PROP-17
+check '2: ... and is named' "$(o '.coverage.uncovered | join(",")')" PROP-99
 check '2: every block proposal has exactly one decision' "$(o '[.decisions[].id] | join(",")')" \
-  'PROP-1,PROP-2,PROP-3,PROP-4,PROP-5,PROP-6,PROP-7,PROP-8,PROP-9,PROP-10,PROP-11,PROP-12,PROP-13,PROP-14,PROP-15,PROP-16'
+  'PROP-1,PROP-2,PROP-3,PROP-4,PROP-5,PROP-6,PROP-7,PROP-8,PROP-9,PROP-10,PROP-11,PROP-12,PROP-13,PROP-14,PROP-15,PROP-16,PROP-17,PROP-18,PROP-19,PROP-20,PROP-21,PROP-22'
 check '2: an unprotected, challenged proposal opens a workflow task' "$(dec PROP-1 '[.action, .workflow, .delivery] | join(" ")')" 'open build-test-review direct-pr'
 has '2: ... whose brief carries the change' "$(dec PROP-1 .brief)" 'Add a line to README.md, docs/new.md for c-open.'
 has '2: ... and stops at the PR' "$(dec PROP-1 .brief)" 'never merge'
@@ -120,7 +145,16 @@ has '2: a kind that runs no workflow stays a report' "$(dec PROP-12 '[.action, .
 check '2: an unknown kind stays a report' "$(dec PROP-13 .action)" report
 check '2: the same class, kind and scope in one block is a duplicate' "$(dec PROP-14 '[.action, .task] | join(" ")')" "duplicate $(dec PROP-1 .task)"
 has '2: a proposal without its change is malformed' "$(dec PROP-15 '[.action, .reason] | join(" ")')" 'report malformed proposal'
-check '2: the summary counts each action' "$(o '.summary | [.open, .report, .rejected, .duplicate] | join(" ")')" '1 13 1 1'
+# REV-1: surfaces the trusted REVIEW.md places in its high or medium tier stay reports, even with clear paths
+for id in PROP-17 PROP-18 PROP-19 PROP-20 PROP-21; do
+  check "2: $id (gate, army or install surface) stays a report" "$(dec "$id" '[.action, .classification] | join(" ")')" 'report automation-surface'
+done
+check '2: ... naming the tier paths only' "$(dec PROP-21 '.protected_paths | join(",")')" bin/fm
+has '2: ... and why' "$(dec PROP-17 .reason)" 'R-13'
+# REV-4: a kind whose workflow cannot commit and deliver never opens
+check '2: a kind whose workflow has no delivery stays a report' "$(dec PROP-22 '[.action, .workflow // "-"] | join(" ")')" 'report -'
+has '2: ... named' "$(dec PROP-22 .reason)" 'research-decide cannot end in a PR'
+check '2: the summary counts each action' "$(o '.summary | [.open, .report, .rejected, .duplicate] | join(" ")')" '1 19 1 1'
 check '2: routing wrote nothing to the trusted repository' "$(find "$CFG/.git" -type f -exec cksum {} + | sort)" "$before_repo"
 check '2: routing wrote nothing to the data root' "$(find "$D" | sort)" "$before_data"
 mkdir -p "$D/$(dec PROP-1 .task)"
@@ -132,7 +166,8 @@ rmdir "$D/$(dec PROP-1 .task)"
 { printf 'status: done\n[PROP-1] class stale-verdict-after-fix\n\n'
   awk '$0 == "```proposals" {p = 1} p {print} /^```$/ && p {exit}' "$FIX_SRC/roles/improver/ROLE.md"; } > "$T/reports/example.md"
 route "$T/reports/example.md"
-check '2: the proposals example in roles/improver/ROLE.md routes' "$RC $(o .status) $(dec PROP-1 .action)" '0 complete open'
+check '2: the proposals example in roles/improver/ROLE.md routes (a role body stays a report)' \
+  "$RC $(o .status) $(dec PROP-1 '[.action, .classification] | join(" ")')" '0 complete report automation-surface'
 
 # --- 3. check-head: the delivered diff, judged by the target's own checker ------------------
 git clone -q "$FORGE" "$T/probe"
@@ -142,12 +177,19 @@ OK_HEAD=$(git -C "$T/probe" rev-parse HEAD)
 printf 'edited\n' > "$T/probe/bin/fm-workflow"
 git -C "$T/probe" commit -qam 'protected edit'
 BAD_HEAD=$(git -C "$T/probe" rev-parse HEAD)
-git -C "$CFG" fetch -q "$T/probe" main
+git -C "$T/probe" checkout -q -b tier "$OK_HEAD"
+printf 'edited\n' >> "$T/probe/roles/qa/ROLE.md"
+git -C "$T/probe" commit -qam 'role body edit'
+TIER_HEAD=$(git -C "$T/probe" rev-parse HEAD)
+git -C "$CFG" fetch -q "$T/probe" main tier
 run "$ROUTE" check-head --repo "$CFG" --target "$TARGET" --head "$OK_HEAD"
 check '3: an ordinary head is clear (exit 0)' "$RC" 0
 run "$ROUTE" check-head --repo "$CFG" --target "$TARGET" --head "$BAD_HEAD"
 check '3: a head touching the frozen core is protected (exit 1)' "$RC" 1
 has '3: ... with the trusted checker output' "$OUT" '"protected_paths":["bin/fm-workflow"]'
+run "$ROUTE" check-head --repo "$CFG" --target "$TARGET" --head "$TIER_HEAD"
+check '3: a head drifting into a gate, army or install surface is not deliverable (exit 1)' "$RC" 1
+check '3: ... named with its tier paths' "$(o '[.status, (.protected_paths | join(","))] | join(" ")')" 'automation-surface roles/qa/ROLE.md'
 run "$ROUTE" check-head --repo "$CFG" --target "$TARGET" --head 1111111111111111111111111111111111111111
 check '3: an unavailable head is unknown (exit 2)' "$RC" 2
 
@@ -170,8 +212,8 @@ improver_double() { # <propose output> <report file>
     | while IFS="$(printf '\t')" read -r id c ev; do
         id=${id#[}; id=${id%]}
         case $c in
-          boundary-skipped) s='["roles/qa/ROLE.md"]'; t='["survive","refute","survive"]' ;;
-          docs-drift) s='["README.md"]'; t='["survive","survive","survive"]' ;;
+          boundary-skipped) s='["skills/boundary-notes/SKILL.md"]'; t='["survive","refute","survive"]' ;;
+          docs-drift) s='["docs/checks.md"]'; t='["survive","survive","survive"]' ;;
           *) s='["bin/fm-workflow"]'; t='["survive","survive","survive"]' ;;
         esac
         tasks=$(printf '%s' "$ev" | sed 's/^[^(]*(\([^)]*\)).*/\1/; s/, /","/g')
@@ -199,13 +241,13 @@ captain_open() { # <decision json>
   while [ "$(jq -r .status "$st")" = running ] && [ "$(jq -r .current "$st")" != deliver ]; do
     step=$(jq -r .current "$st"); role=$(jq -r '.definition.roles[.definition.steps[.current].role]' "$st")
     "$RETRO" record --event route --task "$task" --workflow "$wf" --step "$step" --run 1 --role "$role" \
-      --detail "$(jq -nc --arg k "$kind" --arg p "$(printf '%s' "$d" | jq -r .id)" '{kind: $k, proposal: $p}')" >/dev/null || return 1
+      --detail "$(jq -nc --arg k "$kind" --arg w "$task" --arg p "$(printf '%s' "$d" | jq -r .id)" '{kind: $k, work: $w, proposal: $p}')" >/dev/null || return 1
     f="$T/reports/$task-$step.md"
     case $step in
       implement)
-        for p in $(printf '%s' "$d" | jq -r '.scope[]'); do printf 'ring edit\n' >> "$T/work-$task/$p"; done
+        for p in $(printf '%s' "$d" | jq -r '.scope[]'); do mkdir -p "$(dirname "$T/work-$task/$p")"; printf 'ring edit\n' >> "$T/work-$task/$p"; done
         [ "$(printf '%s' "$d" | jq -r .class)" != docs-drift ] || printf 'drift\n' >> "$T/work-$task/bin/fm-workflow"
-        git -C "$T/work-$task" commit -qam "$(printf '%s' "$d" | jq -r .class)"
+        git -C "$T/work-$task" add -A && git -C "$T/work-$task" commit -qm "$(printf '%s' "$d" | jq -r .class)"
         base=$(git -C "$T/work-$task" rev-parse main); head=$(git -C "$T/work-$task" rev-parse HEAD)
         { printf 'Done.\n\n```result\n'
           jq -n --arg b "$base" --arg c "$head" '{status: "done", base: $b, commit: $c, evidence: [{command: "bash tests/x.sh", observed: "PASS"}], answers: [], unverified: []}'

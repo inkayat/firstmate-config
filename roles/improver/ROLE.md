@@ -85,7 +85,7 @@ First line exactly `status: done`, `status: blocked` or `status: change-directio
 6. Helpers: which ran, why, read-only, returned.
 7. Unverified.
 
-When the brief authorizes shipping, the change is on its own branch via the PR path the brief names, never merged, and the report ENDS with exactly one `result` block, nothing after the closing fence. Without that authorization the report says in one plain sentence that nothing was applied (proposals only) and ENDS with exactly one `proposals` block, nothing after the closing fence: a JSON object whose `proposals` array holds every proposal of sections 2 and 3 with its `id`, `class`, `kind`, `scope`, `evidence` (task ids), `tenthMan` (the three helper outcomes, each `survive` or `refute`) and `change` (the exact text or diff). The Captain routes that block (the frozen-core policy's application ring); a missing or malformed block opens nothing.
+When the brief authorizes shipping, the change is on its own branch via the PR path the brief names, never merged, and the report ENDS with exactly one `result` block, nothing after the closing fence. Without that authorization the report says in one plain sentence that nothing was applied (proposals only) and ENDS with exactly one `proposals` block, nothing after the closing fence: a JSON object whose `proposals` array holds every proposal of sections 2 and 3 with its `id`, `class`, `kind`, `scope`, `evidence` (task ids), `tenthMan` (the three helper outcomes, each `survive` or `refute`) and `change` (the exact text or diff). The Captain routes that block (the frozen-core policy's application ring) only from a `status: done` report; a blocked or change-direction report, or a missing or malformed block, opens nothing.
 
 ```result
 {

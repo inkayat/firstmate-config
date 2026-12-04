@@ -464,8 +464,9 @@ the start in observe mode are the improver's checklist, not tooling.
 `propose` turns those records into unused-role and misroute prune candidates.
 [`bin/fm-self-improve-route`](bin/fm-self-improve-route) routes the improver's
 surviving proposals (the [application ring](firstmate/self-improvement/README.md#application-ring)):
-a challenged proposal with clear scope opens a normal workflow task that stops
-at a PR ready for review; protected or unknown scope stays a report.
+a challenged proposal whose scope is clear of the frozen core and of every
+high or medium tier surface of `REVIEW.md` opens a normal workflow task that
+commits and stops at a PR ready for review; anything else stays a report.
 [`REVIEW.md`](REVIEW.md) holds this repository's diff-triggered
 checklist, read from the base branch by the risk classifier, QA and reviewer.
 The [frozen-core policy](firstmate/self-improvement/README.md) defines which

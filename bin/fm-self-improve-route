@@ -4,7 +4,8 @@
 # report and decides, per proposal, whether the Captain opens a normal workflow task that stops
 # at a PR ready for human review, or the proposal stays a report. It writes nothing outside a
 # private temporary probe: no task, no record, no object in the trusted repository. It never
-# merges, reverts, approves or admits anything; frozen-core and unknown scope stay reports.
+# merges, reverts, approves or admits anything; frozen-core, unknown and automation-surface
+# scope stays a report, and so does every proposal of a report whose status is not done.
 #
 # Usage:
 #   fm-self-improve-route route --report <improver report> --repo <trusted firstmate-config>
@@ -13,16 +14,19 @@
 #       the block), coverage, summary and one decision per block proposal: open (task id,
 #       workflow, brief), report (with the reason and the trusted classification), rejected
 #       (two or more of three tenth-man refutations) or duplicate (the task already exists).
-#       Exit 0 when the report was read; 2 (unknown, nothing opens) otherwise.
+#       Exit 0 when a status: done report was read; 2 (unknown, nothing opens) otherwise.
 #   fm-self-improve-route check-head --repo <trusted firstmate-config> --target <SHA> --head <SHA>
 #       Before a ring task is delivered: the trusted checker on target..head, passed through
-#       (0 clear, 1 protected, 2 unknown). Only exit 0 may become a PR.
+#       (0 clear, 1 protected, 2 unknown), then the same tier rule as route (1). Only exit 0
+#       may become a PR.
 #
 # Both run the TARGET's own bin/fm-frozen-core blob, never a working-copy or head file, with
 # the trusted absolute FM_FROZEN_GIT (default /usr/bin/git) and FM_FROZEN_JQ executables.
 # Proposal scope is classified by that checker on a synthetic probe commit that adds or changes
 # each scope path on top of the target, built in a temporary repository borrowing the trusted
-# objects read-only. Runs under bash 3.2.
+# objects read-only. A path the checker clears is still an automation surface when the TARGET's
+# REVIEW.md places it in its high or medium risk tier (the gates, the army, installation): paths
+# cannot rule out an R-13 change there, so a human directs it. Runs under bash 3.2.
 set -u
 
 self=${BASH_SOURCE[0]}
@@ -72,6 +76,30 @@ run_checker() { # <repo> <head>: prints the checker output; returns its exit sta
   FM_FROZEN_GIT="$GIT" FM_FROZEN_JQ="$JQ" /bin/bash -p -s -- touched "$target" "$2" --repo "$1" <<<"$CHECKER"
 }
 
+TIERS=''
+load_tiers() { # the target REVIEW.md high and medium tier surfaces, as lowercase glob patterns
+  local entry regular
+  entry=$(git_binary -C "$repo" ls-tree --full-tree "$target" -- REVIEW.md) || unknown 'cannot read the target tree'
+  regular='^100(644|755) blob ([0-9a-f]{40})'$'\t''REVIEW\.md$'
+  [[ $entry =~ $regular ]] || unknown 'the target has no regular REVIEW.md, so its risk tiers cannot be read'
+  TIERS=$(git_binary -C "$repo" cat-file blob "${BASH_REMATCH[2]}" \
+    | awk '/^## / { sec = ($0 == "## Risk tiers here") } sec && /^- (high|medium):/' \
+    | grep -oE '`[^`]+`' | tr -d '`' | tr 'A-Z' 'a-z')
+  [ -n "$TIERS" ] || unknown 'the target REVIEW.md names no high or medium tier surface'
+}
+tier_paths() { # paths on stdin, one per line: prints each path a high or medium tier pattern covers
+  local p lp pat
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    lp=$(printf '%s' "$p" | tr 'A-Z' 'a-z')
+    while IFS= read -r pat; do
+      # shellcheck disable=SC2254 # the tier token is a glob pattern
+      case $lp in $pat) printf '%s\n' "$p"; break ;; esac
+    done <<<"$TIERS"
+  done
+}
+TIER_REASON='the scope reaches surfaces the trusted REVIEW.md places in its high or medium tier (the gates, the army, installation): paths cannot rule out an R-13 automation change there, so a human directs it'
+
 cmd_check_head() {
   local head=''
   while [ "$#" -gt 0 ]; do
@@ -83,10 +111,21 @@ cmd_check_head() {
   trusted_tools || unknown 'trusted absolute Git and jq executables required'
   [[ $target =~ $SHA_RE && $head =~ $SHA_RE ]] || unknown 'target and head must be full lowercase commit SHAs'
   load_checker
-  local rc=0
+  load_tiers
+  local rc=0 base hits
   run_checker "$repo" "$head" || rc=$?
   [ "$rc" -le 2 ] || rc=2
-  exit "$rc"
+  [ "$rc" -eq 0 ] || exit "$rc"
+  base=$(git_binary -C "$repo" merge-base "$target" "$head") || unknown 'cannot establish a merge base'
+  hits=$(git_binary -C "$repo" diff-tree -r --name-only --no-renames --no-commit-id "$base" "$head" | tier_paths) \
+    || unknown 'cannot list the delivered paths'
+  [ -z "$hits" ] || {
+    "$JQ" -cn --arg h "$hits" --arg why "$TIER_REASON" --arg target "$target" --arg head "$head" \
+      '{status: "automation-surface", protected: true, protected_paths: ($h | split("\n") | map(select(length > 0))),
+        reason: $why, target_sha: $target, head_sha: $head}'
+    exit 1
+  }
+  exit 0
 }
 
 # The last fenced block, tagged proposals, and nothing after it (the role contract).
@@ -118,7 +157,7 @@ if type != "object" then "not an object" else
      else "tenthMan must list survive or refute verdicts" end) ] | join("; ")
 end'
 
-# classify_scope <scope json>: sets CLS (clear|protected|unknown), CLS_REASON and CLS_OUT (checker JSON or null)
+# classify_scope <scope json>: sets CLS (clear|protected|automation-surface|unknown), CLS_REASON and CLS_OUT (checker JSON or null)
 classify_scope() {
   local scope=$1 bad path blob tree head out rc
   CLS=unknown CLS_REASON='' CLS_OUT=null
@@ -142,7 +181,12 @@ classify_scope() {
   rc=0
   out=$(run_checker "$TMP/probe.git" "$head") || rc=$?
   case $rc in
-    0) CLS=clear ;;
+    0) local hits
+       hits=$("$JQ" -r '.[]' <<<"$scope" | tier_paths)
+       if [ -z "$hits" ]; then CLS=clear; else
+         CLS=automation-surface CLS_REASON=$TIER_REASON
+         CLS_OUT=$("$JQ" -Rsc '{status: "automation-surface", protected_paths: (split("\n") | map(select(length > 0)))}' <<<"$hits")
+       fi ;;
     1) CLS=protected; CLS_OUT=$out; CLS_REASON='the scope reaches the frozen core' ;;
     *) CLS_OUT=$("$JQ" -c . <<<"$out" 2>/dev/null) || CLS_OUT=null
        CLS_REASON="the trusted checker could not clear the scope: $("$JQ" -r '.reason // empty' <<<"$CLS_OUT" 2>/dev/null)" ;;
@@ -160,6 +204,10 @@ cmd_route() {
   trusted_tools || unknown 'trusted absolute Git and jq executables required'
   [[ $target =~ $SHA_RE ]] || unknown 'the target must be a full lowercase commit SHA'
   [ -f "$report" ] && [ -r "$report" ] || unknown "no readable report: $report"
+  # only a finished improver run authorizes routing; blocked and change-direction reports stop here
+  local first
+  first=$(awk 'NF { sub(/\r$/, ""); sub(/[ \t]+$/, ""); print; exit }' "$report")
+  [ "$first" = 'status: done' ] || unknown "the improver report starts with \"${first:0:80}\"; only a status: done report is routed"
   local parsed status start block
   parsed=$(awk "$AWK_BLOCK" "$report") || unknown 'cannot read the report'
   status=$(printf '%s\n' "$parsed" | head -1)
@@ -169,6 +217,7 @@ cmd_route() {
   "$JQ" -e 'type == "object" and (.proposals | type == "array")' <<<"$block" >/dev/null 2>&1 \
     || unknown 'the proposals block must be a JSON object with a proposals array'
   load_checker
+  load_tiers
 
   TMP=$(mktemp -d "${TMPDIR:-/tmp}/fm-self-improve-route.XXXXXX") || unknown 'cannot create the probe directory'
   trap 'rm -rf -- "$TMP"' EXIT
@@ -217,13 +266,17 @@ cmd_route() {
           if [ -z "$wf" ]; then
             d=$("$JQ" -c --arg why "$(printf '%s\n' "$sel" | head -1)" \
               '. + {action: "report", classification: "clear", reason: "kind \(.kind) runs no workflow: \($why)"}' <<<"$d")
+          elif ! "$SELF_ROOT/bin/fm-workflow" show "$wf" 2>/dev/null \
+              | "$JQ" -e '([.steps[] | select(.commits == true)] | length > 0) and ([.steps[] | select(.kind == "deliver")] | length > 0)' >/dev/null 2>&1; then
+            d=$("$JQ" -c --arg wf "$wf" \
+              '. + {action: "report", classification: "clear", reason: "kind \(.kind) resolves to workflow \($wf), and workflow \($wf) cannot end in a PR: it has no committing step and no delivery step"}' <<<"$d")
           else
             d=$("$JQ" -c --arg wf "$wf" --arg target "$target" --arg report "$report" --argjson p "$p" --argjson r "$refutes" '
               . + {action: "open", classification: "clear", workflow: $wf, delivery: "direct-pr",
                    brief: ("Self-improvement proposal \($p.id) (class \($p.class)) from the improver report \($report), routed against the trusted target \($target). "
                      + "Change: \($p.change) Scope: \($p.scope | join(", ")). Evidence: tasks \($p.evidence | unique | join(", ")); \($r) of 3 tenth-man helpers refuted it. "
                      + "Make exactly this change within this scope. Delivery is direct-PR and stops at a PR ready for human review: never merge, approve or revert. "
-                     + "Before delivery the Captain runs fm-self-improve-route check-head; a head that touches a frozen-core path is not delivered and becomes a report.")}' <<<"$d")
+                     + "Before delivery the Captain runs fm-self-improve-route check-head; a head that touches a frozen-core path or a high or medium tier surface of REVIEW.md is not delivered and becomes a report.")}' <<<"$d")
           fi
         fi
       fi
