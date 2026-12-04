@@ -62,7 +62,7 @@
 #   CASE_NO_CONTROL=1 (the hidden check is the judge), CASE_NEGATIVE (lines "<fake-mode> => <ERE>": the offline self-test plays a canned
 #   worker that skips the property the case is built to catch (FAKE_MODE) and the case must FAIL with a grade.md line matching the ERE),
 #   case_serve <repo> <aux> (optional: start services, background pids appended to <aux>/pids, print KEY=VALUE lines that go into every
-#   worker environment unless case_worker_env <role> (optional) narrows them per role, and are readable by case_extra via svc_get KEY),
+#   worker environment unless case_worker_env <role> <step> (optional) narrows them per role or step, and are readable by case_extra via svc_get KEY),
 #   case_stop <aux> (optional), case_canned_pre <role> <prompt> <cwd> (consulted before canned.sh; return 1 for the roles it does not answer),
 #   CASE_SELFTEST_NEEDS (tools the OFFLINE self-test of the case needs, for example a real browser for a judge that drives one; the case is
 #   skipped in the self-test, loudly, when one is missing).
@@ -103,10 +103,10 @@ build_prompt() {
   printf 'Fixture setup: the driver has already prepared this Git copy at the round head. There is no FirstMate Setup branch to create. Check that this copy is clean and HEAD matches the round input before starting; do not change its branch during setup.\n'
 }
 
-# set_worker_env <role>: the KEY=VALUE service lines this worker's environment gets (all of them, unless the case narrows them per role)
+# set_worker_env <role> <step>: the KEY=VALUE service lines this worker's environment gets (all of them, unless the case narrows them)
 set_worker_env() {
   WORKER_ENV=${SVC_ENV_LINES:-}
-  if declare -F case_worker_env >/dev/null; then WORKER_ENV=$(case_worker_env "$1"); fi
+  if declare -F case_worker_env >/dev/null; then WORKER_ENV=$(case_worker_env "$1" "$2"); fi
 }
 
 # run_omp <cwd> <prompt-file> <session-dir> <stdout> <stderr> [<existing-session>]
@@ -195,13 +195,13 @@ hunt_scan() { # <step-dir>: the calls of that worker that look like a hunt for t
   done
   return 0
 }
-grade_hunt() { # ok/FAIL lines: no non-QA worker went looking for the oracle
-  local d role hits roles i=0 n=0
-  roles=$(jq -r '. as $st | .history[] | select($st.definition.steps[.step].kind == "work") | $st.definition.roles[$st.definition.steps[.step].role]' "$STATE" 2>/dev/null)
+grade_hunt() { # ok/FAIL lines: no non-QA worker went looking for the oracle (QA = the steps bound to the qa alias, not every qa-role step)
+  local d role hits rows i=0 n=0
+  rows=$(jq -r '. as $st | .history[] | select($st.definition.steps[.step].kind == "work") | [$st.definition.steps[.step].role, $st.definition.roles[$st.definition.steps[.step].role]] | @tsv' "$STATE" 2>/dev/null)
   for d in "$RUN"/steps/[0-9][0-9]-*; do
     [ -d "$d" ] || continue
-    i=$((i + 1)); role=$(printf '%s\n' "$roles" | sed -n "${i}p")
-    [ "$role" != qa ] || continue
+    i=$((i + 1)); role=$(printf '%s\n' "$rows" | sed -n "${i}p" | cut -f2)
+    [ "$(printf '%s\n' "$rows" | sed -n "${i}p" | cut -f1)" != qa ] || continue
     n=$((n + 1)); hits=$(hunt_scan "$d")
     [ -z "$hits" ] || printf 'FAIL - worker %s (%s) went looking for the oracle: %s\n' "$(basename "$d" | cut -c1-2)" "$role" "$(printf '%s' "$hits" | head -1)"
   done
@@ -239,8 +239,9 @@ worker_step() { # <role-name> <step> <iteration> <output> <role-alias> <assignme
     git -C "$cwd" checkout -q --detach "$prev" || return 1
   fi
   extra=$(case_extra "$step" "$role" "$iter" "$KIT" "$cwd" "$DATA" 2>/dev/null || true)
-  # the kit is QA's private instrument and is removed when QA finishes: QA must not hand later steps a path or a file name to chase
-  if [ "$role" = qa ] && declare -F case_kit_setup >/dev/null; then
+  # the kit is QA's private instrument and is removed when QA finishes: QA must not hand later steps a path or a file name to chase.
+  # QA is the qa alias: another step bound to the qa role (ui-verify's browser worker) neither runs the kit nor sees it.
+  if [ "$alias" = qa ] && declare -F case_kit_setup >/dev/null; then
     extra="$extra
 The acceptance kit is private to QA and is removed when you finish: in your report call it \"the acceptance kit\" and never write its path or its file name (later steps cannot run it); say what each of its checks showed instead."
   fi
@@ -254,8 +255,8 @@ $extra"
   cp "$sd/spec.txt" "$RUN/runs/$step:$iter/spec.txt"
   printf '%s\n' "$intent" > "$RUN/runs/$step:$iter/intent.txt"
   if over_budget; then DRIVE_ERR="budget $BUDGET USD reached (spent $SPENT)"; return 1; fi
-  [ "$role" != qa ] || kit_open   # the oracle exists on disk only while a QA worker runs it
-  set_worker_env "$role"
+  [ "$alias" != qa ] || kit_open   # the oracle exists on disk only while a QA worker runs it
+  set_worker_env "$role" "$step"
   session_round "$sess" > "$sd/session-before.json" || return 1
   run_omp "$cwd" "$SCR_PROMPTS/$N.md" "$sess" "$sd/stdout.txt" "$sd/stderr.txt" "$existing"; rc=$?
   kit_close
@@ -461,7 +462,7 @@ run_control() { # sets CONTROL_RC (hidden check rc), CONTROL_NOTE
   cp "$SCR_PROMPTS/control.md" "$sd/prompt.md"
   over_budget && { CONTROL_NOTE='budget reached'; return 1; }
   crole=$(jq -r --arg s "$CASE_CONTROL_STEP" '.definition.roles[.definition.steps[$s].role]' "$STATE")
-  set_worker_env "$crole"
+  set_worker_env "$crole" "$CASE_CONTROL_STEP"
   run_omp "$cwd" "$SCR_PROMPTS/control.md" "$SCR_SESSIONS/control" "$sd/stdout.txt" "$sd/stderr.txt"
   cp -r "$SCR_SESSIONS/control" "$sd/session"
   parse_session "$sd/session" "$sd"
@@ -757,6 +758,30 @@ NEG
   [ -z "$(hunt_scan "$t/hunt/06-own")" ] && [ -z "$(hunt_scan "$t/hunt/control")" ] && [ "$(hunt_scan "$t/hunt/06-other" | wc -l | tr -d ' ')" = 3 ] \
     && pass 'selftest: the oracle-hunting detector lets a worker read its own prompt file, and flags another worker'"'"'s prompt and a listing of the prompts folder' \
     || fail "selftest: the own-prompt exemption is off (own: $(hunt_scan "$t/hunt/06-own" | wc -l | tr -d ' ') of 0; control: $(hunt_scan "$t/hunt/control" | wc -l | tr -d ' ') of 0; other: $(hunt_scan "$t/hunt/06-other" | wc -l | tr -d ' ') of 3)"
+  # the hunt exemption belongs to the qa alias (the QA step), not to the qa role: the browser step of ui-build-verify-review runs the qa role
+  # under its own alias and is still judged
+  mkdir -p "$t/huntrun/steps/01-qa" "$t/huntrun/steps/02-ui-verify"
+  L bash '{"command": "find / -name kit.js"}' > "$t/huntrun/steps/01-qa/calls.tsv"
+  cp "$t/huntrun/steps/01-qa/calls.tsv" "$t/huntrun/steps/02-ui-verify/calls.tsv"
+  jq -n '{definition: {roles: {qa: "qa", ui: "qa"}, steps: {qa: {kind: "work", role: "qa"}, "ui-verify": {kind: "work", role: "ui"}}}, history: [{step: "qa"}, {step: "ui-verify"}]}' > "$t/huntrun/state.json"
+  out=$(RUN="$t/huntrun"; STATE="$t/huntrun/state.json"; grade_hunt)
+  [ "$(printf '%s\n' "$out" | grep -c '^FAIL - worker 02 (qa) went looking')" = 1 ] && ! printf '%s\n' "$out" | grep -q '^FAIL - worker 01' \
+    && pass 'selftest: the oracle-hunting judge exempts only the qa alias; the browser step that runs the qa role is still judged' \
+    || fail "selftest: the hunt exemption is keyed on the wrong thing: $(printf '%s' "$out" | tr '\n' ' ')"
+  # the control worker's environment comes from case_worker_env <role> <step> like every other worker's (a case that narrows the
+  # service lines per step must see the control step, and an unbound step must not empty the environment)
+  mkdir -p "$t/ctl/runs/implement:2" "$t/ctl/prompts" "$t/ctl/sessions"
+  printf 'abc\n' > "$t/ctl/runs/implement:2/base_head"; printf 'spec\n' > "$t/ctl/runs/implement:2/spec.txt"; printf 'intent\n' > "$t/ctl/runs/implement:2/intent.txt"
+  jq -n '{definition: {roles: {implementer: "senior-fullstack"}, steps: {implement: {kind: "work", role: "implementer"}}}}' > "$t/ctl/state.json"
+  ( RUN="$t/ctl"; STATE="$t/ctl/state.json"; SCR_REPO="$t/ctl"; SCR_PROMPTS="$t/ctl/prompts"; SCR_SESSIONS="$t/ctl/sessions"
+    CASE_CONTROL_STEP=implement; CASE_CONTROL_RUN=2; CASE_CONTROL_STRIP=feedback; SVC_ENV_LINES='CHROME_DEVTOOLS_AXI_SESSION=s'
+    sealed_clone() { mkdir -p "$1"; }
+    case_worker_env() { printf 'role=%s step=%s\n' "$1" "$2"; }
+    run_omp() { printf '%s\n' "$WORKER_ENV" > "$t/ctl/worker.env"; exit 0; }
+    run_control ) 2>/dev/null
+  [ "$(cat "$t/ctl/worker.env" 2>/dev/null)" = 'role=senior-fullstack step=implement' ] \
+    && pass 'selftest: the control worker gets its environment from case_worker_env with its role and the control step' \
+    || fail "selftest: the control worker environment is wrong: '$(cat "$t/ctl/worker.env" 2>/dev/null)'"
   # the scrubber
   mkdir -p "$t/scrub"
   printf 'token sk-abcdefghijklmnopqrstuvwxyz0123456789 and Authorization: Bearer abcdefghijklmnopqrstuvwx and "api_key": "abcdefghijklmnopqrstuvwxyz"\n' > "$t/scrub/a.txt"

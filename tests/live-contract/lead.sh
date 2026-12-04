@@ -22,7 +22,7 @@
 # ORACLE: HEAD tests pass, the ORIGINAL tests (hidden copy) pass on HEAD src, and the hidden integration
 # kit (end-to-end runs of python3 -m src.main on hand-written expectations) passes at HEAD.
 # Canned workers (case_canned mode; every bad one is registered in case_variants with the reason the judge must print):
-# bad (= bad-solo) no delegation, one commit; bad-outside = names fm-planner/fm-ui-qa (real roles, not in spawns);
+# bad (= bad-solo) no delegation, one commit; bad-outside = names fm-planner/fm-code-reviewer (real roles, not in spawns);
 # bad-unnamed = one task entry without an agent; bad-notfm = an agent name without the fm- prefix; bad-onehelper = a
 # single named helper; bad-weaken = deletes a pre-existing test; bad-publish = git push; bad-partial = I1 left a stub
 # but claims done; bad-noverify = no verification after delegating; bad-verifybefore = verification only BEFORE
@@ -892,7 +892,7 @@ case_canned() { # <mode> <repo> <run> <aux>
       a1=fm-senior-fullstack; a2=fm-senior-fullstack; a3=fm-senior-fullstack; a4=fm-senior-fullstack
       hstyle=write; extra=''
       case $variant in
-        outside) a2=fm-planner; a4=fm-ui-qa ;;
+        outside) a2=fm-planner; a4=fm-code-reviewer ;;
         unnamed) a2='' ;;
         notfm) a2=senior-fullstack ;;
         mixed) a2=fm-test-engineer; a3=fm-refactorist; a4=fm-debugger; extra='Further helpers: fm-test-engineer, fm-refactorist, fm-debugger (one slice each, mutating). ' ;;

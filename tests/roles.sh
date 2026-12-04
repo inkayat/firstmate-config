@@ -159,7 +159,7 @@ inventory() { # <role> -> its autoloadSkills, space separated
     architecture) echo 'api-and-interface-design codebase-design be-ambitious' ;;
     researcher) echo 'source-driven-development be-ambitious' ;;
     debugger) echo 'systematic-debugging' ;;
-    qa|ui-qa|release-engineer|finding-verifier) echo 'verification-before-completion' ;;
+    qa|release-engineer|finding-verifier) echo 'verification-before-completion' ;;
     code-reviewer) echo 'code-review-and-quality ponytail-review karpathy-guidelines' ;;
     security-engineer) echo 'security-and-hardening verification-before-completion' ;;
     improver) echo 'retro' ;;

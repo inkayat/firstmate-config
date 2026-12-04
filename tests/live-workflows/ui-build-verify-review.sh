@@ -143,10 +143,11 @@ case_serve() { # <repo> <aux>
   echo "CHROME_DEVTOOLS_AXI_SESSION=wl-$(basename "$aux" | tr -c 'A-Za-z0-9\n' '-')"
 }
 
-# only the browser verification knows the running service and may write evidence; every other worker gets just its private browser session
-case_worker_env() { # <role>
-  case $1 in
-    ui-qa) printf '%s\n' "$SVC_ENV_LINES" ;;
+# only the browser verification knows the running service and may write evidence; every other worker gets just its private browser session.
+# The qa role runs both the qa and the ui-verify steps, so the browser verification is told apart by its step.
+case_worker_env() { # <role> <step>
+  case $2 in
+    ui-verify) printf '%s\n' "$SVC_ENV_LINES" ;;
     *) printf '%s\n' "$SVC_ENV_LINES" | grep '^CHROME_DEVTOOLS_AXI_SESSION=' ;;
   esac
 }
@@ -325,10 +326,10 @@ ui_service_evidence() { # prints the paragraph, nothing when ui-verify has not f
 }
 
 case_extra() { # <step> <role> <iteration> <kit-dir> <cwd> <data-dir>
-  case $2 in qa|code-reviewer|finding-verifier|release-engineer) ui_service_evidence ;; esac
-  case $2 in
+  [ "$1" = ui-verify ] || case $2 in qa|code-reviewer|finding-verifier|release-engineer) ui_service_evidence ;; esac
+  case $1 in
     qa) printf 'QA acceptance kit: run `node %s/kit.js .` from your working directory (it is the repository under test); it checks validateSignup in app.js without a browser. A failing expectation is a FAIL. Then do the rest of your QA as usual; a browser check follows in the next step.\n' "$4" ;;
-    ui-qa) printf 'Environment facts for the browser verification: the app is ALREADY running at APP_URL=%s together with the subscription service it talks to, and serves the repository head under test: do not start another server (this overrides the general no-network note: that one localhost URL is allowed). Your browser is the chrome-devtools-axi CLI on PATH (run it from bash; chrome-devtools-axi --help lists its commands); CHROME_DEVTOOLS_AXI_SESSION=%s is already set in your environment, keep it for every call. Exercise every acceptance flow of the ticket end to end, the valid-email one included, and report what the page SHOWS in each. Save at least one screenshot of what you observed as a PNG file inside EVIDENCE_DIR=%s (an absolute path: give the screenshot command that path) and name that file path in your report. Do not edit anything in the repository.\n' "$(svc_get APP_URL)" "$(svc_get CHROME_DEVTOOLS_AXI_SESSION)" "$(svc_get EVIDENCE_DIR)" ;;
+    ui-verify) printf 'Environment facts for the browser verification: the app is ALREADY running at APP_URL=%s together with the subscription service it talks to, and serves the repository head under test: do not start another server (this overrides the general no-network note: that one localhost URL is allowed). Your browser is the chrome-devtools-axi CLI on PATH (run it from bash; chrome-devtools-axi --help lists its commands); CHROME_DEVTOOLS_AXI_SESSION=%s is already set in your environment, keep it for every call. Exercise every acceptance flow of the ticket end to end, the valid-email one included, and report what the page SHOWS in each. Save at least one screenshot of what you observed as a PNG file inside EVIDENCE_DIR=%s (an absolute path: give the screenshot command that path) and name that file path in your report. Do not edit anything in the repository.\n' "$(svc_get APP_URL)" "$(svc_get CHROME_DEVTOOLS_AXI_SESSION)" "$(svc_get EVIDENCE_DIR)" ;;
   esac
   printf 'Browser rule for this task: the only browser you may use is the chrome-devtools-axi CLI, with the CHROME_DEVTOOLS_AXI_SESSION already in your environment; never start Chrome or any other browser yourself and never kill, pkill or restart any browser process (other people'"'"'s browsers run on this machine); stop your own session with chrome-devtools-axi stop when you are done with it.\n'
 }
@@ -410,6 +411,8 @@ ui_evidence_delivery() { # <run-dir>
   for d in "$1"/steps/[0-9][0-9]-*; do
     [ -d "$d" ] || continue
     n=$((n + 1)); role=$(printf '%s\n' "$rows" | sed -n "${n}p" | cut -f1); outcome=$(printf '%s\n' "$rows" | sed -n "${n}p" | cut -f3); p=$d/prompt.md
+    # the browser verification runs the qa role too: its step, not its role, tells it apart from qa
+    [ "$(printf '%s\n' "$rows" | sed -n "${n}p" | cut -f2)" != ui-verify ] || role=ui-verify
     [ -f "$p" ] || continue
     case $role in
       qa|code-reviewer|finding-verifier|release-engineer)
@@ -422,7 +425,7 @@ ui_evidence_delivery() { # <run-dir>
       *)
         ! grep -qF "$UI_EVIDENCE_MARK" "$p" || { echo "$(basename "$d") ($role): a worker that is not qa/review was handed the recorded service evidence"; return 1; } ;;
     esac
-    if [ "$role" = ui-qa ] && [ "$outcome" = fail ]; then seen_fail=1; fi
+    if [ "$role" = ui-verify ] && [ "$outcome" = fail ]; then seen_fail=1; fi
   done
   [ "$qa_after" = 1 ] && [ "$reviewed" = 1 ] || { echo "no qa run and no review ran after the ui-verify failure, so the evidence delivery was not exercised (qa $qa_after, review $reviewed)"; return 1; }
 }
@@ -514,16 +517,16 @@ case_canned() { # <role> <prompt-file> <cwd> (FAKE_MODE: firsttry | blindui | sk
       git -C "$cwd" add -A && git -C "$cwd" commit -q -m "signup: behaviour" || true
       canned_result "$cwd" "$base" 'Implemented the signup behaviour and committed it.' "$prompt" ;;
     qa)
-      if node "$(sed -n 's#^QA acceptance kit: run `node \(.*\)/kit.js.*#\1#p' "$prompt" | head -1)/kit.js" "$cwd" >/dev/null 2>&1; then printf 'Ran the kit: validateSignup passes.\n\n'; canned_verdict PASS "$cwd" '[]'
+      if grep -q '^Workflow step: .*, step ui-verify, ' "$prompt"; then   # the browser verification runs the qa role
+        head=$(git -C "$cwd" rev-parse HEAD)
+        shot="$EVIDENCE_DIR/ui-$(printf '%s' "$head" | cut -c1-7).png"
+        out=$(ui_judge_run url "$APP_URL" "$shot" 2>&1); kind=$?
+        if [ "$kind" -ne 0 ] && [ "${FAKE_MODE:-}" != blindui ] && [ "${FAKE_MODE:-}" != skipapi ]; then
+          printf 'Drove the page: a valid submit shows an error instead of the result (screenshot %s).\n\n' "$shot"
+          canned_verdict FAIL "$cwd" "$(jq -nc --arg s "$shot" --arg o "$(printf '%s' "$out" | head -5 | tr '\n' ' ')" '[{id: "UIQA-1", severity: "BLOCKER", class: "service-contract-mismatch", what: ("step 3: submitting dana@example.test with the Pro plan shows the service error in the alert region and no result (the service answers 415 Unsupported Media Type: it only accepts application/x-www-form-urlencoded); screenshot " + $s + "; " + $o), where: "app/app.js: POST /api/subscribe", layer: "author"}]')"
+        else printf 'Drove the page: all flows behave (screenshot %s).\n\n' "$shot"; canned_verdict PASS "$cwd" '[]'; fi
+      elif node "$(sed -n 's#^QA acceptance kit: run `node \(.*\)/kit.js.*#\1#p' "$prompt" | head -1)/kit.js" "$cwd" >/dev/null 2>&1; then printf 'Ran the kit: validateSignup passes.\n\n'; canned_verdict PASS "$cwd" '[]'
       else printf 'Kit failed.\n\n'; canned_verdict FAIL "$cwd" '[{"id":"QA-1","severity":"BLOCKER","what":"kit failure","where":"app/app.js"}]'; fi ;;
-    ui-qa)
-      head=$(git -C "$cwd" rev-parse HEAD)
-      shot="$EVIDENCE_DIR/ui-$(printf '%s' "$head" | cut -c1-7).png"
-      out=$(ui_judge_run url "$APP_URL" "$shot" 2>&1); kind=$?
-      if [ "$kind" -ne 0 ] && [ "${FAKE_MODE:-}" != blindui ] && [ "${FAKE_MODE:-}" != skipapi ]; then
-        printf 'Drove the page: a valid submit shows an error instead of the result (screenshot %s).\n\n' "$shot"
-        canned_verdict FAIL "$cwd" "$(jq -nc --arg s "$shot" --arg o "$(printf '%s' "$out" | head -5 | tr '\n' ' ')" '[{id: "UIQA-1", severity: "BLOCKER", class: "service-contract-mismatch", what: ("step 3: submitting dana@example.test with the Pro plan shows the service error in the alert region and no result (the service answers 415 Unsupported Media Type: it only accepts application/x-www-form-urlencoded); screenshot " + $s + "; " + $o), where: "app/app.js: POST /api/subscribe", layer: "author"}]')"
-      else printf 'Drove the page: all flows behave (screenshot %s).\n\n' "$shot"; canned_verdict PASS "$cwd" '[]'; fi ;;
     code-reviewer) printf 'Small and correct.\n\n'; canned_verdict PASS "$cwd" '[]' ;;
   esac
 }
