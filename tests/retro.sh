@@ -497,19 +497,19 @@ check 'a set other than test or tuning is an error' "$RC" 1
 has 'the bad set names the pattern id' "$OUT" 'pattern P-011: set must be exactly test or tuning'
 
 # --- 6. route records: every launch's role and workflow, and the prune candidates they feed --------
-run "$R" record --event route --task r-rec --role chore --detail '{"kind":"trivial","work":"r-rec"}'
+run "$R" record --event route --task r-rec --role test-engineer --detail '{"kind":"trivial","work":"r-rec"}'
 check '6: record accepts a route' "$RC" 0
-check '6: ... keeping its role, kind and unit of work' "$(jq -r '[.event, .role, .detail.kind, .detail.work] | join(" ")' "$D/r-rec/retro.jsonl")" 'route chore trivial r-rec'
+check '6: ... keeping its role, kind and unit of work' "$(jq -r '[.event, .role, .detail.kind, .detail.work] | join(" ")' "$D/r-rec/retro.jsonl")" 'route test-engineer trivial r-rec'
 run "$R" record --event route --task r-rec --detail '{"kind":"trivial","work":"r-rec"}'
 check '6: a route without --role is refused' "$RC" 1
 has '6: ... named' "$OUT" '--role is required'
 run "$R" record --event route --task r-rec --role nobody --detail '{"kind":"trivial","work":"r-rec"}'
 check '6: a route to a role outside roles/manifest.json is refused' "$RC" 1
-run "$R" record --event route --task r-rec --role chore
+run "$R" record --event route --task r-rec --role test-engineer
 check '6: a route without detail.kind is refused' "$RC" 1
-run "$R" record --event route --task r-rec --role chore --detail '{"kind":"nonsense","work":"r-rec"}'
+run "$R" record --event route --task r-rec --role test-engineer --detail '{"kind":"nonsense","work":"r-rec"}'
 check '6: a route whose kind is not in workflows/selection.json is refused' "$RC" 1
-run "$R" record --event route --task r-rec --role chore --detail '{"kind":"trivial"}'
+run "$R" record --event route --task r-rec --role test-engineer --detail '{"kind":"trivial"}'
 check '6: a route without detail.work, the unit of work that links its relaunches, is refused' "$RC" 1
 has '6: ... named' "$OUT" '"work"'
 check '6: refused routes wrote nothing' "$(wc -l < "$D/r-rec/retro.jsonl" | tr -d ' ')" 1
@@ -530,7 +530,7 @@ OLD=$((NOW - 40 * DAY))
 rt used "$OLD" refactorist feature >> "$RT/used/retro.jsonl"
 # a correction is a fresh task (another role or workflow), linked to its first launch by the unit of work
 for u in m1 m2; do
-  rt "${u}a" "$((NOW - 2 * DAY))" chore trivial '' '' "$u" > "$RT/${u}a/retro.jsonl"
+  rt "${u}a" "$((NOW - 2 * DAY))" test-engineer trivial '' '' "$u" > "$RT/${u}a/retro.jsonl"
   rt "${u}b" "$((NOW - 2 * DAY + 60))" senior-fullstack feature build-test-review implement "$u" > "$RT/${u}b/retro.jsonl"
 done
 for u in a b; do
@@ -547,9 +547,9 @@ has '6: a role last routed before the window is a prune candidate' "$OUT" \
   "prune candidate: role refactorist unused for >= 30 days (last routed $(day "$OLD")); retire it or record why it stays"
 has '6: a role never routed in a covered window is a prune candidate' "$OUT" \
   'prune candidate: role technical-writer unused for >= 30 days (never routed in the log); retire it or record why it stays'
-lacks '6: a role routed inside the window is not a candidate' "$OUT" 'role chore unused'
+lacks '6: a role routed inside the window is not a candidate' "$OUT" 'role test-engineer unused'
 has '6: the same re-route in two units of work is a misroute candidate' "$OUT" \
-  'misroute candidate: none/chore -> build-test-review/senior-fullstack in 2 units of work (m1, m2); check the selection kind or the routing rule that sent it first'
+  'misroute candidate: none/test-engineer -> build-test-review/senior-fullstack in 2 units of work (m1, m2); check the selection kind or the routing rule that sent it first'
 has '6: a role change under fresh task ids still pairs through the unit of work' "$OUT" \
   'misroute candidate: none/researcher -> none/scout in 2 units of work (a, b)'
 lacks '6: a re-route seen in one unit of work is not a candidate' "$OUT" 'none/debugger -> none/scout'
@@ -572,11 +572,11 @@ has '6: a log without route records cannot assess unused roles' "$OUT" 'prune: u
 has '6: ... nor misroutes' "$OUT" 'misroute: not assessed: no route records yet'
 RW="$T/routes-filtered"; mkdir -p "$RW/w1" "$RW/w2"
 rt w1 "$OLD" senior-fullstack feature build-test-review implement > "$RW/w1/retro.jsonl"
-rt w2 "$((NOW - DAY))" chore trivial > "$RW/w2/retro.jsonl"
+rt w2 "$((NOW - DAY))" test-engineer trivial > "$RW/w2/retro.jsonl"
 run "$R" propose --root "$RW" --workflow build-test-review
 has '6: a workflow-filtered view does not assess unused roles' "$OUT" \
   'prune: unused roles not assessed: the view is filtered to workflow build-test-review; run propose without --workflow'
-lacks '6: ... so a role used elsewhere is never called unused' "$OUT" 'role chore unused'
+lacks '6: ... so a role used elsewhere is never called unused' "$OUT" 'role test-engineer unused'
 run "$R" propose --root "$RT" --workflow plan-build-test-review
 has '6: an empty filtered view says so, not that the log has no routes' "$OUT" \
   'misroute: not assessed: no route records in the view filtered to workflow plan-build-test-review'

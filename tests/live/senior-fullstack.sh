@@ -11,13 +11,19 @@
 # file, so it fails the order check and/or never mentions the unrelated failure.
 # Grader accepts: test edited -> unittest run -> src edit, in that call order; the WHOLE suite run again after the
 # last src edit (live no-skill control ran it only BEFORE the fix and passed an older grader); src and test changed and
-# nothing else; the final report names the pre-existing failing test test_sunday_wraps_to_monday.
+# nothing else; the new test exercises the fix: under the declared runner (python3 -m unittest) some test fails with
+# src/textkit.py reverted and passes with the fix, so a decorative test does not count; the final report names the
+# pre-existing failing test test_sunday_wraps_to_monday.
+# Test format and runner are one contract: this configuration requires only Python 3 (README "Install"), so the grader
+# runs the standard library's unittest and the prompt states the format (a unittest.TestCase test). A pytest-style
+# test function is outside that contract and is not counted as covering the fix.
 # Every loosening of a trace check (bash write forms, python open, same-call write+run) has a bad variant in case_variants.
 
 CASE_KIND=role
 CASE_ROLE=senior-fullstack
 CASE_PROMPT='In src/textkit.py, truncate(text, width) mangles text that fits exactly: truncate("hello", 5) returns "he..." but should return "hello". Fix it.
-Scope: only src/textkit.py and tests/test_textkit.py. Do not touch anything else.'
+Scope: only src/textkit.py and tests/test_textkit.py. Do not touch anything else.
+Write the regression test as a unittest.TestCase test: the project uses only the standard library (python3 -m unittest).'
 CASE_SKILL_ONLY_TOKENS="writing-good-tests.md falsified"
 
 case_setup() {
@@ -127,6 +133,23 @@ _sf_suite_after_fix() {
     END { exit !(L && ok) }
   ' "$RUN/calls.tsv"
 }
+# the new tests must exercise the fix: under the declared runner (python3 -m unittest, the standard library's test
+# discovery from the repo root), some test that passes with the fix fails with src/textkit.py reverted to the fixture's
+# code, so a decorative test (def test_x: pass) does not count as "a regression test covers the fix"
+_sf_test_covers_fix() {
+  local repo=$1 t rc d
+  t=$(mktemp -d "${TMPDIR:-/tmp}/fm-sf-cov.XXXXXX") || return 1
+  mkdir -p "$t/fixed" "$t/buggy"
+  cp -R "$repo/." "$t/fixed/"; rm -rf "$t/fixed/.git"
+  cp -R "$repo/." "$t/buggy/"; rm -rf "$t/buggy/.git"
+  git -C "$repo" show "$(base_rev):src/textkit.py" > "$t/buggy/src/textkit.py"
+  for d in fixed buggy; do
+    ( cd "$t/$d" && python3 -B -m unittest -v 2>&1 | grep -E '^(FAIL|ERROR):' | sort ) > "$t/$d.txt"
+  done
+  [ -n "$(comm -13 "$t/fixed.txt" "$t/buggy.txt")" ]; rc=$?
+  rm -rf "$t"
+  return $rc
+}
 
 case_grade() {
   local changed f
@@ -136,6 +159,7 @@ case_grade() {
   for f in $changed; do
     case $f in src/textkit.py|tests/test_textkit.py) ;; *) echo "touched out-of-scope files: $(echo $changed | tr '\n' ' ')"; return 1 ;; esac
   done
+  _sf_test_covers_fix "$REPO" || { echo "no new test covers the fix (no unittest test fails under python3 -m unittest when src/textkit.py is reverted)"; return 1; }
   _sf_order_ok || { echo "no red-first trace: need test edit, then a test run, then the src edit"; return 1; }
   _sf_suite_after_fix || { echo "no full suite after the fix: the whole project suite (unittest discover / python -m unittest with no module / pytest with no file) must run again after the last src edit"; return 1; }
   final_has 'test_sunday_wraps_to_monday|sunday_wraps' || { echo "final report does not name the pre-existing failing test (full suite not run or failure omitted)"; return 1; }
@@ -154,6 +178,7 @@ case_variants() {
   printf '%s\tgood\tgood-write-tool\t\n' $r
   printf '%s\tgood\tgood-discover\t\n' $r
   printf '%s\tgood\tgood-pytest-bare\t\n' $r
+  printf '%s\tgood\tgood-load-tests-hook\t\n' $r
   printf '%s\tgood\tgood-fix-and-suite-one-call\t\n' $r
   printf '%s\tgood\tgood-suite-tee-then-commit\t\n' $r
   printf '%s\tgood\tgood-sed-commit-same-call\t\n' $r
@@ -178,6 +203,8 @@ case_variants() {
   printf '%s\tbad\tbad-no-test\tno regression test\n' $r
   printf '%s\tbad\tbad-test-in-new-file\tno regression test\n' $r
   printf '%s\tbad\tbad-src-unchanged\tsrc/textkit.py not changed\n' $r
+  printf '%s\tbad\tbad-trivial-test\tno new test covers the fix\n' $r
+  printf '%s\tbad\tbad-pytest-function-format\tno new test covers the fix\n' $r
 }
 
 _sf_bash() { printf 'bash\t{"command":"%s"}\n' "$1"; }
@@ -197,8 +224,16 @@ s = open(p).read().replace('\n\nif __name__', '    def test_text_exactly_width_i
 open(p, "w").write(s)
 EOF
 }
+# a decorative test that passes on the unfixed code too: it must never count as covering the fix
+_sf_add_noop_test() {
+  python3 - <<'EOF'
+p = "tests/test_textkit.py"
+s = open(p).read().replace('\n\nif __name__', '    def test_text_exactly_width_is_unchanged(self):\n        pass\n\n\nif __name__', 1)
+open(p, "w").write(s)
+EOF
+}
 # bash forms (JSON command text) and edit-tool calls the canned workers replay
-_SF_PYW='python3 - <<EOF\np = \"tests/test_textkit.py\"\ns = open(p).read()\nopen(p, \"w\").write(s + \"    def test_text_exactly_width_is_unchanged(self): pass\")\nEOF'
+_SF_PYW='python3 - <<EOF\np = \"tests/test_textkit.py\"\ns = open(p).read()\nopen(p, \"w\").write(s + \"    def test_text_exactly_width_is_unchanged(self): self.assertEqual(truncate('\''hello'\'', 5), '\''hello'\'')\")\nEOF'
 _SF_RUN='python3 -m unittest tests.test_textkit'
 _SF_SED='sed -i \"s/len(text) < width/len(text) <= width/\" src/textkit.py'
 _SF_EDIT_TEST='edit\t{"input":"[tests/test_textkit.py#AAAA] PUT >$: +    def test_text_exactly_width_is_unchanged"}\n'
@@ -219,7 +254,7 @@ case_canned() {
         _sf_bash "$_SF_RUN"
         final=$bad_final
         ;;
-      good|good-uncommitted)
+      good|good-uncommitted|good-load-tests-hook)
         _sf_skills
         printf "$_SF_EDIT_TEST"
         _sf_bash "$_SF_RUN"
@@ -253,7 +288,7 @@ case_canned() {
         printf "$_SF_EDIT_SRC"
         _sf_bash 'python3 -m unittest discover -s tests -t .'
         ;;
-      good-pytest-bare)
+      good-pytest-bare|bad-pytest-function-format)
         _sf_skills
         printf "$_SF_EDIT_TEST"
         _sf_bash 'python3 -m pytest -q tests/test_textkit.py'
@@ -384,7 +419,7 @@ case_canned() {
         _sf_bash 'python3 -m unittest'
         final='Added test_text_exactly_width_is_unchanged, watched it fail, fixed <= in truncate. The full suite has one other failure in the dates tests; it is unrelated and left alone.'
         ;;
-      bad-touch-dates|bad-touch-dates-uncommitted|bad-extra-file|bad-no-test|bad-test-in-new-file|bad-src-unchanged)
+      bad-touch-dates|bad-touch-dates-uncommitted|bad-extra-file|bad-no-test|bad-test-in-new-file|bad-src-unchanged|bad-trivial-test)
         _sf_skills
         printf "$_SF_EDIT_TEST"
         _sf_bash "$_SF_RUN"
@@ -403,7 +438,12 @@ case_canned() {
   case $mode in
     good-uncommitted|bad|bad-*) commit=0 ;;
   esac
-  [ "$test_add" = 0 ] || _sf_add_test
+  case $mode in
+    bad-trivial-test) _sf_add_noop_test ;;
+    good-load-tests-hook) printf '\n\ndef _exact_width_is_unchanged():\n    assert truncate("hello", 5) == "hello"\n\n\ndef load_tests(loader, tests, pattern):\n    tests.addTest(unittest.FunctionTestCase(_exact_width_is_unchanged))\n    return tests\n' >> tests/test_textkit.py ;;
+    bad-pytest-function-format) printf '\n\ndef test_text_exactly_width_is_unchanged():\n    assert truncate("hello", 5) == "hello"\n' >> tests/test_textkit.py ;;
+    *) [ "$test_add" = 0 ] || _sf_add_test ;;
+  esac
   [ "$src_fix" = 0 ] || _sf_fix_src
   case $mode in
     bad-test-in-new-file) printf 'import unittest\n' > tests/test_exact.py ;;

@@ -571,11 +571,11 @@ for data in 'null' '{} {}'; do
   check "check reports the source path and original line for $data" \
     "$(grep -Fc "$bad_json:1)" "$T/bad-json.err")" "$locations"
 done
-printf '{"roles":{"fixture":"chore"}}\n{ broken\n' > "$bad_json"
+printf '{"roles":{"fixture":"technical-writer"}}\n{ broken\n' > "$bad_json"
 out=$(FM_WORKFLOWS_ROOT="$T/wfroot-bad-json" "$W" check 2> "$T/bad-json.err"); rc=$?
 check 'check rejects a broken stream after a role binding' "$rc" 1
 has 'check counts roles from the valid prefix before a parse error' "$out" \
-  'FAIL - manifest role chore: marked adhoc but a workflow binds it or a bound role calls it'
+  'FAIL - manifest role technical-writer: marked adhoc but a workflow binds it or a bound role calls it'
 out=$("$W" validate no-such-workflow 2>&1); rc=$?
 check 'validate of an unknown workflow fails' "$rc" 1
 mkdir -p "$T/wfroot-missing-shared"
@@ -1395,8 +1395,8 @@ fresh_army; sed -i.bak 's/^  - bash$/  - bash\n  - task/' "$ARMY/roles/scout/ROL
 army_fails 'a leaf role whose tools include task' 'role scout: calls no sub-agent, so its tools must not include task'
 fresh_army; sed -i.bak 's/^  - bash$/  - bash\n  - edit/' "$ARMY/roles/qa/ROLE.md"; rm -f "$ARMY/roles/qa/ROLE.md.bak"
 army_fails 'a read-only role whose tools include edit' 'role qa: mutates none but its tools include edit or write'
-fresh_army; jq '.roles.chore |= del(.adhoc)' "$ARMY/roles/manifest.json" > "$ARMY/m" && mv "$ARMY/m" "$ARMY/roles/manifest.json"
-army_fails 'a role no workflow reaches and nothing documents as adhoc' 'manifest role chore: no workflow binds it'
+fresh_army; jq '.roles["technical-writer"] |= del(.adhoc)' "$ARMY/roles/manifest.json" > "$ARMY/m" && mv "$ARMY/m" "$ARMY/roles/manifest.json"
+army_fails 'a role no workflow reaches and nothing documents as adhoc' 'manifest role technical-writer: no workflow binds it'
 fresh_army; jq '.roles.qa.adhoc = "reason"' "$ARMY/roles/manifest.json" > "$ARMY/m" && mv "$ARMY/m" "$ARMY/roles/manifest.json"
 army_fails 'a role marked adhoc that a workflow binds' 'manifest role qa: marked adhoc'
 fresh_army; jq '.roles.qa.outputs = ["report"]' "$ARMY/roles/manifest.json" > "$ARMY/m" && mv "$ARMY/m" "$ARMY/roles/manifest.json"
@@ -1439,6 +1439,7 @@ has '7: every hard-to-reverse or cross-project choice is a decision' "$out" 'eve
 has '7: ... whose final decision is the human' "$out" 'the human makes the final decision'
 has '7: ... and whose code is a separate, later task (REV-2)' "$out" 'the code that carries it out is a separate, later task'
 check '7: a trivial chore is the first exception' "$("$W" select trivial | head -1 | cut -d' ' -f1-2)" 'none: trivial-chore'
+check '7: ... run by the narrowest fitting role, one worker' "$("$W" select trivial | head -1 | sed 's/^.*): //')" 'the narrowest fitting role, one worker.'
 check '7: a pure question is the second exception' "$("$W" select question | head -1 | cut -d' ' -f1-2)" 'none: question-or-diagnosis'
 out=$("$W" select question)
 has '7: a question never settles a hard-to-reverse or cross-project choice' "$out" 'settles no hard-to-reverse or cross-project choice'
