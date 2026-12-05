@@ -26,7 +26,7 @@
 #                                            4 CHANGE-DIRECTION, 2 usage
 #   fm-workflow result <report-file>         strict parse of the final fenced `result` block; exit 0 valid, 1 not
 #   fm-workflow risk <report-file>           strict parse of the final fenced `risk` block; exit 0 valid, 1 not
-#   fm-workflow next <workflow> <state-file> [--task <text>] [--role <alias>=<role>]... [--parallel] [--spec]
+#   fm-workflow next <workflow> <state-file> [--task <text>] [--role <alias>=<role>]... [--spec]
 #                    [--repo <project-root> --base-ref <full-target-ref> [--branch-prefix <prefix>]] [--prepare-delivery]
 #                    [--worker <task-id> --round <step>#<run> [--session <spawn_gen>]]
 #                    [--report <file>] [--outcome <name>] [--decide <choice> --reason <text>]
@@ -37,8 +37,10 @@
 #       On a new-engine work step, --worker claims the round: launch, send or await.
 #       After launch, bind its original spawn_gen with --session before recording.
 #       Continuations and work results require that same session and exact round.
-#       --parallel starts a build-test-review run with a same-head QA/review fork.
-#       While open, claim each fork.members round separately and record its report.
+#       A definition with a parallel judge group opens it after classification: every active
+#       member (fork.members; a conditional member only when its route is taken) judges the
+#       same head. Claim each member round separately and record its report; the group joins
+#       into one fix packet or, when every member passes, the step after the group.
 #         result, verdict, risk step   --report <file>   the outcome is parsed from the final block
 #         report step                  --outcome <done|blocked|change-direction>, optionally --report
 #         decision step                --decide <choice> --reason <text>
@@ -178,39 +180,44 @@ def has_item($x): any(.[]; . == $x);
     ( if $fname != "" and $d.name != $fname then "name \"\($d.name)\" must equal the file name \"\($fname)\"" else empty end ),
     ( if ($names | has_item($d.start)) then empty else "start step \"\($d.start)\" is not a step" end ),
     ( if $d.parallel == null then empty
-      elif $d.name != "build-test-review" then "parallel is only supported by build-test-review"
-      elif ($d.parallel.steps | length) != 2 then "parallel.steps must name exactly two steps"
       else
-        $d.parallel.steps as [$first, $second]
-        | $d.steps[$first] as $a | $d.steps[$second] as $b
-        | ( $d.parallel.steps[] as $n | $d.steps[$n] as $s
+        $d.parallel.steps as $ps
+        | ($ps | length) as $np
+        | ( $ps[] as $n | $d.steps[$n] as $s
             | if $s == null then "parallel: unknown step \($n)"
               elif $s.kind != "work" or $s.output != "verdict" then "parallel: \($n) must be a work verdict step"
               else
                 ( if $n == $d.start then "parallel: a member must not be the start step" else empty end ),
                 ( if $s.verifies != null then "parallel: \($n) must not verify another step" else empty end ),
                 ( if any(($s.input // [])[]; .from == "change") then empty else "parallel: \($n) must take change as input" end ),
+                ( ($s.input // [])[] | select(.from == "report" and (.step as $r | $ps | has_item($r)))
+                  | "parallel: \($n) reads the report of member \(.step), so it cannot judge the same head at the same time" ),
                 ( if $manifest[$d.roles[$s.role] // ""].mutates == "none"
                      and all($d.steps[]; .role != $s.role or .commits != true)
                   then empty else "parallel: \($n) must have a read-only role and slot" end )
               end ),
-          ( if $a.role == $b.role then "parallel: members must have distinct role aliases" else empty end ),
-          ( if $a.on.pass != $second then "parallel: first member pass must route straight to the second" else empty end ),
-          ( $b.on.fail as $v | $d.steps[if ($v | type) == "string" then $v else "" end] as $verifier
-            | if $verifier != null and (($verifier.verifies // []) | has_item($second)) then
-                ( if $verifier.role == $a.role or $verifier.role == $b.role then "parallel: verifier must use an independent slot" else empty end ),
-                ( $a.on.fail as $af | $verifier.on.fail as $vf
-                  | if ($af | type) != "object" or ($vf | type) != "object"
-                    or $af.loop == null or $vf.loop == null or $af.loop == $vf.loop or $af.to != $vf.to
-                    or $d.steps[$af.to].commits != true
-                    then "parallel: first member and verifier fail routes must use distinct loops to the same fix step" else empty end )
-              else
-                ( $a.on.fail as $af | $b.on.fail as $bf
-                  | if ($af | type) != "object" or ($bf | type) != "object"
-                    or $af.loop == null or $bf.loop == null or $af.loop == $bf.loop or $af.to != $bf.to
-                    or $d.steps[$af.to].commits != true
-                    then "parallel: second member fail must route straight to its verifier, or both member fail routes must use distinct loops to the same fix step" else empty end )
-              end ),
+          ( if any($ps[]; $d.steps[.] == null or $d.steps[.].kind != "work" or $d.steps[.].output != "verdict") then empty
+            else
+              ( if ([$ps[] | $d.steps[.].role] | unique | length) != $np then "parallel: members must have distinct role aliases" else empty end ),
+              # The members are the serial pass chain, in order: a conditional link admits the next member
+              # only when its route is taken, and no route skips ahead or back inside the group.
+              ( range(0; $np) as $i | $ps[$i] as $n | [$d.steps[$n].on.pass | alts[] | .to] as $to
+                | ( if $i + 1 < $np and ($to | has_item($ps[$i + 1]) | not)
+                    then "parallel: \($n) pass must route straight to the next member \($ps[$i + 1])" else empty end ),
+                  ( $to[] | select(. as $t | $ps | has_item($t)) | select($i + 1 == $np or . != $ps[$i + 1])
+                    | "parallel: \($n) pass must not route to member \(.) out of group order" ) ),
+              ( [ $ps[] as $n | $d.steps[$n].on.fail as $f
+                  | ($d.steps[if ($f | type) == "string" then $f else "" end]) as $vs
+                  | if $vs != null and (($vs.verifies // []) | has_item($n)) then {member: $n, verifier: $f, route: $vs.on.fail}
+                    else {member: $n, verifier: null, route: $f} end ] ) as $fails
+              | ( $fails[] | select(.verifier != null) | . as $x
+                  | ( if $x.member != $ps[-1] then "parallel: only the last member may fail into a verifier (\($x.member) -> \($x.verifier))" else empty end ),
+                    ( if [$ps[] | $d.steps[.].role] | has_item($d.steps[$x.verifier].role) then "parallel: verifier must use an independent slot" else empty end ) ),
+                ( if any($fails[]; (.route | type) != "object" or ((.route | objects | .loop) // null) == null
+                         or (($d.steps[(.route | objects | .to) // ""] // {}).commits // false) != true)
+                     or ([$fails[].route | objects | .to] | unique | length) != 1
+                  then "parallel: every member fail (or its verifier fail) must take a loop to the same fix step" else empty end )
+            end ),
           ( if $d.parallel.fixInstruction | test("\\S") then empty else "parallel.fixInstruction must not be blank" end )
       end ),
     ( $d.roles | to_entries[] | select(.value as $r | $roles | has_item($r) | not) | "role alias \"\(.key)\" -> \"\(.value)\": no such role (no roles/\(.value)/ROLE.md)" ),
@@ -475,9 +482,26 @@ def ship_checks_text($st):
              + (if .value.reason then " (\(.value.reason))" else "" end)] | join("\n"))
     end;
 def step_round($n): "\($n)#\(.runs[$n])";
+def alts: if type == "array" then . elif type == "string" then [{to: .}] else [.] end;
+def matches($attrs): (.when // {}) | to_entries | all(.[]; . as $c | ($attrs[$c.key] // null) as $v | $v != null and ($c.value | any(.[]; . == $v)));
+def pick($attrs): (alts | map(select(matches($attrs))) | .[0]);
+def parallel_steps: .definition.parallel.steps;
+# The active judge group for the run attributes: the declared members reached from the first by
+# following each member's pass route (validated as the serial chain in group order).
+def group_members:
+  .definition as $d | .attrs as $attrs
+  | reduce $d.parallel.steps[1:][] as $n ([$d.parallel.steps[0]];
+      if .[-1] != null and ($d.steps[.[-1]].on.pass | pick($attrs) | .to) == $n then . + [$n] else . + [null] end)
+  | map(values);
+# An open fork pins the members it opened with; a fork opened before members were recorded had the
+# whole declaration.
+def fork_members: .fork.members // parallel_steps;
+def member_verifier($n): .definition.steps[$n].on.fail as $f
+  | if ($f | type) == "string" and (((.definition.steps[$f] // {}).verifies // []) | any(.[]; . == $n)) then $f else null end;
+def parallel_verifier($members): member_verifier($members[-1]);
 def selected_step($round):
   if .fork != null and $round != "" then
-    . as $st | [.definition.parallel.steps[] | . as $n | select(($st | step_round($n)) == $round)] | first // null
+    . as $st | [fork_members[] | . as $n | select(($st | step_round($n)) == $round)] | first // null
   else .current end;
 def assignment_for($n):
   .definition.steps[$n] as $step
@@ -488,9 +512,6 @@ def assignment_for($n):
          commits: any(.definition.steps[]; .role == $step.role and .commits == true),
          next: (if $slot == null then "launch" elif $slot.round == $round then "await" else "send" end)}
     end;
-def parallel_steps: .definition.parallel.steps;
-def parallel_verifier: . as $st | parallel_steps[1] as $second | $st.definition.steps[$second].on.fail
-  | if type == "string" and ((($st.definition.steps[.] // {}).verifies // []) | any(.[]; . == $second)) then . else null end;
 def packet_for($n):
   if .packet.step == $n and .packet.round == .runs[$n] then .packet else null end;
 def prior_answer($st; $id):
@@ -567,7 +588,7 @@ def render_input:
   elif .from == "feedback-all" then "- \(.name): every finding recorded by \(.steps | join(", ")), oldest first, open and closed, verbatim:\n" + ([.entries[] | "step \(.step) run \(.run) (\(.outcome), \(if .open then "open" else "closed" end)):\n" + items_block(.items)] | join("\n"))
   elif .from == "decision" then "- \(.name): " + (if .reason == null then "no decision recorded at step \(.step) yet" else "the decision recorded at step \(.step) was \(.outcome): \(.reason)" end)
   elif .items == null then "- \(.name): no open findings recorded; the orchestrator attaches them"
-  elif .source.step == "parallel" then "- \(.name): joined findings, QA first, from the same head. Address every qualified id:\n" + items_block(.items)
+  elif .source.step == "parallel" then "- \(.name): joined findings of the same-head judge group, in group order (QA first), each sourced to its judge. Address every qualified id:\n" + items_block(.items)
   else "- \(.name): the findings of step \(.source.step) run \(.source.run) (\(.source.outcome)), verbatim. Address or re-check every item by id; never summarise or drop one:\n" + items_block(.items) end;
 def feedback_dump($st):
   [$st.feedback[] | select(.outcome != "redo")] as $fb
@@ -631,12 +652,9 @@ JQ_CLAIM=$(cat <<'JQ'
 JQ
 )
 
-# Record a named step separately from routing it. A parallel join records both
-# members in declaration order, then takes just the selected transition.
+# Record a named step separately from routing it. A parallel join records every
+# member in group order, then takes just the selected transition.
 JQ_APPLY=$(cat <<'JQ'
-def alts: if type == "array" then . elif type == "string" then [{to: .}] else [.] end;
-def matches($attrs): (.when // {}) | to_entries | all(.[]; . as $c | ($attrs[$c.key] // null) as $v | $v != null and ($c.value | any(.[]; . == $v)));
-def pick($attrs): (alts | map(select(matches($attrs))) | .[0]);
 def blocking: select(.severity == "BLOCKER" or .severity == "IMPORTANT");
 def nonblocking: select(.severity == "OPTIONAL" or .severity == "PRE-EXISTING");
 def record_result($cur; $ev; $at; $strict):
@@ -657,10 +675,10 @@ def record_result($cur; $ev; $at; $strict):
         else "report the exact assigned head as a full 40-character lowercase Git SHA" end]}
    else $raw end) as $p
 | ($ev.outcome) as $o0
-# In the fork, a review pass or fail replaces its prior verifier's open findings.
+# In the fork, a member's pass or fail replaces its prior verifier's open findings (legacy verifier runs).
 | ([$cur] + ($step.verifies // []) +
-    (if $strict and $cur == $d.parallel.steps[1] and ($o0 == "pass" or $o0 == "fail")
-     then [$st | parallel_verifier | values] else [] end)) as $closing
+    (if $strict and ($o0 == "pass" or $o0 == "fail")
+     then [$st | member_verifier($cur) | values] else [] end)) as $closing
 | ([($step.input // [])[] | select(.from == "feedback") | shown_feedback(($st | .current = $cur); .steps).items[]?]) as $handed
 | ([$step.verifies[]? | feedback_entry($st; [.]).items[]?]) as $to_verify
 | ( [ ($step.input // [])[] | select(.from == "change" or .from == "delta") ] | length > 0 ) as $judges_change
@@ -843,66 +861,67 @@ def same_head_report($ev; $head; $source):
 def should_retry($cur; $ev): ($ev.parsed.valid | not) and (.redos[$cur] // 0) < 2;
 def fork_observation($fork; $n):
   {step: $n, run: .runs[$n], outcome: $fork.held[$n].outcome, receivedAt: $fork.held[$n].receivedAt};
-def log_join($fork; $verification; $items):
-  . as $st | parallel_steps as $steps
-  | .emit += [{event: "join", step: $steps[0], run: .runs[$steps[0]],
+def log_join($fork; $members; $verification; $items):
+  . as $st
+  | .emit += [{event: "join", step: $members[0], run: .runs[$members[0]],
                detail: {head: $fork.head, openedAt: $fork.openedAt,
-                        members: [$steps[] as $n | $st | fork_observation($fork; $n)],
+                        members: [$members[] as $n | $st | fork_observation($fork; $n)],
                         verifier: $verification,
-                        ids: (reduce $steps[] as $n ({}; .[$n] = [$items[] | select(.source.step == $n) | .id]))}}];
-def packet_items($fork; $v; $verdict):
-  . as $st | parallel_steps as [$first, $second]
-  | [ (if $fork.held[$first].outcome == "fail" then
-         $fork.held[$first].parsed.feedback[] | blocking
-         | . + {source: {step: $first, run: $st.runs[$first], commit: $fork.head}}
-       else empty end),
-      (if $v == null then
-         (if $fork.held[$second].outcome == "fail" then
-            $fork.held[$second].parsed.feedback[] | blocking
-            | . + {source: {step: $second, run: $st.runs[$second], commit: $fork.head}}
-          else empty end)
-       elif $verdict.outcome == "fail" then
-         $fork.held[$second].parsed.feedback[] | blocking | . as $original
-         | $verdict.parsed.feedback[] | blocking | select(.id == $original.id)
-         | . as $confirmed | $original + {source: {step: $second, run: $st.runs[$second], commit: $fork.head},
-                                          verification: ($confirmed + {step: $v, run: $st.runs[$v], commit: $fork.head})}
-       else empty end) ]
+                        ids: (reduce $members[] as $n ({}; .[$n] = [$items[] | select(.source.step == $n) | .id]))}}];
+# One packet, in group order: each failing member's blocking items, sourced to it. A legacy verifier
+# on the last member ($v) passes on only the items it confirmed.
+def packet_items($fork; $members; $v; $verdict):
+  . as $st | $members[-1] as $last
+  | [ $members[] as $n
+      | if $v != null and $n == $last then
+          (if $verdict.outcome == "fail" then
+             $fork.held[$n].parsed.feedback[] | blocking | . as $original
+             | $verdict.parsed.feedback[] | blocking | select(.id == $original.id)
+             | . as $confirmed | $original + {source: {step: $n, run: $st.runs[$n], commit: $fork.head},
+                                              verification: ($confirmed + {step: $v, run: $st.runs[$v], commit: $fork.head})}
+           else empty end)
+        elif $fork.held[$n].outcome == "fail" then
+          $fork.held[$n].parsed.feedback[] | blocking
+          | . + {source: {step: $n, run: $st.runs[$n], commit: $fork.head}}
+        else empty end ]
   | map(. + {previous: prior_answer($st; .id)});
-# Without a verifier ($v null) the second member's own fail is the judged source of the joint fix.
-def joint_fix($fork; $v; $ev; $items):
-  parallel_steps as [$first, $second]
-  | .definition.steps[$first].on.fail.to as $fix
-  | (if $v == null then $second else $v end) as $judge
-  | [ (if $fork.held[$first].outcome == "fail" then $first else empty end),
-      (if ($v == null and $fork.held[$second].outcome == "fail") or $ev.outcome == "fail" then $judge else empty end) ] as $failed
+def by_loop: reduce .[] as $r ([]; if any(.[]; .transition.loop == $r.transition.loop) then . else . + [$r] end);
+# One fix round for the whole group: each loop a failing member uses is spent once, however many
+# members share it. Without a verifier every member's own fail is its judged source.
+def joint_fix($fork; $members; $v; $ev; $items):
+  $members[-1] as $last
+  | [ $members[] as $n
+      | if $v != null and $n == $last then (if $ev.outcome == "fail" then $v else empty end)
+        elif $fork.held[$n].outcome == "fail" then $n else empty end ] as $failed
   | . as $st | [$failed[] | {step: ., transition: $st.definition.steps[.].on.fail}] as $routes
-  | [$routes[] as $r | select(capped($r.transition)) | $r] as $capped
+  | $routes[0].transition.to as $fix
+  | ([$routes[] as $r | select(capped($r.transition)) | $r] | by_loop) as $capped
   | .direction = null
-  | .packet = {head: $fork.head, step: $fix, sources: [$first, $judge], items: $items,
+  | .packet = {head: $fork.head, step: $fix, sources: [$members[] | if $v != null and . == $last then $v else . end], items: $items,
                round: (if ($capped | length) == 0 then ((.runs[$fix] // 0) + 1) else null end)}
   | if ($capped | length) == 0 then
-      reduce $routes[] as $r (.; use_loop($r.transition.loop)) | enter_step($fix)
+      reduce ($routes | by_loop)[] as $r (.; use_loop($r.transition.loop)) | enter_step($fix)
     else
       route($capped[0].step; "fail"; {})
       | .emit += [$capped[1:][] as $r | round_cap($r.step; $r.transition.loop)]
     end;
-def settle_join($fork; $v; $ev; $at):
-  parallel_steps as [$first, $second]
-  | $fork.held[$first].outcome as $qa | $fork.held[$second].outcome as $review
+def settle_join($fork; $members; $v; $ev; $at):
+  $members[-1] as $last
   | (if $ev == null then null else {step: $v, run: .runs[$v], outcome: $ev.outcome, receivedAt: $at} end) as $verification
-  | ([{step: $first, ev: $fork.held[$first]}, {step: $second, ev: $fork.held[$second]}]
+  | ([$members[] | {step: ., ev: $fork.held[.]}]
       | map(select(.ev.outcome == "blocked" or .ev.outcome == "change-direction")) | first // null) as $stop
-  | if $stop != null then log_join($fork; null; []) | route($stop.step; $stop.ev.outcome; $stop.ev)
+  | if $stop != null then log_join($fork; $members; null; []) | route($stop.step; $stop.ev.outcome; $stop.ev)
     elif $ev.outcome == "blocked" or $ev.outcome == "change-direction" then
-      log_join($fork; $verification; []) | route($v; $ev.outcome; $ev)
-    elif $review == "fail" and $ev == null and $v != null then
-      .pendingJoin = $fork | route($second; "fail"; $fork.held[$second])
+      log_join($fork; $members; $verification; []) | route($v; $ev.outcome; $ev)
+    elif $v != null and $ev == null and $fork.held[$last].outcome == "fail" then
+      .pendingJoin = $fork | route($last; "fail"; $fork.held[$last])
     else
-      packet_items($fork; $v; $ev) as $items
-      | log_join($fork; $verification; $items)
-      | if $qa == "fail" or $ev.outcome == "fail" or ($v == null and $review == "fail") then joint_fix($fork; $v; $ev; $items)
+      packet_items($fork; $members; $v; $ev) as $items
+      | log_join($fork; $members; $verification; $items)
+      | if $ev.outcome == "fail" or any($members[]; . as $n | ($v == null or $n != $last) and $fork.held[$n].outcome == "fail")
+        then joint_fix($fork; $members; $v; $ev; $items)
         elif $ev != null then route($v; $ev.outcome; $ev)
-        else route($second; $review; $fork.held[$second]) end
+        else route($last; $fork.held[$last].outcome; $fork.held[$last]) end
     end;
 selected_step($round) as $cur
 | if .fork != null then
@@ -910,19 +929,19 @@ selected_step($round) as $cur
     | if should_retry($cur; $member) then record_result($cur; $member; $at; true)
       else
         .fork.held[$cur] = ($member + {receivedAt: $at})
-        | .fork as $fork | parallel_steps as $steps | parallel_verifier as $v
-        | if all($steps[]; $fork.held[.] != null) then
+        | .fork as $fork | fork_members as $members | parallel_verifier($members) as $v
+        | if all($members[]; $fork.held[.] != null) then
             del(.fork)
-            | reduce $steps[] as $n (.; record_result($n; $fork.held[$n]; $fork.held[$n].receivedAt; true))
-            | settle_join($fork; $v; null; $at)
+            | reduce $members[] as $n (.; record_result($n; $fork.held[$n]; $fork.held[$n].receivedAt; true))
+            | settle_join($fork; $members; $v; null; $at)
           else . end
       end
   elif .pendingJoin != null then
-    .pendingJoin as $fork
-    | same_head_report($ev; $fork.head; parallel_steps[1]) as $verdict
+    .pendingJoin as $fork | ($fork.members // parallel_steps) as $members
+    | same_head_report($ev; $fork.head; $members[-1]) as $verdict
     | record_result($cur; $verdict; $at; true)
     | if .history[-1].outcome == "redo" then .
-      else del(.pendingJoin) | settle_join($fork; $cur; $verdict; $at) end
+      else del(.pendingJoin) | settle_join($fork; $members; $cur; $verdict; $at) end
   else record_result($cur; $ev; $at; false) | route($cur; .history[-1].outcome; $ev)
   end
 JQ
@@ -930,16 +949,17 @@ JQ
 
 # The target may have moved during classification. Open only after the
 # deterministic transition has decided whether this head can enter review.
+# The group's members are fixed here from the classification just recorded.
 JQ_FORK=$(cat <<'JQ'
 if .status == "running" and .fork == null and .current == parallel_steps[0] then
   if .change.head == null then
     .status = "escalated"
-    | .escalation = {reason: "parallel QA and review require an accepted implementation head", step: .current, outcome: "blocked", feedback: .feedback}
-    | .emit += [{event: "escalation", step: .current, run: .runs[.current], detail: {reason: "parallel QA and review require an accepted implementation head"}}]
+    | .escalation = {reason: "the parallel judge group requires an accepted implementation head", step: .current, outcome: "blocked", feedback: .feedback}
+    | .emit += [{event: "escalation", step: .current, run: .runs[.current], detail: {reason: "the parallel judge group requires an accepted implementation head"}}]
   else
-    parallel_steps[1] as $second
-    | .fork = {head: .change.head, openedAt: $at, held: {}}
-    | .runs[$second] = ((.runs[$second] // 0) + 1)
+    group_members as $members
+    | .fork = {head: .change.head, openedAt: $at, held: {}, members: $members}
+    | reduce $members[1:][] as $n (.; .runs[$n] = ((.runs[$n] // 0) + 1))
   end
 else . end
 JQ
@@ -978,11 +998,13 @@ def checkout_text($head; $ship; $first; $report_retry; $retry_base):
      else " && test \"$(git rev-parse HEAD)\" = \"$(git rev-parse --verify \($head)^{commit})\" && git rev-parse HEAD" end)
   + "`";
 def parallel_context($st; $inputs):
-  ($st | parallel_steps) as [$qa, $review]
-  | ($st | parallel_verifier) as $verify
+  ($st.fork.members // $st.pendingJoin.members // ($st | parallel_steps)) as $members
+  | ($st | parallel_verifier($members)) as $verify
+  | $members[-1] as $last
   | $st.current as $n
+  | [$st.definition.steps[$n].input[]? | select(.from == "feedback") | .steps[]] as $reads
   | (if $st.fork != null then
-       "\n\nParallel check on \($st.fork.head): \($qa) and \($review) independently judge this same head in separate, read-only worktrees. This overrides the serial QA and posted-findings assumptions. Do not assume QA has run. Do not wait for or reuse the other worker's outcome. Re-check your source's disputed items; withdraw them or re-raise with evidence under the same id, even if already posted."
+       "\n\nParallel judge group on \($st.fork.head): \($members | join(", ")) independently judge this same head at the same time, in separate, read-only worktrees. This overrides any serial QA and posted-findings assumptions. Do not assume QA has run. Do not wait for or reuse another member's outcome. Re-check your source's disputed items; withdraw them or re-raise with evidence under the same id, even if already posted."
      elif $st.pendingJoin != null then
        "\n\nVerify the review findings on \($st.pendingJoin.head) independently. This is not a QA re-check."
      else "" end)
@@ -990,9 +1012,9 @@ def parallel_context($st; $inputs):
   + ( [ $st.packet.items[]? as $item
         | ($item.verification // $item.source) as $judge
         | select(
-            ($st.fork != null and ($n == $qa or $item.source.step == $n)
+            ($st.fork != null and (($item.source.step | inlist($reads + [$n])) or ($judge.step | inlist($reads)))
               and any($st.feedback[]; .open and .step == $judge.step and .run == $judge.run))
-            or ($st.pendingJoin != null and $n == $verify and $item.source.step == $review
+            or ($st.pendingJoin != null and $n == $verify and $item.source.step == $last
               and any($inputs[].items[]?; .id == $item.id))
             or ($st.stepBack.to == $n))
         | $item + {previous: prior_answer($st; $item.id)} ] as $prior
@@ -1003,7 +1025,7 @@ def fork_view:
   if .fork == null then {} else
     . as $st
     | {fork: {head: .fork.head,
-              members: [parallel_steps[] as $n | {step: $n, round: ($st | step_round($n)),
+              members: [fork_members[] as $n | {step: $n, round: ($st | step_round($n)),
                         held: ($st.fork.held[$n] != null), assignment: ($st | assignment_for($n))}]}}
   end;
 fork_view as $fork
@@ -1425,7 +1447,6 @@ cmd_next() (
     case $1 in
       --spec) spec_only=1; shift ;;
       --task) [ "$#" -ge 2 ] || usage; task=$2; have_task=1; shift 2 ;;
-      --parallel) parallel=1; shift ;;
       --repo) [ "$#" -ge 2 ] && [ -n "$2" ] || usage; repo=$2; shift 2 ;;
       --base-ref) [ "$#" -ge 2 ] && [ -n "$2" ] || usage; base_ref=$2; shift 2 ;;
       --branch-prefix) [ "$#" -ge 2 ] || usage; branch_prefix=$2; have_prefix=1; shift 2 ;;
@@ -1447,7 +1468,7 @@ cmd_next() (
   done
   [ -z "$outcome$report$decide" ] && [ "$have_reason" -eq 0 ] || recording=1
   if [ "$prepare" -eq 1 ]; then
-    [ "$recording" -eq 0 ] && [ "$have_task" -eq 0 ] && [ "$have_prefix" -eq 0 ] && [ "$parallel" -eq 0 ] && [ -z "$worker$repo$base_ref$swaps" ] || usage
+    [ "$recording" -eq 0 ] && [ "$have_task" -eq 0 ] && [ "$have_prefix" -eq 0 ] && [ -z "$worker$repo$base_ref$swaps" ] || usage
   fi
   if [ -n "$worker" ]; then
     [ -n "$round" ] && [ "$have_task" -eq 0 ] && [ "$spec_only" -eq 0 ] \
@@ -1483,13 +1504,8 @@ cmd_next() (
     done <<EOF
 $swaps
 EOF
-    if [ "$parallel" -eq 1 ]; then
-      jq -e '.name == "build-test-review" and .parallel != null' <<< "$defjson" >/dev/null \
-        || die '--parallel requires a build-test-review definition with a parallel declaration'
-      engine=$PARALLEL_ENGINE
-    elif jq -e 'has("parallel")' <<< "$defjson" >/dev/null; then
-      defjson=$(jq -c 'del(.parallel)' <<< "$defjson") || die 'cannot disable parallel'
-    fi
+    # A definition that declares a judge group always runs it; one without runs serial.
+    if jq -e 'has("parallel")' <<< "$defjson" >/dev/null; then engine=$PARALLEL_ENGINE; fi
     st_json=$(printf '%s' "$defjson" | validate_json "$wfname") || { printf '%s\n' "$st_json" | sed "s#^#fm-workflow: $file: #" >&2; exit 1; }
     if [ -n "$repo$base_ref" ] || [ "$have_prefix" -eq 1 ]; then
       jq -e '.directPrecheck == true' <<<"$defjson" >/dev/null || die 'this workflow does not use direct prechecks'
@@ -1509,7 +1525,6 @@ EOF
   else
     [ "$have_task" -eq 0 ] || die '--task only applies when the state file is created'
     [ -z "$swaps" ] || die '--role only applies when the state file is created'
-    [ "$parallel" -eq 0 ] || die '--parallel only applies when the state file is created'
     [ -z "$repo$base_ref" ] && [ "$have_prefix" -eq 0 ] || die 'repository and branch options only apply when the state file is created'
     jq -e '.workflow and .definition and .status and .history' "$state" >/dev/null 2>&1 || die "not a workflow state file: $state"
     engine=$(jq -r 'select(.engine | type == "number") | .engine' "$state")

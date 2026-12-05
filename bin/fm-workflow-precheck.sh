@@ -117,11 +117,12 @@ precheck_delta() ( # <object-only git dir> <task dir> <old base> <old head> <new
 
 # Use the judge's last comparison point if it has one. Otherwise, the
 # pre-rebase branch explains what moved but does not scope the first review.
+# At the group's entry only its active members judge (fm-workflow's JQ_LIB).
 precheck_judge_deltas() {
   local gitdir=$1 dir=$2 state=$3 jobs judge ob oh nb nh supplemental cached current_diff=''
-  jobs=$(jq -cr '
+  jobs=$(jq -cr "$JQ_LIB"'
     select(.deterministic.rebaseFrom != null)
-    | (if .current==.definition.parallel.steps[0] then .definition.parallel.steps[] else .current end) as $judge
+    | (if .current == parallel_steps[0] then group_members[] else .current end) as $judge
     | select(any(.definition.steps[$judge].input[]?; .from=="delta"))
     | ([.history[] | select(.step==$judge and .base!=null and .commit!=null and .outcome!="redo")] | last) as $prior
     | ($prior.base // .deterministic.rebaseFrom.base) as $ob

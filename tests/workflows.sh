@@ -5,11 +5,12 @@
 #
 #   1. the shipped definitions validate, and validation rejects each defect (negative fixtures)
 #   2. the three block parsers are strict: tables of well-formed and malformed reports
-#   3. the engine on scripted outcome sequences: straight through; QA failing then passing;
-#      review findings straight to the implementer, disputes back to their judge; legacy verifier runs; the round cap and the
-#      step-back; change of direction (redirect: reshape, close, escalate); malformed blocks;
-#      conditional security routing by risk tier; gates in observe and enforce mode; every
-#      workflow end to end
+#   3. the engine on scripted outcome sequences: the default same-head judge group of every code-review
+#      workflow; the serial routing in-flight engine-3 runs keep (straight through; QA failing then
+#      passing; review findings straight to the implementer, disputes back to their judge); legacy
+#      verifier runs; the round cap and the step-back; change of direction (redirect: reshape, close,
+#      escalate); malformed blocks; conditional security routing by risk tier; gates in observe and
+#      enforce mode; every workflow end to end
 #   4. every step's role handoff is bin/fm-role-handoff's, bound through the role alias
 #   5. read-only inspection of a saved workflow
 #   6. retro records, the contract examples in the ROLE.md files and the Captain-side documents
@@ -167,7 +168,7 @@ checkout_cases() {
 
   mkdir "$T/wfroot-lineage" &&
     workflow_definition "$WF/$wf.json" |
-      jq -e '.gates.answers = "enforce" | .gates.evidence = "enforce" | .loops["qa-fix"].maxIterations = 1' > "$T/wfroot-lineage/$wf.json" \
+      jq -e '.gates.answers = "enforce" | .gates.evidence = "enforce" | .loops["qa-fix"].maxIterations = 1 | del(.parallel)' > "$T/wfroot-lineage/$wf.json" \
     || { bad 'cannot configure local enforce-mode fixture'; return; }
   FM_WORKFLOWS_ROOT="$T/wfroot-lineage" adv "$wf" "$st" --task 'checkout fixture'
   adv "$wf" "$st" --outcome done
@@ -332,7 +333,7 @@ assignment_scope_case() {
 # Re-run the CLI for every operation: no Captain process memory survives a round.
 assignment_cases() {
   local wf="$T/fx/build-test-review.json" st="$S/assignment/workflow.json" f="$T/assignment.md" before
-  jq '.loops["qa-fix"].maxIterations = 1' "$FEATURE_DEF" > "$wf" || { bad 'cannot shorten the assignment fixture loop'; return; }
+  jq '.loops["qa-fix"].maxIterations = 1 | del(.parallel)' "$FEATURE_DEF" > "$wf" || { bad 'cannot shorten the assignment fixture loop'; return; }
   adv "$wf" "$st" --task 'stable sessions' --role implementer=test-engineer
   check 'assignment: a new run offers one launch for the unassigned implementer' "$(o '.assignment.next')" launch
   rres "$f" done aaaaaaa bbbbbbb
@@ -420,10 +421,10 @@ legacy_assignment_case() {
 . "$FIX_SRC/tests/workflows-parallel.sh"
 # shellcheck source=tests/workflows-adjudication.sh
 . "$FIX_SRC/tests/workflows-adjudication.sh"
-# The existing parallel cases pin the verifier routing of runs started on the legacy shape; the direct cases
-# cover the current definition.
-legacy_parallel_cases() { FM_WORKFLOWS_ROOT="$LEGACY_ROOT" FEATURE_DEF="$LEGACY_DEF" parallel_cases; }
-if [ "${1:-}" = parallel ]; then legacy_parallel_cases; parallel_direct_cases; finish; fi
+# The parallel cases pin the verifier routing of runs that opted into the legacy two-member group; the
+# direct and group cases cover the shipped default.
+legacy_parallel_cases() { FM_WORKFLOWS_ROOT="$LEGACY_PAR_ROOT" FEATURE_DEF="$LEGACY_PAR_DEF" parallel_cases; }
+if [ "${1:-}" = parallel ]; then legacy_parallel_cases; parallel_direct_cases; group_cases; finish; fi
 if [ "${1:-}" = adjudication ]; then BTR=build-test-review; adjudication_cases; finish; fi
 
 assignment_cases
@@ -445,9 +446,15 @@ expect_invalid() {
 }
 
 legacy_parallel_cases
-EXPECT_DEF="$LEGACY_DEF" FEATURE_DEF="$LEGACY_DEF" parallel_definition_cases
+EXPECT_DEF="$LEGACY_PAR_DEF" FEATURE_DEF="$LEGACY_PAR_DEF" parallel_definition_cases
 parallel_direct_cases
 parallel_direct_definition_cases
+group_cases
+# The timing fixture drives the real engine with concurrent simulated workers (tests/workflows-timing.sh).
+out=$(/bin/bash "$FIX_SRC/tests/workflows-timing.sh" --unit 0 2>&1); rc=$?
+check 'timing fixture: the run completes with member reports recorded concurrently' "$rc/$(printf '%s\n' "$out" | sed -n 's/^status: //p')" '0/complete'
+check 'timing fixture: each round is implement, classify and one judge group with security' \
+  "$(printf '%s\n' "$out" | sed -n 's/^stage [0-9]*: //p' | paste -sd '|' -)" 'implement#1|classify#1|qa#1 review#1 security#1|implement#2|classify#2|qa#2 review#2 security#2|ship#1'
 
 # --- 1. definitions and negative fixtures ---------------------------------------------
 ALL='build-test-review plan-build-test-review bug-fix refactor ui-build-verify-review research-decide'
@@ -710,7 +717,10 @@ kt 'a sensitive surface without a security review' '```risk\n{"tier":"medium","s
 kt 'a high tier without a security review' '```risk\n{"tier":"high","security":"not-required","commit":"bbbbbbb","reasons":["x"]}\n```\n' 1 'a high tier requires a security review'
 
 # --- 3. the engine on scripted outcome sequences -------------------------------------------
+# 3a-3i2 pin the serial routing that runs started before the judge group became the default keep
+# (engine 3, SERIAL_ROOT); 3j-3k run the shipped definitions end to end with their judge group.
 BTR=build-test-review
+export FM_WORKFLOWS_ROOT="$SERIAL_ROOT"
 mkdir -p "$S/a" "$S/b" "$S/c" "$S/d" "$S/e" "$S/f" "$S/g" "$S/h" "$S/i"
 
 # 3a. straight through, security not required
@@ -1000,7 +1010,7 @@ st_impl $BTR "$st" bbbbbbb ccccccc '[]'
 check '3i: observe: a fix that leaves a handed id unanswered is let through, logged' "$(jq -c '.history[-1].gates | map(.gate)' "$st")" '["answers"]'
 # enforce: the step is sent back with the problems; after two blocks of one gate the third is let through (escaped)
 mkdir -p "$T/wfroot-enf" "$S/enf"
-jq '.gates.commit = "enforce" | .gates.evidence = "enforce"' "$FEATURE_DEF" > "$T/wfroot-enf/build-test-review.json"
+jq '.gates.commit = "enforce" | .gates.evidence = "enforce" | del(.parallel)' "$FEATURE_DEF" > "$T/wfroot-enf/build-test-review.json"
 export FM_WORKFLOWS_ROOT="$T/wfroot-enf"
 st=$S/enf/workflow.json
 st_start $BTR "$st" 'TASK-ENF'
@@ -1052,22 +1062,28 @@ adv $BTR "$st" --report "$T/ver-miss.md"
 check '3i2: observe: a verifier that leaves a finding unaccounted for is let through, logged' "$(jq -c '.history[-1].gates | map([.gate, .status])' "$st")" '[["coverage","would-block"]]'
 has '3i2: ... naming the missing id' "$(jq -r '.history[-1].gates[0].problems[0]' "$st")" 'finding REV-2 is in neither feedback nor dropped'
 
-# 3j. plan-build-test-review: the plan travels to every later step
+# 3j. plan-build-test-review: the plan travels to every later step, the judge group included. The
+#     planner's independent tasks are not started in parallel: one implement round takes the whole plan.
 PBTR=plan-build-test-review
 st=$S/h/plan.json
-printf '# Plan\nAssumptions: ...\n' > "$T/plan.md"
+printf '# Plan\nT1: export the rows as CSV (Blocked by: none)\nT2: add the download button (Blocked by: none)\n' > "$T/plan.md"
 adv $PBTR "$st" --task 'TASK-J'
 check '3j: the plan workflow starts at plan, with the planner role (a report step)' "$(o '"\(.step) \(.role) \(.roleName) \(.output)"')" 'plan planner planner report'
 adv $PBTR "$st" --outcome done --report "$T/plan.md"
 check '3j: plan done -> implement' "$(o .step)" implement
+check '3j: two planner tasks marked independent start as one implement round, not in parallel' \
+  "$(o '[.step, .assignment.round, has("fork")] | @json')/$(jq -c '[.runs | keys[] | select(. != "plan")]' "$st")" '["implement","implement#1",false]/["implement"]'
 plan_snapshot=$(o '.inputs[] | select(.name == "plan") | .report')
 check '3j: implement receives exactly the recorded plan report' "$(cat "$plan_snapshot")" "$(cat "$T/plan.md")"
 st_impl $PBTR "$st" aaaaaaa bbbbbbb
 st_risk $PBTR "$st" low not-required bbbbbbb
+check '3j: the judge group opens after classify' "$(o '[.fork.members[].round] | join(" ")')" 'qa#1 review#1'
 check '3j: qa is handed the same plan snapshot' "$(o '"\(.step) \(.inputs[] | select(.name == "plan") | .report)"')" "qa $plan_snapshot"
+ps=$st PWF=$PBTR pclaim 'review#1' reviewer
+check '3j: the reviewer in the group is handed the same plan snapshot' "$(o '"\(.step) \(.inputs[] | select(.name == "plan") | .report)"')" "review $plan_snapshot"
 st_vd $PBTR "$st" PASS bbbbbbb
-check '3j: the reviewer is handed the same plan snapshot' "$(o '"\(.step) \(.inputs[] | select(.name == "plan") | .report)"')" "review $plan_snapshot"
 st_vd $PBTR "$st" PASS bbbbbbb
+check '3j: the whole group passed -> ship' "$(o .step)" ship
 st_vd $PBTR "$st" PASS bbbbbbb
 adv $PBTR "$st" --outcome done
 check '3j: the plan workflow completes' "$(o .status)" complete
@@ -1106,10 +1122,12 @@ st_impl $BF "$st" bbbbbbb ccccccc
 check '3k: fix done -> classify (the whole change since the test base)' "$(o '"\(.step) \(.inputs[] | select(.name == "change") | .value)"')" 'classify aaaaaaa..ccccccc'
 check '3k: the fixing worker owns the new head, not the tester' "$(o .branchOwner)" fixture-implementer
 st_risk $BF "$st" medium not-required ccccccc
+check '3k: bug-fix opens the judge group after classify' "$(o '[.fork.members[].round] | join(" ")')" 'qa#1 review#1'
 has '3k: qa treats a later edit of the regression test as a finding' "$(o .spec)" 'any change to it after its commit is an IMPORTANT finding'
 check '3k: qa receives the regression-test report' "$(o '.inputs[] | select(.name == "regression-test") | .step')" regression-test
 st_vd $BF "$st" PASS ccccccc
 st_vd $BF "$st" PASS ccccccc
+check '3k: the whole group passed -> ship' "$(o .step)" ship
 st_vd $BF "$st" PASS ccccccc
 adv $BF "$st" --outcome done
 check '3k: bug-fix completes' "$(o .status)" complete
@@ -1124,22 +1142,28 @@ adv $RF "$st" --task 'TASK-RF'
 check '3k: refactor starts with the refactorist as the implementer' "$(o '"\(.step) \(.roleName)"')" 'refactor refactorist'
 st_impl $RF "$st" aaaaaaa bbbbbbb
 st_risk $RF "$st" low not-required bbbbbbb
+check '3k: refactor opens the judge group after classify' "$(o '[.fork.members[].round] | join(" ")')" 'qa#1 review#1'
 has '3k: refactor qa is told behavior must be unchanged' "$(o .spec)" 'behavior must be unchanged'
-# ui
+# ui: the real-browser verification is a member of the same group, not a serial step before review
 UI=ui-build-verify-review
 st=$S/i/ui.json
 st_to_qa $UI "$st" medium not-required 'TASK-UI'
+check '3k: ui: QA, the real-browser verification and the review open together on one head' \
+  "$(o '[.fork.head, (.fork.members[] | "\(.step)/\(.assignment.role)")] | join(" ")')" 'bbbbbbb qa/qa ui-verify/ui review/reviewer'
+check '3k: ui: the browser verification is the qa role in its own worker slot' "$(jq -r '.definition.roles.ui' "$st")" qa
 st_vd $UI "$st" PASS bbbbbbb
-check '3k: ui: qa PASS -> a real-browser verification by the qa role, before the review' "$(o '"\(.step) \(.roleName)"')" 'ui-verify qa'
-check '3k: ui: the browser verification has its own worker slot, apart from the qa step' "$(o .role)" 'ui'
 st_vd $UI "$st" FAIL bbbbbbb 'UI-1:BLOCKER:the submit button stays disabled after a valid form'
-check '3k: ui verification FAIL -> the implementer (qa-fix loop)' "$(o '"\(.step) \(.loops["qa-fix"].used)"')" 'implement 1'
-st_impl $UI "$st" bbbbbbb ccccccc
+st_vd $UI "$st" PASS bbbbbbb
+check '3k: ui verification FAIL -> the implementer with the browser item (qa-fix loop)' "$(o '"\(.step) \(.loops["qa-fix"].used) \(.inputs[].items[]?.id)"')" 'implement 1 ui-verify/UI-1'
+st_impl $UI "$st" bbbbbbb ccccccc '[{"id":"ui-verify/UI-1","status":"fixed","evidence":"drove the form in the browser: the button enables after a valid entry"}]'
 st_risk $UI "$st" medium not-required ccccccc
+ps=$st PWF=$UI pclaim 'ui-verify#2' ui
+check '3k: ui: the browser member re-runs with its failing step to re-drive' "$(o '"\(.step) \(.inputs[] | select(.name == "feedback") | .items[0].id)"')" 'ui-verify ui-verify/UI-1'
+has '3k: ui: ... on the delta' "$(o .spec)" 'bbbbbbb..ccccccc'
 st_vd $UI "$st" PASS ccccccc
-check '3k: ui: the browser step re-runs with the failing step to re-drive' "$(o '"\(.step) \(.inputs[] | select(.name == "feedback") | .items[0].id)"')" 'ui-verify UI-1'
 st_vd $UI "$st" PASS ccccccc
-check '3k: ui: browser PASS -> review' "$(o .step)" review
+st_vd $UI "$st" PASS ccccccc
+check '3k: ui: every member passed -> ship' "$(o .step)" ship
 # research-decide
 RD=research-decide
 st=$S/i/research.json
@@ -1211,7 +1235,8 @@ adv $BTR "$S/pinned.json" --task 'TASK-P'
 jq '.steps.implement.on.done = "qa" | .version += 1' "$T/wfroot-a/build-test-review.json" > "$T/wfroot-a/x.json" && mv "$T/wfroot-a/x.json" "$T/wfroot-a/build-test-review.json"
 st_impl $BTR "$S/pinned.json" aaaaaaa bbbbbbb
 check 'a task in flight keeps the version and routing it started with' "$(o '"\(.step) \(.version)"')" "classify $FEATURE_VERSION"
-unset FM_WORKFLOWS_ROOT
+# Sections 4-6 read the serial runs above and pin serial handoffs and routes.
+export FM_WORKFLOWS_ROOT="$SERIAL_ROOT"
 # a state file must not sit in a repository that would track it
 mkdir -p "$T/repo-in-way"; git -C "$T/repo-in-way" init -q
 adv $BTR "$T/repo-in-way/workflow.json" --task x
@@ -1332,7 +1357,7 @@ check '6: legacy verifier confirmations are their own event, not new findings' "
 check '6: a direct run records no confirmation: the implementer answers are the next record' "$(jq -rsc '[.[] | select(.event == "confirmed" or .event == "answer") | [.event, .id, .disposition, .role]]' "$RET")" '[["answer","REV-1","fixed","senior-fullstack"],["answer","REV-4","fixed","senior-fullstack"]]'
 check '6: completion is recorded with the rounds' "$(jq -rc 'select(.event == "complete") | .detail.rounds["review-fix"]' "$RET")" 1
 check '6: the retro log lives in the task data folder, never in the repository' "$(git -C "$FIX_SRC" status --porcelain | grep -c retro.jsonl)" 0
-check '6: gate observations are recorded' "$(jq -rs '[.[] | select(.event == "gate")] | length' "$S/i/retro.jsonl")" 4
+check '6: gate observations are recorded (3i: evidence, stale commit, unanswered id)' "$(jq -rs '[.[] | select(.event == "gate")] | length' "$S/i/retro.jsonl")" 3
 check '6: an escalation is recorded for each escalated run' "$(jq -rs '[.[] | select(.event == "escalation")] | length' "$S/g/retro.jsonl")" 4
 check '6: a change of direction is recorded each time one is raised' "$(jq -rs '[.[] | select(.event == "change-direction")] | length' "$S/f/retro.jsonl")" 4
 check '6: a refuted finding is recorded as dropped, with its reason' "$(jq -rc 'select(.event == "dropped") | [.id, .detail.reason]' "$S/d/retro.jsonl" | tr '\n' ' ')" '["REV-1","style-only"] ["REV-2","not-reproducible"] '
@@ -1362,6 +1387,7 @@ range_end=$(grep -o 'crew-dispatch.json:raw:1-[0-9]*' "$POLICY" | sed 's/.*-//')
 check 'policy section 3 reads the whole dispatch profile (its raw range reaches the last line)' \
   "$([ "${range_end:-0}" -ge "$(wc -l < "$DISPATCH" | tr -d ' ')" ] && echo yes || echo "no (1-${range_end:-none})")" yes
 
+unset FM_WORKFLOWS_ROOT
 # --- 7. the army check, the call graph, the role manifest and the forcing rule ----------------------
 out=$("$W" check 2>&1); rc=$?
 check '7: the army check passes on the shipped repository' "$rc" 0

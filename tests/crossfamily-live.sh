@@ -226,8 +226,9 @@ drive() {
   "$W" next "$CASE_WORKFLOW" "$STATE" --task "$CASE_TASK" > "$RUN/start.json" 2>&1 || { DRIVE_ERR="cannot start the workflow: $(cat "$RUN/start.json")"; return 1; }
   # This experiment compares model families with independent context on every
   # turn (including CLIs with persistence disabled). Replay the engine-2
-  # protocol in this scratch fixture; it is not a worker-reuse test.
-  jq '.engine = 2 | del(.slots, .branchOwner)' "$STATE" > "$STATE.fresh-context" \
+  # protocol in this scratch fixture; it is not a worker-reuse test. Its
+  # comparison baseline is the serial shape, so the judge group is dropped.
+  jq '.engine = 2 | del(.slots, .branchOwner, .definition.parallel)' "$STATE" > "$STATE.fresh-context" \
     && mv "$STATE.fresh-context" "$STATE" || { DRIVE_ERR='cannot create the engine-2 experiment fixture'; return 1; }
   N=0
   local out status kind step iter role output

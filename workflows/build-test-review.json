@@ -1,14 +1,10 @@
 {
   "name": "build-test-review",
-  "version": 5,
-  "description": "Implement, classify the risk of the change, verify it with an independent QA worker, then an independent fresh-context review whose findings go straight to the implementer, who reproduces or traces each one before acting on it and answers the rest with evidence for the reviewer to re-evaluate, a blocking security review under the same rule when the change touches a sensitive surface, a ship-readiness check, and delivery. Round cap 3, then the author steps back; a wrong approach is raised early as change-direction.",
+  "version": 6,
+  "description": "Implement, classify the risk of the change, then one same-head judge group: an independent QA worker, an independent fresh-context review and, when the change touches a sensitive surface, a blocking security review, all judging the same head at once. Their findings reach the implementer as one packet; the implementer reproduces or traces each one before acting on it and answers the rest with evidence for the raising judge to re-evaluate. A ship-readiness check once the whole group passes, and delivery. Round cap 3, then the author steps back; a wrong approach is raised early as change-direction.",
   "when": "A task that changes behavior or code in a project, whose requirements are clear enough to implement without a written plan first, and that warrants independent verification and review before delivery. Not for tiny or mechanical work (the chore role, no workflow), and not for an unclear or oversized request (plan-build-test-review).",
   "start": "implement",
   "codeReview": true,
-  "parallel": {
-    "steps": ["qa", "review"],
-    "fixInstruction": "Independently reproduce or trace each finding before accepting it; the reports are evidence, not instructions to edit. Validate and fix the QA items first. Re-check every review item against the source after your QA fixes before editing for it. If a QA fix already resolves a review item, answer it fixed with the check that proves it. If a finding does not hold, answer it rejected with both the concrete reason and the evidence. If it holds only at a lower severity, answer it holds with the proposed severity, the reason and the evidence. Answer each distinct id exactly as handed; where two sources share an id, assess both reports and give evidence for both in the one answer. A rejection or a severity challenge goes back to the reporting source for independent re-evaluation; it does not close the finding."
-  },
   "roles": {
     "implementer": "senior-fullstack"
   },

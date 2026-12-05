@@ -2,7 +2,9 @@
 # workflow definition, the shape a run started before the verifier steps were removed still embeds:
 # review and security fail into verify-review and verify-security (role finding-verifier), which
 # route confirmed findings to the fix step; the implementer, QA and ship read the verifiers' feedback.
-# Engine tests use it to prove those in-flight runs keep their pinned routing.
+# Engine tests use it to prove those in-flight runs keep their pinned routing. Those runs were serial
+# unless opted into the two-member qa/review group, so the judge group is removed; a test that needs
+# the opted-in shape adds `.parallel.steps = ["qa", "review"]` back.
 def vstep($judged; $on): {
   kind: "work", role: "verifier",
   instruction: "Try to disprove each finding in the feedback input before it goes back to the implementer. Every handed id appears exactly once, in feedback (confirmed) or in dropped. You add no findings of your own. Record the head commit.",
@@ -18,6 +20,7 @@ def legacy_steps($self):
 .steps.review.on as $review
 | .steps.security.on as $security
 | .version -= 1
+| del(.parallel)
 | .roles.verifier = "finding-verifier"
 | .steps |= with_entries(.key as $self
     | .value.input |= (if . == null then null else map(if .from == "feedback" or .from == "feedback-all" then .steps |= legacy_steps($self) else . end) end)

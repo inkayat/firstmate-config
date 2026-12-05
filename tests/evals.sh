@@ -195,7 +195,7 @@ check '3: fixture integrity rejects key and control collisions' "$rc" 1
 # --- 4. the loop end to end on a fixture -------------------------------------------------------------
 export FM_HOME="$T/fmhome"; D="$FM_HOME/data"; mkdir -p "$D/task-one" "$D/task-two"
 BTR=build-test-review
-run_task() { # <task> <class>: implement, classify, QA fails with the class, fix, ... complete
+run_task() { # <task> <class>: implement, classify, the judge group (QA fails with the class, review passes), fix, ...
   local task=$1 cls=$2 st="$D/$1/workflow.json" f n=0
   rep() { n=$((n + 1)); f="$T/ev-$task-$n.md"; printf '%s' "$1" > "$f"; fixture_work_result "$W" "$BTR" "$st" --report "$f" >/dev/null; }
   "$W" next $BTR "$st" --task "demo $task" >/dev/null
@@ -205,6 +205,7 @@ run_task() { # <task> <class>: implement, classify, QA fails with the class, fix
 {\"verdict\":\"FAIL\",\"commit\":\"bbbbbbb\",\"feedback\":[{\"id\":\"QA-1\",\"severity\":\"BLOCKER\",\"class\":\"$cls\",\"what\":\"the retry hides the timeout\",\"where\":\"src/app.py:12\",\"layer\":\"author\"}]}
 \`\`\`
 "
+  rep $'```verdict\n{"verdict":"PASS","commit":"bbbbbbb","feedback":[]}\n```\n'
 }
 run_task task-one swallowed-error
 run_task task-two swallowed-error

@@ -29,8 +29,9 @@
       "type": "object",
       "required": ["steps", "fixInstruction"],
       "additionalProperties": false,
+      "description": "The same-head judge group: the listed verdict steps, in their serial pass order, judge one head at once and join into one fix packet. A member whose pass route from the previous member is conditional (when) joins only when that route is taken.",
       "properties": {
-        "steps": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/name" } },
+        "steps": { "type": "array", "minItems": 2, "uniqueItems": true, "items": { "$ref": "#/$defs/name" } },
         "fixInstruction": { "$ref": "#/$defs/text" }
       }
     },

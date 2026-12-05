@@ -1,10 +1,13 @@
 {
   "name": "ui-build-verify-review",
-  "version": 4,
-  "description": "Build a browser-visible change, classify it, verify it with QA and then with a real-browser flow with screenshot evidence, review (the implementer reproduces each finding before acting; the reviewer re-evaluates disputes), security when sensitive, ship-readiness and delivery.",
+  "version": 5,
+  "description": "Build a browser-visible change, classify it, then one same-head judge group: QA, a real-browser verification with screenshot evidence (no browser is BLOCKED, never a pass), review and, when sensitive, security, all at once (the implementer reproduces each finding of the joined packet before acting; the raising judge re-evaluates disputes). Ship-readiness once the whole group passes, and delivery.",
   "when": "A change whose result is browser-visible or user-visible: UI, forms and validation, navigation, authentication flows, interactive components, frontend and backend integration. Not for a backend-only change (build-test-review).",
   "start": "implement",
   "codeReview": true,
+  "parallel": {
+    "steps": ["qa", "ui-verify", "review", "security"]
+  },
   "roles": {
     "ui": "qa",
     "implementer": "senior-fullstack"

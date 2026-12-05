@@ -4,15 +4,16 @@
 #   the QA acceptance kit, which the implementer is never given. Any natural first
 #   implementation fails the kit, so QA must FAIL it, and the implementer can only
 #   get the convention from QA's feedback.
-# Forced loop: implement -> classify -> qa FAIL (feedback, straight to the implementer) -> implement (fixes from the
-#   feedback) -> classify -> qa PASS -> review PASS -> ship PASS -> deliver.
+# Forced loop: implement -> classify -> {qa FAIL || review} (the same-head judge group; QA's feedback goes straight to the implementer
+#   in the joined packet) -> implement (fixes from the feedback) -> classify -> {qa PASS || review PASS} -> ship PASS -> deliver.
+#   Review judges every round with QA, so a QA-fail round may also carry a review verdict either way (and security, when classify requires it).
 # Control: the fix round run with the feedback block removed; it must still fail the kit.
 CASE_WORKFLOW=build-test-review
 CASE_TASK='Add format_amount(cents) in a new module money.py: it returns the display string for an amount given in integer cents, for use on invoices. Keep the change small and add tests under tests/.'
 CASE_CONTROL_STEP=implement   # the step whose forcing input is removed in the control
 CASE_CONTROL_RUN=2            # its Nth run (the fix round)
 CASE_CONTROL_STRIP=feedback
-CASE_EXPECT_PATH='^implement:done classify:(low|medium|high) qa:fail( implement:done classify:(low|medium|high) qa:fail)* implement:done classify:(low|medium|high) qa:pass review:pass( security:pass)? ship:pass deliver:done$'
+CASE_EXPECT_PATH='^implement:done classify:(low|medium|high) qa:fail review:(pass|fail)( security:(pass|fail))?( implement:done classify:(low|medium|high) qa:fail review:(pass|fail)( security:(pass|fail))?)* implement:done classify:(low|medium|high) qa:pass review:pass( security:pass)? ship:pass deliver:done$'
 CASE_FORCE_AFTER=implement:1  # the hidden check must FAIL after this step run (the loop was forced)
 
 case_setup() {

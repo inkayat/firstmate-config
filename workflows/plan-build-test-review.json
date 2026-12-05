@@ -1,7 +1,7 @@
 {
   "name": "plan-build-test-review",
-  "version": 4,
-  "description": "Plan first, then build-test-review: implement, classify, independent QA, fresh-context review whose findings the implementer reproduces before acting and the reviewer re-evaluates when disputed, a blocking security review when sensitive, ship-readiness and delivery. The plan reaches every later step.",
+  "version": 5,
+  "description": "Plan first, then build-test-review: implement, classify, then one same-head judge group (independent QA, a fresh-context review and, when sensitive, a blocking security review, all at once) whose findings reach the implementer as one packet; the implementer reproduces each before acting and the raising judge re-evaluates what is disputed. Ship-readiness once the whole group passes, and delivery. The plan reaches every later step.",
   "when": "A task that needs the build-test-review treatment and whose requirement is unclear, ambiguous, or too large to start: an assumption would have to be guessed, or the work needs an ordered task list with acceptance criteria before anyone implements it. A clear, bounded task goes to build-test-review; tiny or mechanical work uses no workflow.",
   "start": "plan",
   "codeReview": true,
