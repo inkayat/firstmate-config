@@ -221,7 +221,7 @@ precheck_delta() ( # <object-only git dir> <task dir> <old base> <old head> <new
 # fallback), never a weaker tier.
 precheck_rebase_tier() ( # <object-only git dir> <task dir> <old base> <old head> <new base> <new head>
   set -o pipefail
-  local work=$1 dir=$2 ob=$3 oh=$4 nb=$5 nh=$6 tmp rc=0 counts pairs unequal path record overlap
+  local work=$1 dir=$2 ob=$3 oh=$4 nb=$5 nh=$6 tmp rc=0 counts pairs unequal path record overlap refresh=false merged
   pg() { precheck_git --git-dir="$work" "$@"; }
   list() { jq -Rsc 'split("\u0000")[:-1]' < "$1"; }
   fallback() {
@@ -237,13 +237,25 @@ precheck_rebase_tier() ( # <object-only git dir> <task dir> <old base> <old head
     [ "$?" -eq 1 ] && fallback "indeterminate: the old base $ob is not an ancestor of the new base $nb (rewritten upstream)"
     fallback 'checker error: git merge-base failed'
   }
-  pg range-diff --no-color --no-notes --no-ext-diff --no-textconv --diff-merges=first-parent "$ob..$oh" "$nb..$nh" \
-    > "$tmp/range-diff" 2>/dev/null || fallback 'checker error: git range-diff failed'
-  # Pair lines only; patch lines are indented by four spaces.
-  counts=$(/usr/bin/perl -ne '
-    if (/^ {0,3}(?:\d+|-+): +(?:[0-9a-f]+|-+) ([=!<>]) +(?:\d+|-+): +(?:[0-9a-f]+|-+)(?: |$)/) { $n++; $d++ if $1 ne "=" }
-    END { printf "%d %d\n", $n, $d }' "$tmp/range-diff") || fallback 'checker error: cannot read the range-diff'
-  read -r pairs unequal <<<"$counts"
+  # A history-preserving refresh of a published head: the new head merges the
+  # exact new base into the exact old head, and its tree is Git's own clean
+  # merge of the two. The change's commits are untouched by construction, so
+  # they pair unchanged; any other shape goes through git range-diff.
+  if [ "$(pg rev-list --parents -n 1 "$nh" 2>/dev/null)" = "$nh $oh $nb" ] &&
+     merged=$(pg merge-tree --write-tree --no-messages "$oh" "$nb" 2>/dev/null) &&
+     [ "$merged" = "$(pg rev-parse --verify -q "$nh^{tree}")" ]; then
+    refresh=true
+    pairs=$(pg rev-list --count --no-merges "$ob..$oh") || fallback 'checker error: cannot count the change commits'
+    unequal=0
+  else
+    pg range-diff --no-color --no-notes --no-ext-diff --no-textconv --diff-merges=first-parent "$ob..$oh" "$nb..$nh" \
+      > "$tmp/range-diff" 2>/dev/null || fallback 'checker error: git range-diff failed'
+    # Pair lines only; patch lines are indented by four spaces.
+    counts=$(/usr/bin/perl -ne '
+      if (/^ {0,3}(?:\d+|-+): +(?:[0-9a-f]+|-+) ([=!<>]) +(?:\d+|-+): +(?:[0-9a-f]+|-+)(?: |$)/) { $n++; $d++ if $1 ne "=" }
+      END { printf "%d %d\n", $n, $d }' "$tmp/range-diff") || fallback 'checker error: cannot read the range-diff'
+    read -r pairs unequal <<<"$counts"
+  fi
   precheck_relevant "$work" "$tmp" "$ob" "$oh" "$nb" "$nh" 2>/dev/null || fallback 'checker error: cannot compare upstream and change paths'
   pg diff --no-renames --name-only -z "$ob" "$nb" > "$tmp/upstream-all" 2>/dev/null || fallback 'checker error: git diff failed'
   # The conflicts the author had to resolve: the old change replayed on the new base.
@@ -274,7 +286,7 @@ precheck_rebase_tier() ( # <object-only git dir> <task dir> <old base> <old head
       || fallback "indeterminate: the frozen-core authority at $tree is unreadable"
   done
   record=$(jq -nc --arg ob "$ob" --arg oh "$oh" --arg nb "$nb" --arg nh "$nh" \
-    --argjson pairs "$pairs" --argjson unequal "$unequal" --argjson upstream "$(list "$tmp/upstream-all")" \
+    --argjson pairs "$pairs" --argjson unequal "$unequal" --argjson refresh "$refresh" --argjson upstream "$(list "$tmp/upstream-all")" \
     --argjson conflicts "$(list "$tmp/conflicts")" --argjson changed "$(list "$tmp/changed")" \
     --argjson overlap "$(list "$tmp/selected")" --argjson authority "$authority" '
     # Upstream edits to these change the rules a judge applies, as do paths
@@ -290,16 +302,20 @@ precheck_rebase_tier() ( # <object-only git dir> <task dir> <old base> <old head
     def names: join(", ");
     ($upstream | map(select(rule))) as $rules
     | {oldBase:$ob, oldHead:$oh, newBase:$nb, newHead:$nh, fallback:false,
-       rangeDiff:{pairs:$pairs, changed:$unequal},
+       rangeDiff:{pairs:$pairs, changed:$unequal, refresh:$refresh},
        paths:{conflicts:$conflicts, changed:$changed, overlap:$overlap, rules:$rules}} as $facts
     | def row($n; $gates; $why): $facts + {row:$n, gates:$gates, rationale:$why};
       def full($why): row(4; "full"; $why) + {fallback:($why | test("^(indeterminate|unclassified)"))};
+      def how: if $refresh then "a clean merge of the new base into the judged head" else "empty range-diff" end;
     if $pairs == 0 then full("indeterminate: git range-diff paired no commits")
     elif $unequal == 0 then
       if ($conflicts | length) > 0 then full("indeterminate: Git replays conflicts in \($conflicts | names) but the patch series is unchanged")
+      # An unchanged series must leave every path patch the same, except where upstream overlaps.
+      elif ($changed - $overlap - $rules | length) > 0 then
+        full("indeterminate: the patch series is unchanged but the change differs in \($changed - $overlap - $rules | names)")
       elif ($overlap + $rules | length) == 0 then
-        row(1; "tests-and-ci"; "empty range-diff; upstream touched no path of the change, no declared or literal direct dependency, and no rule file")
-      else row(2; "tests-and-overlap-review"; "empty range-diff; upstream touched \($overlap + $rules | unique | names) without conflict")
+        row(1; "tests-and-ci"; "\(how); upstream touched no path of the change, no declared or literal direct dependency, and no rule file")
+      else row(2; "tests-and-overlap-review"; "\(how); upstream touched \($overlap + $rules | unique | names) without conflict")
       end
     elif ($conflicts | length) == 0 then
       if ($changed | length) == 0 then full("indeterminate: the range-diff changed but no path patch changed")
@@ -616,10 +632,13 @@ precheck_advance() (
     | if $action=="ship" then .deterministic.delivery=null else . end
     | if $issue=="conflict" then .emit += [pre_event("merge-conflict"; {target:$tip, preventedRounds:(if $action=="commit" or $action=="qa-entry" then 1 else 0 end)})] else . end
     | if $action=="qa-entry" then .runs[$next] -= 1 else . end
+    # The budget counts only returns for conflict resolution (or a reported
+    # head without the requested target); a clean base sync never spends it.
     | if $issue!="" and $n<$max then
         .definition.steps.ship.on.fail.to as $fix
-        | .deterministic.rebases += 1
-        | .deterministic.request={step:$fix, reason:$issue, base:$tip, head:$head, round:($n+1)}
+        | ($issue!="lagging") as $counted
+        | (if $counted then .deterministic.rebases += 1 else . end)
+        | .deterministic.request={step:$fix, reason:$issue, base:$tip, head:$head, round:(if $counted then $n+1 else $n end), counted:$counted}
         | .emit += [pre_event("rebase-request"; .deterministic.request)]
         | move($fix)
       elif $issue=="conflict" then
@@ -634,7 +653,7 @@ precheck_advance() (
           else . end
         | if $action=="ship" then
             .deterministic.disclosure=(if $issue=="lagging" then
-              "Rebase limit reached (\($max) requests): reviewed head \($head) does not contain target \($tip), but Git merge preview was clean. Open for review only; this does not authorize merge."
+              "Rebase limit reached (\($max) conflict rebases): reviewed head \($head) does not contain target \($tip), but Git merge preview was clean. Open for review only; this does not authorize merge."
               else null end)
             | if $mode=="prepare" then
                 if current_pass("ship"; $head) then .deterministic.delivery={head:$head, base:$tip}
@@ -707,13 +726,14 @@ precheck_merge_ask() ( # <state file> <task dir> <live PR head> <passed|failed|p
         | .deterministic.rebases as $n | .deterministic.maxRebases as $max
         | if $n < $max then
             .definition.steps.ship.on.fail.to as $fix
-            | .deterministic.rebases += 1
-            | .deterministic.request = {step:$fix, reason:$issue, base:$tip, head:$h, round:($n + 1)}
+            | ($issue == "conflict") as $counted
+            | (if $counted then .deterministic.rebases += 1 else . end)
+            | .deterministic.request = {step:$fix, reason:$issue, base:$tip, head:$h, round:(if $counted then $n + 1 else $n end), counted:$counted}
             | .emit += [ask_event("rebase-request"; .deterministic.request)]
             | enter_step($fix)
           else
             .status = "escalated"
-            | .escalation = {reason:"Merge ask withheld: rebase limit reached (\($max) requests); head \($h) does not contain target \($tip) (merge preview: \($preview))", step:"deliver", loop:"rebase"}
+            | .escalation = {reason:"Merge ask withheld: rebase limit reached (\($max) conflict rebases); head \($h) does not contain target \($tip) (merge preview: \($preview))", step:"deliver", loop:"rebase"}
             | .emit += [ask_event("round-cap"; {loop:"rebase", max:$max, status:$preview, target:$tip}),
                         ask_event("escalation"; {reason:"stale at merge ask at the rebase cap", target:$tip})]
           end

@@ -12,13 +12,17 @@ record() {
   if [ -n "${WHO:-}" ]; then OUT=$(drive_pr "$S" "$WHO" --report "$REP")
   else OUT=$(fixture_work_result "$W" "$WF" "$S" --report "$REP"); fi
 }
-# fixture_work_result with per-PR worker ids, so several PRs share one repository.
+# fixture_work_result with per-PR worker ids, so several PRs share one repository;
+# an open fork records its first unheld member.
 drive_pr() { # <state> <worker prefix> <result flags...>
   local st=$1 who=$2 role round previous
   shift 2
   read -r role round previous < <(jq -r 'select(.status == "running")
-    | .definition.steps[.current].role as $role | select($role != null)
-    | "\($role) \(.current)#\(.runs[.current]) \(.slots[$role].round // "-")"' "$st") || role=''
+    | . as $st
+    | (if .fork != null then [(.fork.members // .definition.parallel.steps)[] | select($st.fork.held[.] == null)] | first
+       else .current end) as $cur
+    | .definition.steps[$cur].role as $role | select($role != null)
+    | "\($role) \($cur)#\(.runs[$cur]) \(.slots[$role].round // "-")"' "$st") || role=''
   if [ -n "$role" ]; then
     if [ "$previous" = - ]; then "$W" next "$WF" "$st" --worker "$who-$role" --round "$round" >/dev/null || return; fi
     if [ "$previous" != "$round" ]; then
@@ -1093,6 +1097,73 @@ merge_pr() { # <worker prefix>: the human merge, outside the workflow
   g merge -q --no-ff -m "merge $1" "fm/$1-implementer"
   MAIN=$(g rev-parse HEAD)
 }
+# --- delivery-stage refresh: same run, attributed carry, clean syncs are free --
+# A candidate waiting in delivery keeps its run when main advances. A
+# history-preserving clean merge of the target into the judged head is row 1:
+# every verdict carries to the new head, attributed to the head it was judged
+# on; the isolated mandatory tests rerun on the exact new head and hosted CI
+# must pass on it again. Clean syncs never spend the conflict rebase budget;
+# a refresh that also changes the content inherits nothing.
+carried_here() { # carried steps on $HEAD and the heads they were judged on
+  jq -r --arg h "$HEAD" '[.history[] | select(.commit == $h and .carried != null) | "\(.step)@\(.carried.from)"] | join(" ")' "$S"
+}
+delivery_refresh() {
+  local n judged
+  pass_runner
+  setup delivery-refresh
+  declare_on_main '{"checks":{"test":["fixture-test"]},"shipChecks":{"test":["fixture-ship-test"]},"required":{"test":{"argv":["fixture-ship-test"]}}}'
+  implement "$BASE"
+  judged=$HEAD
+  classify; verdict "$HEAD"; verdict "$HEAD"
+  expect 'delivery refresh: the judge group passed and ship judges the head' .step ship
+  verdict "$HEAD"
+  for n in 1 2 3; do
+    OUT=$(next --prepare-delivery)
+    expect "delivery refresh $n: the candidate waits in delivery, authorized for its exact head" \
+      '[.step,.deliveryReady,.deterministic.delivery.head] | map(tostring) | join(" ")' "deliver true $HEAD"
+    on_main "unrelated upstream $n" "unrelated-$n.txt" "unrelated upstream $n"
+    OUT=$(next --prepare-delivery)
+    expect "delivery refresh $n: the target advance returns a clean sync in the same run, outside the rebase budget" \
+      '[.status,.step,.deliveryReady,.deterministic.rebases,.deterministic.request.reason] | map(tostring) | join(" ")' 'running implement false 0 lagging'
+    has "delivery refresh $n: the author may refresh the published branch by merging the exact target" "$(view .spec)" \
+      'merge the exact target into it'
+    g merge -q --no-ff -m "sync main $n into the delivered candidate" "$MAIN"
+    implement "$MAIN"
+    expect "delivery refresh $n: Git's clean merge of the target into the judged head is row 1 with proven tests" \
+      '[.deterministic.tier.row,.deterministic.tier.tested,.deterministic.tier.rangeDiff.refresh] | map(tostring) | join(" ")' '1 true true'
+    expect "delivery refresh $n: the same run records the new head and moves straight back to delivery" \
+      '[.status,.step,.change.head] | join(" ")' "running deliver $HEAD"
+    check "delivery refresh $n: every verdict carries to the new head, attributed to the head it was judged on" \
+      "$(carried_here)" "classify@$judged qa@$judged review@$judged ship@$judged"
+    check "delivery refresh $n: the mandatory test reran in isolation on the exact new head" \
+      "$(jq -r '.deterministic.shipChecks | [.head, .results.test.status, (.results.test.argv | tojson)] | join(" ")' "$S")" \
+      "$HEAD PASS [\"fixture-ship-test\"]"
+  done
+  check 'delivery refresh: three clean syncs leave the whole conflict rebase budget' \
+    "$(jq -r '[.deterministic.rebases, .deterministic.maxRebases, ([.history[] | select(.step == "implement")] | length)] | join(" ")' "$S")" '0 3 4'
+  OUT=$(next --prepare-delivery)
+  expect 'delivery refresh: the refreshed head is authorized for delivery' '[.deliveryReady,.deterministic.delivery.head] | map(tostring) | join(" ")' "true $HEAD"
+  OUT=$(next --outcome done)
+  OUT=$(next --merge-ask --head "$HEAD" --ci pending)
+  expect 'delivery refresh: hosted CI must pass again on the new head before a merge ask' .mergeAskReady false
+  OUT=$(next --merge-ask --head "$HEAD" --ci passed)
+  expect 'delivery refresh: CI passed on the refreshed head, so the ask is ready' .mergeAskReady true
+  on_main 'unrelated upstream 4' unrelated-4.txt 'unrelated upstream 4'
+  OUT=$(next --merge-ask --head "$HEAD" --ci passed)
+  expect 'delivery refresh: a fourth advance still returns a clean sync; three syncs did not exhaust the budget' \
+    '[.status,.step,.mergeAskReady,.deterministic.rebases,.deterministic.request.reason] | map(tostring) | join(" ")' 'running implement false 0 lagging'
+  OLD=$HEAD
+  g merge -q --no-ff -m 'sync main with an extra change' "$MAIN"
+  printf '%s\n' 'not part of the judged change' > "$R/extra.txt"
+  g add extra.txt
+  g commit -q --amend --no-edit
+  implement "$MAIN"
+  expect 'delivery refresh: a merge that also changes the content takes the full path' \
+    '[.deterministic.tier.row,.deterministic.tier.rangeDiff.refresh,.step] | map(tostring) | join(" ")' '4 false classify'
+  check 'delivery refresh: changed content inherits no verdict' "$(carried_here)" ''
+  no_runner
+}
+
 merge_asks() {
   local who pc_tip
   R="$T/prs-repo"
@@ -1312,7 +1383,8 @@ check_identity() {
 
 if [ "${1:-}" = check-identity ]; then check_identity; finish; fi
 
-if [ "${1:-}" = rebase-tiers ]; then rebase_tiers; merge_asks; finish; fi
+if [ "${1:-}" = rebase-tiers ]; then rebase_tiers; delivery_refresh; merge_asks; finish; fi
+if [ "${1:-}" = delivery-refresh ]; then delivery_refresh; finish; fi
 if [ "${1:-}" = required-judges ]; then required_judges_after_rebase; finish; fi
 if [ "${1:-}" = patch-coverage ]; then post_rebase_patch; finish; fi
 if [ "${1:-}" = refusals ]; then refusal_cases "${2:-}"; finish; fi
@@ -1394,7 +1466,8 @@ commit_all advance-main
 MAIN=$(g rev-parse HEAD)
 g checkout -q "$TOPIC"
 verdict "$HEAD"
-expect 'ship base lag requests rebase instead of launching ship' '[.step,.deterministic.rebases] | join(" ")' 'implement 1'
+expect 'ship base lag requests a clean sync, outside the rebase budget, instead of launching ship' \
+  '[.step,.deterministic.rebases,.deterministic.request.reason] | join(" ")' 'implement 0 lagging'
 if next --outcome 'done' >/dev/null 2>&1; then bad 'direct delivery cannot bypass rebase'; else ok 'direct delivery cannot bypass rebase'; fi
 g rebase -q "$MAIN"
 code_follow_up
@@ -1441,7 +1514,7 @@ expect 'ship verdict alone does not authorize publication' .deliveryReady false
 if next --outcome 'done' >/dev/null 2>&1; then bad 'delivery needs a fresh guard'; else ok 'delivery needs a fresh guard'; fi
 advance_main 'target advanced after ship'
 OUT=$(next --prepare-delivery)
-expect 'final publication guard detects an advance after ship passes' '[.step,.deterministic.rebases,.deliveryReady] | join(" ")' 'implement 2 false'
+expect 'final publication guard detects an advance after ship passes' '[.step,.deterministic.rebases,.deliveryReady] | join(" ")' 'implement 0 false'
 g rebase -q "$MAIN"
 implement "$MAIN"
 expect 'untested row 1 after the publication guard reruns QA on the exact head' \
@@ -1578,6 +1651,7 @@ expect 'both new fork verdicts are required before ship' .step ship
 required_judges_after_rebase
 post_rebase_patch
 rebase_tiers
+delivery_refresh
 merge_asks
 check_identity
 
@@ -1613,33 +1687,63 @@ write_verdict "$HEAD" FAIL '[{"id":"SHIP-1","severity":"IMPORTANT","what":"indep
 record
 expect 'ordinary ship verdict still returns to the author' .step implement
 
-# Advance upstream at ship three times. On the fourth advance, exercise both cap outcomes.
-for cap in clean conflict; do
+# The rebase budget counts only requests that return the change for conflict
+# resolution. clean: four clean syncs at ship, none counted. conflict: three
+# conflict rebases spend it and a fourth conflict escalates. mixed: after three
+# conflict rebases a clean lag reaches ship with the cap disclosure.
+APP_TOPIC='topic
+two
+three
+four
+five
+six
+seven
+eight
+nine'
+for cap in clean conflict mixed; do
   setup "cap-$cap"
   printf '%s\n' '{"checks":{"lint":["untrusted-lint"]}}' > "$R/.firstmate/precheck.json"
   commit_all 'candidate tries to change check declaration'
   implement "$BASE"
   for n in 1 2 3 4; do
     classify; verdict "$HEAD"
-    if [ "$n" -eq 4 ] && [ "$cap" = conflict ]; then
-      g checkout -q main
-      printf '%s\n' conflicting two three four five six seven eight nine > "$R/app.txt"
-      commit_all final-conflict
-      MAIN=$(g rev-parse HEAD)
-      g checkout -q "$TOPIC"
-    else
+    if [ "$cap" = clean ] || { [ "$cap" = mixed ] && [ "$n" -eq 4 ]; }; then
       advance_main "main update $n"
+    else
+      on_main "conflict $n" app.txt "conflict-$n
+two
+three
+four
+five
+six
+seven
+eight
+nine"
     fi
     verdict "$HEAD"
-    if [ "$n" -lt 4 ]; then
-      expect "cap-$cap: ship sends rebase $n to the author" '[.step,.deterministic.rebases] | join(" ")' "implement $n"
-      g rebase -q "$MAIN"
+    if [ "$cap" = clean ] && [ "$n" -eq 4 ]; then
+      expect 'cap-clean: a fourth clean sync is still requested; clean syncs never spend the rebase budget' \
+        '[.status,.step,.deterministic.rebases,.deterministic.request.reason] | join(" ")' 'running implement 0 lagging'
+    elif [ "$n" -lt 4 ]; then
+      if [ "$cap" = clean ]; then
+        expect "cap-$cap: ship sends clean sync $n to the author without spending the budget" \
+          '[.step,.deterministic.rebases,.deterministic.request.reason] | join(" ")' 'implement 0 lagging'
+        g rebase -q "$MAIN"
+      else
+        expect "cap-$cap: ship sends conflict rebase $n to the author, counted" \
+          '[.step,.deterministic.rebases,.deterministic.request.reason] | join(" ")' "implement $n conflict"
+        rebase_onto_main app.txt "$APP_TOPIC"
+      fi
       implement "$MAIN"
       expect "cap-$cap: trusted-base FAIL and NOT_RUN do not stop the workflow" \
         '[.step,.deterministic.checks.results.lint.status,.deterministic.checks.results.typecheck.status,.deterministic.checks.results.test.status] | join(" ")' \
         'classify FAIL PASS NOT_RUN'
-      expect "cap-$cap: an isolated fast-check FAIL keeps a row-1 rebase on the full path" \
-        '[.deterministic.tier.row,(.deterministic.tier.rationale | test("fast check"))] | join(" ")' '4 true'
+      if [ "$cap" = clean ]; then
+        expect "cap-$cap: an isolated fast-check FAIL keeps a row-1 rebase on the full path" \
+          '[.deterministic.tier.row,(.deterministic.tier.rationale | test("fast check"))] | join(" ")' '4 true'
+      else
+        expect "cap-$cap: a resolved code conflict takes the full path" '.deterministic.tier.row' 4
+      fi
     fi
   done
   if [ "$cap" = conflict ]; then
@@ -1651,7 +1755,7 @@ for cap in clean conflict; do
     has 'retro includes adjudication tied to the checked base and head' "$("$FIX_SRC/bin/fm-retro" report --root "$T/data")" \
       '1 adjudicated false failures'
     has 'retro distinguishes counterfactual and prevented rounds' "$retro" 'counterfactual saved rounds: 7; actual prevented rounds: 3'
-  else
+  elif [ "$cap" = mixed ]; then
     expect 'at the cap a clean branch reaches ship without a fourth rebase' '[.step,.deterministic.rebases] | join(" ")' 'ship 3'
     has 'ship handoff reports observed failures without requiring a host retry' "$(view .spec)" 'lint: FAIL'
     verdict "$HEAD"

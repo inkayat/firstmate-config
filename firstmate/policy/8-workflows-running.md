@@ -178,7 +178,7 @@ head under section 1.
    verification stamp marks a stale one). A rebase is not a fix: on engine 6 a deterministic checker
    (no model) sets which gates the rebased head reruns and carries the rest with provenance; rows 2
    and 3 always reclassify and add security if the tier rises. Only code or rule-file conflicts or
-   changes, checker errors and indeterminate inputs take the full path. Conflicts are checked before
+   changes, checker errors and indeterminate inputs take the full path. A clean base sync, even of a delivered head, stays in the same run and never spends the 3-request rebase budget; only conflict returns count. Conflicts are checked before
    the judge group (or a serial run's QA); never substitute host execution for the isolated runner ([prechecks](../../docs/deterministic-prechecks.md)).
 
 ### Convergence, risk and direction

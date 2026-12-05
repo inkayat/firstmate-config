@@ -34,10 +34,13 @@ Git 2.55).
   If review raised blocking findings, ship accepts only a later same-head
   review PASS (a run started on the legacy verifier shape also accepts a
   same-head verifier PASS that accounts for all of them).
-- There are at most three rebase requests, separate from ordinary QA/review
-  fixes. At the cap a conflict escalates; an exact-head QA/review/ship pass and
-  a clean preview can open for review without another rebase. Include the
-  engine's cap disclosure verbatim. It does not authorize merge.
+- At most three rebase requests that return the change for conflict
+  resolution (a merge conflict, or a reported head without the requested
+  target) are allowed, separate from ordinary QA/review fixes. A clean base
+  sync is requested whenever the head lags and never spends this budget. At
+  the cap a conflict escalates; an exact-head QA/review/ship pass and a clean
+  preview can open for review without another sync. Include the engine's cap
+  disclosure verbatim. It does not authorize merge.
 - After a rebase, engine 6 sends the head through the [rebase tiers](#rebase-tiers-engine-6):
   a deterministic checker decides which gates rerun. On engine 5, and on the
   full path, a rebase reruns classification and the whole judge group on a new
@@ -66,7 +69,10 @@ previously accepted change (old base, old head) with the rebased one using Git
 and fixed rules only; no model takes part. It reads:
 
 - `git range-diff` of the old and new PR ranges: empty when every commit pairs
-  with an identical patch (`=`);
+  with an identical patch (`=`). A published head may instead be refreshed by
+  a merge commit whose parents are exactly the old head and the new base and
+  whose tree is Git's own clean merge of the two; its commits are unchanged by
+  construction, so it pairs as an empty range-diff and keeps its history;
 - the conflicts the author had to resolve: the old change replayed on the new
   base (`git merge-tree --merge-base`);
 - the overlap: upstream paths (old base to new base) that the change touches on
@@ -81,7 +87,7 @@ and fixed rules only; no model takes part. It reads:
 
 | Row | Facts | Gates on the new head |
 | --- | --- | --- |
-| 1 | Empty range-diff; no overlap and no rule-file change | Tests and hosted CI only; every earlier verdict, classification included, is carried (`rebase/unchanged`), QA and ship only with proven mandatory coverage |
+| 1 | Empty range-diff (or a clean merge refresh); no overlap and no rule-file change | Tests and hosted CI only; every earlier verdict, classification included, is carried (`rebase/unchanged`), QA and ship only with proven mandatory coverage |
 | 2 | Upstream touched the change's paths or rule files without conflict: an empty range-diff, or only document conflicts beside such a clean change | Tests and a fresh classification, then a review of the overlap only; QA is carried only with proven mandatory coverage (`rebase/overlap-review`) |
 | 3 | Only document conflicts were resolved, the patch changed only there, and upstream touched nothing else of the change and no rule file | Tests and a fresh classification, no routine judge; review is carried, and QA and ship only with proven mandatory coverage (`rebase/document-conflict`) |
 | 4 | A code or rule-file conflict was resolved, or a code or rule-file patch changed | The full path: tests, classification, QA and review of the resolution |
@@ -101,7 +107,8 @@ under `doc/` or `docs/`; rule files (`AGENTS.md` in every repository included)
 and skills are never documents. Only a Git error or an indeterminate or
 unclassified input takes the full path with `fallback: true`: for example a
 rewritten upstream where the old base is not an ancestor of the new one, a
-changed range-diff with no changed path, or document edits outside every
+changed range-diff with no changed path, an unchanged range-diff while a path
+patch outside the upstream overlap changed, or document edits outside every
 resolved conflict. Nothing is downgraded. When the historical comparison
 itself cannot be read (for example pruned old objects), judges review the full
 current change instead of the run stopping. Rows 1 to 3 also take the full path
@@ -151,6 +158,15 @@ paths neither side touches is not reviewed. Each decision is logged to `retro.js
 `rebase-tier` event with the row, rationale, paths and carried steps; a fresh
 row-2 or row-3 classification adds a `rebase-tier-route` event with any rise.
 
+A candidate already in delivery, or delivered and awaiting the merge ask, is
+moved to the new head in the same run when the target advances: the delivery
+guard or the merge ask returns a sync request, the author's new head is
+recorded, and the tier decides the gates. A row-1 refresh with proven
+mandatory coverage returns straight to delivery with every verdict carried and
+attributed (without it, QA reruns for tests only); the isolated mandatory tests
+rerun on the exact new head, and the merge ask requires hosted CI to have
+passed on it. Nothing is carried to a head whose content changed.
+
 ## Merge ask (engine 6)
 
 There is no merge order: the first PR that is ready may be proposed. Before
@@ -164,9 +180,10 @@ later plain read never reports a stored ask as ready; ask again first.
 - A live PR head other than the delivered head, or a moved branch, is refused.
 - A head that does not contain the current target is stale: the ask is
   withheld, a non-executing merge preview runs, and the run returns to the same
-  author with a rebase request (conflict or clean refresh) through the same
-  three-request loop; the author updates only its own `fm/` branch, then the
-  tiers, delivery guard and merge ask run again. At the cap it escalates.
+  author with a sync request (conflict or clean refresh); only a conflict
+  spends the three-request budget. The author updates only its own `fm/`
+  branch, then the tiers, delivery guard and merge ask run again. At the cap
+  it escalates.
 - Pending CI withholds the ask without moving the run. Failed CI returns
   the run to the implementer with a `CI-1` finding through the review-fix loop.
 - Other PRs are not refreshed until they are proposed. Nothing here merges;
