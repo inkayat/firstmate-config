@@ -363,7 +363,7 @@ cmd_route() {
             . + {action: "open", classification: "clear", workflow: $wf, delivery: "direct-pr",
                  brief: ("Self-improvement proposal \($e.id) (class \($e.class)) from the improver report \($report), routed against the trusted target \($target). "
                    + "Change: \($e.change) Scope: \($e.scope | join(", ")). Evidence: tasks \($e.evidence | join(", ")); \($e.refutes) of 3 tenth-man helpers refuted it. "
-                   + "Make exactly this change within this scope. Delivery is direct-PR and stops at a PR ready for human review: never merge, approve or revert. "
+                   + "Make exactly this change within this scope. Title the PR \"[\($e.id)] class \($e.class)\" so its squash merge commit names the proposal for the improver ledger. Delivery is direct-PR and stops at a PR ready for human review: never merge, approve or revert. "
                    + "Before delivery the Captain runs fm-self-improve-route check-head with this task workflow state; only a head clear of the frozen core and of the high and medium tier surfaces of REVIEW.md, whose own recorded risk classification is not high and matches no R-13, is delivered; anything else becomes a report.")}' <<<"$d")
         fi
       fi

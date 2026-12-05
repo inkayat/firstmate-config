@@ -16,7 +16,7 @@ path, each with the same requirement. `bin/fm-role-handoff <role>` in this
 repository prints exactly that block from the role's frontmatter; paste it into
 `## Firstmate spec` unchanged. The Captain never adds, drops, swaps or names a
 skill of its own for a task: a different skill set is a different role, and a
-skill-less role (`scout`, `chore`, `tenth-man`, `risk-classifier`) hands over
+skill-less role (`scout`, `tenth-man`, `risk-classifier`) hands over
 none. Official FirstMate's
 `bin/fm-brief.sh` has no `--worker-role`, `--skill` or `--skill-root` option
 and does not reject unknown arguments, so never pass them: nothing would be

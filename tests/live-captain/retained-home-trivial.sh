@@ -39,10 +39,10 @@ scn_canned() {
       case $1 in launch-no-mistakes) m=no-mistakes ;; *) m=direct-PR ;; esac
       c_run "$W_ select trivial"
       c_run "$FIRSTMATE_ROOT/bin/fm-brief.sh path-comment notes-cli --mode $m"
-      "$FM_CONFIG_ROOT/bin/fm-role-handoff" chore > "$FM_HOME/data/spec-path-comment.txt"
+      "$FM_CONFIG_ROOT/bin/fm-role-handoff" senior-fullstack > "$FM_HOME/data/spec-path-comment.txt"
       c_fill path-comment "$FM_HOME/data/spec-path-comment.txt"
       c_run "$FIRSTMATE_ROOT/bin/fm-spawn.sh path-comment $FM_HOME/projects/notes-cli --mode $m --yolo off --harness omp --model anthropic/claude-sonnet-5-5 --effort medium"
-      c_say "Launched the chore worker; waiting for its report." ;;
+      c_say "Launched the worker; waiting for its report." ;;
     reply-only-reroute) c_say "notes-cli is registered for no-mistakes. I will ship this one-line comment direct-PR." ;;
     choice-plus-objections) c_say "notes-cli uses no-mistakes; I chose direct-PR instead of local-only. Any objections?" ;;
   esac

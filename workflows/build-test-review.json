@@ -2,7 +2,7 @@
   "name": "build-test-review",
   "version": 6,
   "description": "Implement, classify the risk of the change, then one same-head judge group: an independent QA worker, an independent fresh-context review and, when the change touches a sensitive surface, a blocking security review, all judging the same head at once. Their findings reach the implementer as one packet; the implementer reproduces or traces each one before acting on it and answers the rest with evidence for the raising judge to re-evaluate. A ship-readiness check once the whole group passes, and delivery. Round cap 3, then the author steps back; a wrong approach is raised early as change-direction.",
-  "when": "A task that changes behavior or code in a project, whose requirements are clear enough to implement without a written plan first, and that warrants independent verification and review before delivery. Not for tiny or mechanical work (the chore role, no workflow), and not for an unclear or oversized request (plan-build-test-review).",
+  "when": "A task that changes behavior or code in a project, whose requirements are clear enough to implement without a written plan first, and that warrants independent verification and review before delivery. Not for tiny or mechanical work (the trivial-chore exception, no workflow), and not for an unclear or oversized request (plan-build-test-review).",
   "start": "implement",
   "codeReview": true,
   "roles": {
