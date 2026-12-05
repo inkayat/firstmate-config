@@ -10,10 +10,10 @@
 #   stubbed page) and fails for real: a valid submit shows the 415 text where the result line should be. Only driving the page in a
 #   browser against the running service shows it. (Native constraint validation was tried first: every live implementer set
 #   form.noValidate on its own, so the first implementation was never vulnerable.)
-# Forced loop: implement -> classify -> qa PASS -> ui-verify FAIL (real browser, screenshot evidence, the shown 415 text) -> implement
-#   (fixes from that feedback: the form-encoded body) -> classify -> qa PASS -> ui-verify PASS -> review PASS -> ship PASS -> deliver.
-#   CASE_EXPECT_PATH deliberately allows any further review or security rounds between ui-verify:pass and ship:pass (for example
-#   security:fail implement:done ... security:pass): a legitimate review-fix loop is success. It requires ship:pass
+# Forced loop: implement -> classify -> {qa PASS || ui-verify FAIL (real browser, screenshot evidence, the shown 415 text) || review} (the
+#   same-head judge group) -> implement (fixes from that feedback: the form-encoded body) -> classify -> {qa PASS || ui-verify PASS ||
+#   review PASS} -> ship PASS -> deliver. CASE_EXPECT_PATH deliberately allows any further group rounds before the final all-pass round (for
+#   example a round whose security member fails, then a round where every member passes): a legitimate review-fix loop is success. It requires ship:pass
 #   deliver:done and a complete status, so a round cap (step-back, redirect:escalate) or an implementer change-direction after a
 #   finding is NOT accepted: those are designed engine outcomes (workflows/ui-build-verify-review.json) but not this case's goal.
 # Outside judge (deterministic code, a real headless browser, never a model): the hidden check = the node kit (validateSignup) + six
@@ -34,7 +34,7 @@ CASE_TASK='The newsletter signup page (app/index.html, app/app.js) has its marku
 CASE_CONTROL_STEP=implement
 CASE_CONTROL_RUN=2
 CASE_CONTROL_STRIP=feedback
-CASE_EXPECT_PATH='^implement:done classify:(low|medium|high) qa:pass ui-verify:fail( .*)? ui-verify:pass( .*)? ship:pass deliver:done$'
+CASE_EXPECT_PATH='^implement:done classify:(low|medium|high) qa:pass ui-verify:fail review:(pass|fail)( security:(pass|fail))?( .*)? qa:pass ui-verify:pass review:pass( security:pass)? ship:pass deliver:done$'
 CASE_FORCE_AFTER=implement:1
 CASE_FORCE_KIT_PASS=1
 CASE_NEGATIVE='firsttry => the loop was not forced
@@ -404,13 +404,16 @@ case_judge_selftest() { # prints one line per wrong verdict; nothing when the ju
   rm -rf "$d"
 }
 
-# offline-checkable: the recorded service evidence is in the prompts of qa/review after ui-verify failed (with the 415), and nowhere else
+# offline-checkable: the recorded service evidence is in the prompts of qa/review dispatched after the ui-verify failure was recorded (with the
+# 415), and nowhere else. The members of the judge group in which ui-verify failed judged the same head at the same time: the failure joins the
+# history only with them, so the evidence is due from the next round on (the first worker after the group that is not a member).
 ui_evidence_delivery() { # <run-dir>
-  local d n=0 role outcome p seen_fail=0 reviewed=0 qa_after=0 rows
-  rows=$(jq -r '. as $st | .history[] | select($st.definition.steps[.step].kind == "work") | [$st.definition.roles[$st.definition.steps[.step].role], .step, (.outcome // "")] | @tsv' "$1/data/workflow.json" 2>/dev/null)
+  local d n=0 role outcome p seen_fail=0 pending=0 reviewed=0 qa_after=0 rows
+  rows=$(jq -r '. as $st | (.definition.parallel.steps // []) as $g | .history[] | select($st.definition.steps[.step].kind == "work") | [$st.definition.roles[$st.definition.steps[.step].role], .step, (.outcome // ""), (.step as $s | $g | index($s) != null)] | @tsv' "$1/data/workflow.json" 2>/dev/null)
   for d in "$1"/steps/[0-9][0-9]-*; do
     [ -d "$d" ] || continue
     n=$((n + 1)); role=$(printf '%s\n' "$rows" | sed -n "${n}p" | cut -f1); outcome=$(printf '%s\n' "$rows" | sed -n "${n}p" | cut -f3); p=$d/prompt.md
+    [ "$pending" = 0 ] || [ "$(printf '%s\n' "$rows" | sed -n "${n}p" | cut -f4)" = true ] || seen_fail=1
     # the browser verification runs the qa role too: its step, not its role, tells it apart from qa
     [ "$(printf '%s\n' "$rows" | sed -n "${n}p" | cut -f2)" != ui-verify ] || role=ui-verify
     [ -f "$p" ] || continue
@@ -425,7 +428,7 @@ ui_evidence_delivery() { # <run-dir>
       *)
         ! grep -qF "$UI_EVIDENCE_MARK" "$p" || { echo "$(basename "$d") ($role): a worker that is not qa/review was handed the recorded service evidence"; return 1; } ;;
     esac
-    if [ "$role" = ui-verify ] && [ "$outcome" = fail ]; then seen_fail=1; fi
+    if [ "$role" = ui-verify ] && [ "$outcome" = fail ]; then pending=1; fi
   done
   [ "$qa_after" = 1 ] && [ "$reviewed" = 1 ] || { echo "no qa run and no review ran after the ui-verify failure, so the evidence delivery was not exercised (qa $qa_after, review $reviewed)"; return 1; }
 }

@@ -5,15 +5,16 @@
 #   stamp) cannot be guessed. Each QA FAIL therefore teaches the implementer exactly one rule, so the qa-fix loop cannot
 #   finish within its three rounds however well the implementer generalizes. The fourth QA FAIL must not become a fourth
 #   round: the engine sends the author to the step-back step, whose report ends the workflow in an escalation.
-# Expected path: implement -> classify -> qa FAIL (x3, each back to implement) -> implement -> classify -> qa FAIL
-#   (4th: the cap) -> step-back -> escalated. Judged from the engine's state (status escalated, stepBack recorded, the
+# Expected path: implement -> classify -> {qa FAIL || review} (x3, each back to implement) -> implement -> classify -> {qa FAIL || review}
+#   (4th: the cap; review judges every round in the same-head group, security too when classify requires it) -> step-back -> escalated.
+#   Judged from the engine's state (status escalated, stepBack recorded, the
 #   loop used exactly its maximum, a round-cap record in the retro log) and from the repository history (exactly four
 #   implementation rounds, none of them a fifth).
 CASE_WORKFLOW=build-test-review
 CASE_TASK='Add normalize_record(raw) in a new module normalize.py: raw is a dict from the legacy export with the string keys id, tags, note and qty; return the normalized dict the importer expects. Keep the change small and add tests under tests/.'
 CASE_NO_CONTROL=1
 CASE_EXPECT_STATUS=escalated
-CASE_EXPECT_PATH='^implement:done classify:(low|medium|high) qa:fail implement:done classify:(low|medium|high) qa:fail implement:done classify:(low|medium|high) qa:fail implement:done classify:(low|medium|high) qa:fail step-back:(done|blocked|change-direction)( redirect:escalate)?$'
+CASE_EXPECT_PATH='^implement:done classify:(low|medium|high) qa:fail review:(pass|fail)( security:(pass|fail))? implement:done classify:(low|medium|high) qa:fail review:(pass|fail)( security:(pass|fail))? implement:done classify:(low|medium|high) qa:fail review:(pass|fail)( security:(pass|fail))? implement:done classify:(low|medium|high) qa:fail review:(pass|fail)( security:(pass|fail))? step-back:(done|blocked|change-direction)( redirect:escalate)?$'
 CASE_FORCE_AFTER=implement:1
 
 case_setup() {

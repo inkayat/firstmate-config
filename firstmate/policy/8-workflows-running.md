@@ -23,15 +23,15 @@ head under section 1.
    The state file lives only in the task's data folder, never in a repository;
    it embeds the definition it started with, so editing `workflows/` never
    changes a task in flight. Beside it the engine appends `retro.jsonl` (see
-   Self-improvement). Only on the captain's explicit request for this task,
-   add `--parallel` when starting `build-test-review`. Never opt in after
-   start or by default. Local runs use engine 3 (serial) or 4 (parallel).
-   Engine-2 state files keep their original dispatch and report flags.
-   For new direct-PR code-review runs, bind `--repo <project-root>` and
-   `--base-ref <authorized-tracking-ref>` (normally `refs/remotes/origin/main`).
-   Engine 5 owns both review modes; do not migrate in-flight runs. Without
-   binding, new code-review runs are local-only. Match any custom
-   `--branch-prefix` to the brief and spawn.
+   Self-improvement). Every code-review workflow runs its same-head judge group
+   by default: after classify, QA, review, any browser verification and (when
+   classify requires it) security start together. Local runs use engine 4, or 3
+   without a group or for a serial run in flight. Engine-2 state files keep
+   their original dispatch and report flags. For new direct-PR code-review runs,
+   bind `--repo <project-root>` and `--base-ref <authorized-tracking-ref>`
+   (normally `refs/remotes/origin/main`). Engine 5 owns both review modes; do
+   not migrate in-flight runs. Without binding, new code-review runs are
+   local-only. Match any custom `--branch-prefix` to the brief and spawn.
 2. Every `work` step belongs to one **role alias within this workflow run**,
    even across fix loops, format redos and a reshape. Different aliases use
    different tasks and sessions, even if both map to the same role.
@@ -81,13 +81,13 @@ head under section 1.
 
    When `next` shows `fork`, use `fork.members[]` instead of the singular
    inspection `assignment`. Claim each member that is not held by its own
-   `--round`, task id and session, and use that claim's complete `spec` (not
-   the unqualified inspection spec). Dispatch both without waiting for either
-   result. They are read-only scouts in separate worktrees at `fork.head`.
-   Keep services, ports, databases and caches isolated; worktree isolation
-   alone does not isolate those resources. If a member session is lost, stop
-   dispatch as usual; never reassign or fall back to serial. Retry a state-lock
-   refusal only after the other writer has finished.
+   `--round`, task id and session, and use that claim's complete `spec` (not the
+   unqualified inspection spec). Dispatch every member without waiting for any
+   result; they are read-only scouts in separate worktrees at `fork.head`. Keep
+   services, ports, databases and caches isolated; worktree isolation alone does
+   not isolate those resources. If a member session is lost, stop dispatch as
+   usual; never reassign or fall back to serial. Retry a state-lock refusal only
+   after the other writer has finished.
 
    For either launch or send, paste the COMPLETE `spec` unchanged (JSON
    `spec`, or `next ... --spec` after the claim), with section 2's project and
@@ -121,36 +121,36 @@ head under section 1.
    preserving reports and any unlanded work. The branch owner handles task
    completion under the selected delivery mode, not on an intermediate result.
 3. Record each result. A work result on engines 3, 4, or 5 names the dispatched
-   `--worker`, `--round` and `--session`; the engine saves a copy of the submitted
-   report beside the state so continuing the worker cannot overwrite history.
-   A `result`, `verdict` or `risk` step takes `--report <the worker's final
-   report file>`; the outcome is parsed from its final fenced
-   block by the engine, never read, inferred or overridden by the Captain. Record
-   fork reports one at a time as they arrive, whether they pass or fail; a missing
-   member is not a FAIL. A malformed or wrong-head member/verifier report in the
-   join is returned as a worker failure to the same worker, at most twice, then
+   `--worker`, `--round` and `--session`; the engine saves a copy of the
+   submitted report beside the state so continuing the worker cannot overwrite
+   history. A `result`, `verdict` or `risk` step takes `--report <the worker's
+   final report file>`; the outcome is parsed from its final fenced block by the
+   engine, never read, inferred or overridden by the Captain. Record fork
+   reports one at a time as they arrive, whether they pass or fail; a missing
+   member is neither a FAIL nor a PASS: ship needs every member's PASS on the
+   fork head, and a BLOCKED or CHANGE-DIRECTION member escalates or redirects
+   after the join. A malformed or wrong-head member/verifier report in the join
+   is returned as a worker failure to the same worker, at most twice, then
    blocked. A BLOCKED verdict need not name a commit, but if it does, it must be
-   the fork head. In serial, a malformed review or QA verdict is a FAIL.
-   Other malformed verify-step verdicts, results and risk blocks are sent back
-   twice, then blocked (a verifier's report never silently loses the findings it
-   was handed). A `report` step (plan,
-   diagnose, research, options):
-   `--outcome done|blocked|change-direction` with `--report`, the status being
-   the first line of the worker's report. Decision step:
-   `--decide <choice> --reason <why>`, by the criteria the step prints; no
-   worker is launched and the reason is kept in the state. Delivery step:
-   Firstmate delivers through the task's own delivery mode (for direct-PR the
-   branch owner pushes exactly the verified head and opens the PR ready for
-   review, with the ship step's package as the body); it never merges, and
-   `--outcome done` records delivery once observed. No worker is assigned to
-   the delivery step. The engine tracks the change from `base` and `commit`.
-   For repository-bound runs refresh the target before recording implementer,
-   classification, review and security-path reports. Refresh again immediately
-   before `next ... --prepare-delivery`; publish only the exact gated SHA
-   on fresh `deliveryReady: true`. If delayed, refresh and prepare again.
-   Include the engine's verification and any rebase-cap disclosure verbatim.
-   Later upstream movement is not covered; merge authority remains separate.
-   An error never authorizes publication.
+   the fork head. In serial, a malformed review or QA verdict is a FAIL. Other
+   malformed verify-step verdicts, results and risk blocks are sent back twice,
+   then blocked (a verifier's report never silently loses the findings it was
+   handed). A `report` step (plan, diagnose, research, options): `--outcome
+   done|blocked|change-direction` with `--report`, the status being the first
+   line of the worker's report. Decision step: `--decide <choice> --reason
+   <why>`, by the criteria the step prints; no worker is launched and the reason
+   is kept in the state. Delivery step: Firstmate delivers through the task's
+   own delivery mode (for direct-PR the branch owner pushes exactly the verified
+   head and opens the PR ready for review, with the ship step's package as the
+   body); it never merges, and `--outcome done` records delivery once observed.
+   No worker is assigned to the delivery step. The engine tracks the change from
+   `base` and `commit`. For repository-bound runs refresh the target before
+   recording implementer, classification, review and security-path reports.
+   Refresh again immediately before `next ... --prepare-delivery`; publish only
+   the exact gated SHA on fresh `deliveryReady: true`. If delayed, refresh and
+   prepare again. Include the engine's verification and any rebase-cap
+   disclosure verbatim. Later upstream movement is not covered; merge authority
+   remains separate. An error never authorizes publication.
 4. Feedback travels verbatim. The next step's spec carries the feedback list
    exactly as the verdict recorded it: pasted unchanged, never summarised,
    merged, reordered, softened, or added to by the Captain. Blocking QA,
@@ -163,21 +163,21 @@ head under section 1.
    same ids, the re-review only the delta and the findings already posted.
 
    The one exception is a parallel join: the engine hands the implementer a
-   single same-head packet with QA's blocking findings first and the review's
-   blocking findings second. Items preserve the originating
-   wording and disposition, qualified ids (e.g. `qa/QA-1`, `review/REV-1`) and
-   previous answers. Paste the packet unchanged. The implementer independently
-   validates each item, fixes QA first, then re-checks review findings on the
+   single same-head packet with every member's blocking findings in group order
+   (QA first). Items preserve the originating wording and disposition, qualified
+   ids (e.g. `qa/QA-1`, `review/REV-1`, `security/SEC-1`) and previous answers.
+   Paste the packet unchanged. The implementer independently validates each
+   item, fixes QA first, then re-checks review and security findings on the
    changed source and answers every id with evidence. A rejection includes its
    reason and evidence; it does not close the finding. Firstmate sends the
    engine's next-round spec, including disagreements, to the reporting source.
-   Never resolve or rephrase the disagreement yourself. Required security steps
-   remain independent, and the existing loop caps still apply.
-5. Every fix is a new commit, so classify, QA and review run again on it; a
+   Never resolve or rephrase the disagreement yourself. Every member judges the
+   next round's delta; loops are spent once per joined round.
+5. Every fix is a new commit, so classify and the judge group run again on it; a
    pass is valid only for the commit it ran on (a verdict names its commit; the
    verification stamp marks a stale one).
-   Repository-bound runs check for conflicts before serial QA or the parallel
-   fork. For rebase deltas, the three-request cap, and observation-only fast
+   Repository-bound runs check for conflicts before the judge group (or a
+   serial run's QA). For rebase deltas, the three-request cap, and observation-only fast
    checks, see [deterministic prechecks](../../docs/deterministic-prechecks.md).
    Do not substitute host execution for the isolated runner.
 
@@ -192,7 +192,7 @@ head under section 1.
 - Risk tiers are set by the change, not the author. `classify` sets low,
   medium or high, whether a security review is required (a sensitive surface or
   a high tier requires it) and the matched diff-triggered checklist items. A
-  required security review blocks like any gate. The delivery step prints the
+  required security review joins that round's judge group and blocks like any gate. The delivery step prints the
   required human approvals: low needs none, medium and high need one each.
   Official merge authority (the captain's approval, or `yolo` for green
   in-scope work) still governs the merge. A high tier requires explicit human

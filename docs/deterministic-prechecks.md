@@ -20,8 +20,8 @@ the reported SHA. If you spawn committing workers with another
 Git 2.55).
 
 - A Git merge preview checks the accepted head and checks again immediately
-  before serial QA or the opt-in parallel QA/review fork. If a conflict
-  appears during classification, neither judge is dispatched. The same
+  before the judge group (or a serial run's QA). If a conflict
+  appears during classification, no judge is dispatched. The same
   implementer rebases on a pinned target SHA. Git errors are not a clean
   preview. The preview uses a disposable bare object directory without the
   project's local Git drivers, hooks, checkout or index.
@@ -37,8 +37,8 @@ Git 2.55).
   fixes. At the cap a conflict escalates; an exact-head QA/review/ship pass and
   a clean preview can open for review without another rebase. Include the
   engine's cap disclosure verbatim. It does not authorize merge.
-- A rebase reruns classification, QA and code review, including a new
-  same-head fork in parallel mode. UI and security steps get the same two-part
+- A rebase reruns classification and the whole judge group on a new
+  same-head fork. UI and security members get the same two-part
   evidence when required. Returning judges compare against their own last
   judged base/head. A judge with no prior judgment reviews the full current
   PR diff on the exact new head; the pre-rebase comparison is supplemental.

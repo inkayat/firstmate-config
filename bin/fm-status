@@ -110,7 +110,7 @@ if [ -n "$data" ]; then
       | (if ($ats | length) == 0 then "no-recorded-transition"
          elif any($ats[]; type != "number" or . != floor or . > $now) then "invalid-transition-time"
          else $now - ($ats | max) end) as $age
-      | (if .fork != null then (.definition.parallel.steps // []) else [.current] end | map(strings)) as $active
+      | (if .fork != null then (.fork.members // .definition.parallel.steps // []) else [.current] end | map(strings)) as $active
       | {id: $id, workflow, status, age: $age,
          refs: [ .slots // {} | to_entries[] | select((.value | type) == "object" and (.value.worker | type) == "string")
            | .key as $role | .value as $slot

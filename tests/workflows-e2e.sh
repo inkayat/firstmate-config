@@ -5,9 +5,10 @@
 # worker reports (result blocks for the implementer, risk blocks for the classifier,
 # verdict blocks for QA, review and ship; --outcome done for the
 # planner and deliver) are fed back to the engine, so BOTH workflows are driven end to
-# end: implement -> classify -> qa FAIL -> implement -> classify -> qa PASS -> review FAIL ->
-# implement -> classify -> qa -> review PASS -> ship -> deliver,
-# and plan -> implement -> classify -> qa -> review -> ship -> deliver.
+# end: implement -> classify -> {qa FAIL || review PASS} -> implement -> classify -> {qa PASS || review FAIL} ->
+# implement -> classify -> {qa PASS || review PASS} -> ship -> deliver,
+# and plan -> implement -> classify -> {qa || review} -> ship -> deliver. Each {...} is the engine's
+# same-head judge group: every member is claimed under its own round (dispatched one after another, in group order).
 # The ship setup fixture also runs a first fix at its carried tester commit.
 #
 # Per launched worker this asserts: the role handoff is bin/fm-role-handoff's, verbatim,
@@ -15,8 +16,9 @@
 # the COMPLETE `next ... --spec` output arrives unchanged, its first line being the
 # `Workflow step: <workflow> v<version>, step <step>, run #<n>` header built from the
 # state file. The feedback block is EXACTLY the list the definition hands
-# that step (QA's failure straight to the implementer; the reviewer's blocking
-# list straight to the implementer, who must reproduce each item before accepting it),
+# that step (the joined packet of the judge group straight to the implementer: QA's failure,
+# then the reviewer's blocking list, each item with its qualified id and source, which the
+# implementer must reproduce before accepting it; a judge's own open findings back to it),
 # or absent when the step has none.
 # The brief also carries the change/risk/plan inputs.
 #
@@ -117,16 +119,18 @@ check_ship_setup() {
 }
 
 # dispatch <label> <workflow> <state> <role> <feedback|none> <input-name:value>...
+# An open judge group (fork) is dispatched member by member: the first member not yet held, in group order.
 dispatch() {
   local label=$1 wf=$2 state=$3 role=$4 want_fb=$5 first spec id brief body meta wt waited got head scaffold out
-  local view action commits round generation record bell_count ship_setup
+  local view action commits round generation record bell_count ship_setup member
   local brief_flags=(--mode local-only) spawn_flags=(--mode local-only --yolo off)
   shift 5
   view=$("$W" next "$wf" "$state") || { fail "$label: cannot inspect assignment"; return 1; }
-  round=$(jq -r .assignment.round <<< "$view")
-  action=$(jq -r .assignment.next <<< "$view")
-  commits=$(jq -r .assignment.commits <<< "$view")
-  head=$(jq -r '"Workflow step: \(.workflow) v\(.version), step \(.step), run #\(.iteration)"' <<< "$view")
+  member=$(jq -c '[.fork.members[]? | select(.held | not)][0] // {step, round: .assignment.round, assignment}' <<< "$view")
+  round=$(jq -r .round <<< "$member")
+  action=$(jq -r .assignment.next <<< "$member")
+  commits=$(jq -r .assignment.commits <<< "$member")
+  head=$(jq -r --argjson m "$member" '"Workflow step: \(.workflow) v\(.version), step \($m.step), run #\($m.round | sub("^.*#"; ""))"' <<< "$view")
   case $action in
     launch)
       N=$((N + 1))
@@ -187,8 +191,8 @@ dispatch() {
       fi
       ;;
     send)
-      id=$(jq -r .assignment.worker <<< "$view")
-      generation=$(jq -r .assignment.session <<< "$view")
+      id=$(jq -r .assignment.worker <<< "$member")
+      generation=$(jq -r .assignment.session <<< "$member")
       view=$("$W" next "$wf" "$state" --worker "$id" --round "$round" --session "$generation") || return 1
       check "$label: claim authorizes sending to the original task" "$(jq -r .assignment.next <<< "$view")" send
       spec=$(jq -r .spec <<< "$view")
@@ -212,7 +216,7 @@ dispatch() {
       record=$(printf '%s\n' "$home/state/$id.inbox/"*.msg | sort | tail -1)
       first=$(lab_run /bin/bash -c '. "$1"; fm_task_inbox_body "$2"' _ "$FM_ROOT/bin/fm-task-inbox-lib.sh" "$record")
       check "$label: complete continuation arrives in the same task inbox" "$first" "$spec"
-      check "$label: the next process sees await, not another send" "$("$W" next "$wf" "$state" | jq -r .assignment.next)" await
+      check "$label: the next process sees await, not another send" "$("$W" next "$wf" "$state" | jq -r --arg r "$round" '[.fork.members[]? | select(.round == $r) | .assignment.next][0] // .assignment.next')" await
       SENDS=$((SENDS + 1))
       ;;
     *) fail "$label: unexpected assignment action $action"; return 1 ;;
@@ -232,7 +236,11 @@ dispatch() {
   else
     check "$label: the feedback block is exactly the previous step's list" \
       "$(feedback_block "$first" | jq -c . | tr -d '\n')" "$(printf '%s' "$want_fb" | jq -c .)"
-    has "$label: the feedback is labelled verbatim" "$first" 'verbatim. Address or re-check every item by id'
+    if jq -e '.[0].source != null' <<< "$want_fb" >/dev/null; then
+      has "$label: the feedback is labelled as the judge group's joined packet" "$first" 'joined findings of the same-head judge group, in group order (QA first), each sourced to its judge. Address every qualified id'
+    else
+      has "$label: the feedback is labelled verbatim" "$first" 'verbatim. Address or re-check every item by id'
+    fi
   fi
   local pair
   for pair in "$@"; do has "$label: input ${pair%%:*} is ${pair#*:}" "$first" "- ${pair%%:*}: ${pair#*:}"; done
@@ -246,6 +254,10 @@ record_work() {
 }
 # the blocking items (BLOCKER, IMPORTANT) of a verdict file: what the engine hands on after a fail
 fbj() { "$W" verdict "$1" | jq -c '.feedback | map(select(.severity == "BLOCKER" or .severity == "IMPORTANT"))'; }
+# fbq <step> <verdict-file>: those items as the engine records them for a judge-group member: the id qualified by its step, the original kept
+fbq() { fbj "$2" | jq -c --arg s "$1" 'map(.originalId = .id | .id = "\($s)/\(.id)")'; }
+# pkt <step> <run> <head> <verdict-file>: those items as the joined packet hands them to the implementer (sourced, no previous answer)
+pkt() { fbq "$1" "$4" | jq -c --arg s "$1" --argjson r "$2" --arg c "$3" 'map(. + {source: {step: $s, run: $r, commit: $c}, previous: null})'; }
 
 # --- A. build-test-review ------------------------------------------------------------------------
 WFA=build-test-review
@@ -255,11 +267,12 @@ B0=1111111; H1=a111111; H2=a222222; H3=a333333
 result_report "$TMP/impl1.md" $B0 $H1
 risk_report "$TMP/risk1.md" $H1
 report "$TMP/qa1.md" FAIL $H1 'QA-1:BLOCKER:--json prints tabs, not JSON' 'QA-2:IMPORTANT:exit code is 0 on a bad flag'
-result_report "$TMP/impl2.md" $H1 $H2 QA-1 QA-2
+report "$TMP/rev0.md" PASS $H1
+result_report "$TMP/impl2.md" $H1 $H2 qa/QA-1 qa/QA-2
 risk_report "$TMP/risk2.md" $H2
 report "$TMP/qa2.md" PASS $H2
 report "$TMP/rev1.md" FAIL $H2 'REV-1:IMPORTANT:the retry swallows the error' 'REV-2:OPTIONAL:rename x'
-result_report "$TMP/impl3.md" $H2 $H3 REV-1
+result_report "$TMP/impl3.md" $H2 $H3 review/REV-1
 risk_report "$TMP/risk3.md" $H3
 report "$TMP/qa3.md" PASS $H3
 report "$TMP/rev2.md" PASS $H3
@@ -270,41 +283,46 @@ record_work "$WFA" "$SA" --report "$TMP/impl1.md"
 dispatch 'A2 classify' "$WFA" "$SA" risk-classifier none "change:$B0..$H1"
 record_work "$WFA" "$SA" --report "$TMP/risk1.md"
 check 'A: the classifier outcome recorded is the tier word' "$(jq -r '.history[-1] | "\(.step):\(.outcome)"' "$SA")" classify:medium
-dispatch 'A3 qa' "$WFA" "$SA" qa none "change:$B0..$H1" 'risk:tier medium, security review not-required'
+check 'A: classification opens the same-head judge group (qa, review) on the implementation head' "$("$W" next "$WFA" "$SA" | jq -r '"\(.fork.head) \([.fork.members[].round] | join(","))"')" "$H1 qa#1,review#1"
+dispatch 'A3 qa (judge group member)' "$WFA" "$SA" qa none "change:$B0..$H1" 'risk:tier medium, security review not-required'
 record_work "$WFA" "$SA" --report "$TMP/qa1.md"
-want=$(fbj "$TMP/qa1.md")
-dispatch 'A4 implement (fix of QA feedback, straight from QA)' "$WFA" "$SA" senior-fullstack "$want" "change:$B0..$H1"
+check 'A: a held member writes nothing to history before the group joins' "$(jq -r '.history[-1].step' "$SA")" classify
+dispatch 'A4 review (judge group member, same head)' "$WFA" "$SA" code-reviewer none "change:$B0..$H1" 'risk:tier medium, security review not-required'
+record_work "$WFA" "$SA" --report "$TMP/rev0.md"
+want=$(pkt qa 1 $H1 "$TMP/qa1.md")
+dispatch 'A5 implement (the joined packet: the QA failure, straight from the group)' "$WFA" "$SA" senior-fullstack "$want" "change:$B0..$H1"
 record_work "$WFA" "$SA" --report "$TMP/impl2.md"
-dispatch 'A5 classify (every fix is classified again)' "$WFA" "$SA" risk-classifier none "change:$B0..$H2"
+dispatch 'A6 classify (every fix is classified again)' "$WFA" "$SA" risk-classifier none "change:$B0..$H2"
 record_work "$WFA" "$SA" --report "$TMP/risk2.md"
-dispatch 'A6 qa (re-evaluates against its feedback, on the delta)' "$WFA" "$SA" qa "$want" "change:$B0..$H2" "delta:$H1..$H2"
+dispatch 'A7 qa (re-evaluates against its feedback, on the delta)' "$WFA" "$SA" qa "$(fbq qa "$TMP/qa1.md")" "change:$B0..$H2" "delta:$H1..$H2"
 record_work "$WFA" "$SA" --report "$TMP/qa2.md"
-dispatch 'A7 review' "$WFA" "$SA" code-reviewer none "change:$B0..$H2" 'risk:tier medium, security review not-required'
+dispatch 'A8 review (same head as A7, on the delta)' "$WFA" "$SA" code-reviewer none "change:$B0..$H2" "delta:$H1..$H2" 'risk:tier medium, security review not-required'
 record_work "$WFA" "$SA" --report "$TMP/rev1.md"
-wantr=$(fbj "$TMP/rev1.md")
-dispatch 'A8 implement (the reviewer blocking list, straight from the review)' "$WFA" "$SA" senior-fullstack "$wantr" "change:$B0..$H2"
-has 'A8: the implementer must reproduce or trace each finding before accepting it' "$LAST_FIRST" 'before you accept any finding, reproduce it'
+wantr=$(pkt review 2 $H2 "$TMP/rev1.md")
+dispatch 'A9 implement (the joined packet: the reviewer blocking list, straight from the group)' "$WFA" "$SA" senior-fullstack "$wantr" "change:$B0..$H2"
+has 'A9: the implementer must reproduce or trace each finding before accepting it' "$LAST_FIRST" 'before you accept any finding, reproduce it'
 record_work "$WFA" "$SA" --report "$TMP/impl3.md"
-dispatch 'A9 classify (again after the review fix)' "$WFA" "$SA" risk-classifier none "change:$B0..$H3"
+dispatch 'A10 classify (again after the review fix)' "$WFA" "$SA" risk-classifier none "change:$B0..$H3"
 record_work "$WFA" "$SA" --report "$TMP/risk3.md"
-dispatch 'A10 qa (after review feedback; the review findings are still open)' "$WFA" "$SA" qa "$wantr" "change:$B0..$H3" "delta:$H2..$H3"
+wantq=$(fbq review "$TMP/rev1.md")
+dispatch 'A11 qa (after review feedback; the review findings are still open)' "$WFA" "$SA" qa "$wantq" "change:$B0..$H3" "delta:$H2..$H3"
 record_work "$WFA" "$SA" --report "$TMP/qa3.md"
-dispatch 'A11 review (the delta, with its own findings)' "$WFA" "$SA" code-reviewer "$wantr" "change:$B0..$H3" "delta:$H2..$H3"
+dispatch 'A12 review (the delta, with its own findings)' "$WFA" "$SA" code-reviewer "$wantq" "change:$B0..$H3" "delta:$H2..$H3"
 record_work "$WFA" "$SA" --report "$TMP/rev2.md"
-dispatch 'A12 ship (carries the non-blocking notes)' "$WFA" "$SA" release-engineer none "change:$B0..$H3" 'risk:tier medium, security review not-required' 'notes:non-blocking notes'
+dispatch 'A13 ship (carries the non-blocking notes)' "$WFA" "$SA" release-engineer none "change:$B0..$H3" 'risk:tier medium, security review not-required' 'notes:non-blocking notes'
 record_work "$WFA" "$SA" --report "$TMP/ship.md"
 check 'A: ship passed, so the next step is delivery by Firstmate (no worker, no role)' "$("$W" next "$WFA" "$SA" | jq -r '"\(.step) \(.kind) \(.role)"')" 'deliver deliver null'
 "$W" next "$WFA" "$SA" --outcome done >/dev/null
 check 'A: the workflow is complete' "$("$W" next "$WFA" "$SA" | jq -r .status)" complete
-check 'A: five tasks were launched for twelve work rounds' "$N" 5
-check 'A: seven repeat rounds used the real inbox send path' "$SENDS" 7
+check 'A: five tasks were launched for thirteen work rounds' "$N" 5
+check 'A: eight repeat rounds used the real inbox send path' "$SENDS" 8
 check 'A: each work alias has exactly one task and session in history' "$(jq -r '
   . as $st | [.history[] | select(.worker != null)
   | [$st.definition.steps[.step].role,.worker,.session]]
   | group_by(.[0]) | map(unique | length) | join(",")
 ' "$SA")" '1,1,1,1,1'
 check 'A: the engine path is the scripted one' "$(jq -r '[.history[] | "\(.step):\(.outcome)"] | join(" ")' "$SA")" \
-  'implement:done classify:medium qa:fail implement:done classify:medium qa:pass review:fail implement:done classify:medium qa:pass review:pass ship:pass deliver:done'
+  'implement:done classify:medium qa:fail review:pass implement:done classify:medium qa:pass review:fail implement:done classify:medium qa:pass review:pass ship:pass deliver:done'
 check 'A: the state file sits in the task data folder and nowhere in the repository' "$(git -C "$CONFIG_ROOT" status --porcelain | grep -c workflow.json)" 0
 
 # --- B. plan-build-test-review: the plan reaches every later step ---------------------------

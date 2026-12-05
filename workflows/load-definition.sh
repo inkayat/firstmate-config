@@ -17,11 +17,15 @@ workflow_definition() {
   fi
 
   # Keep local role and step order: the engine uses step order in ship stamps.
+  # The shared judge group applies to every code-review source; a local
+  # parallel object overrides its fields (steps is replaced as a unit).
   jq -c --slurpfile shared "$(dirname "$file")/shared/code-review.json" '
     ( $shared | if length == 1 and (.[0] | type) == "object" then .[0]
                 else error("expected one shared code-review object") end ) as $common
-    | del(.codeReview, .roles, .gates, .loops, .steps) as $metadata
-    | ({"$schema": $common["$schema"]} + $metadata) + {
+    | del(.codeReview, .roles, .gates, .loops, .steps, .parallel) as $metadata
+    | (($common.parallel // {}) * (.parallel // {})) as $group
+    | ({"$schema": $common["$schema"]} + $metadata)
+      + (if $group == {} then {} else {parallel: $group} end) + {
         directPrecheck: true,
         roles: (.roles + ($common.roles + .roles)),
         gates: ($common.gates + .gates),

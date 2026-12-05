@@ -1,12 +1,13 @@
 # shellcheck shell=bash
-# Sourced by workflows.sh. Use the actual workflow CLI with canned worker reports.
+# Sourced by workflows.sh. Use the actual workflow CLI with canned worker reports. PWF names the
+# workflow the helpers drive (default build-test-review).
 parallel_start() {
   mkdir -p "$(dirname "$ps")"
-  adv build-test-review "$ps" --task 'parallel QA and review fixture' --parallel
-  if [ "$RC" != 0 ]; then bad "parallel: opt-in start failed: $OUT"; return 1; fi
-  st_impl build-test-review "$ps" aaaaaaa bbbbbbb
+  adv "${PWF:-build-test-review}" "$ps" --task 'parallel QA and review fixture'
+  if [ "$RC" != 0 ]; then bad "parallel: start failed: $OUT"; return 1; fi
+  st_impl "${PWF:-build-test-review}" "$ps" aaaaaaa bbbbbbb
   if [ "$RC" != 0 ]; then bad "parallel: implement result failed: $OUT"; return 1; fi
-  st_risk build-test-review "$ps" medium "${1:-not-required}" bbbbbbb
+  st_risk "${PWF:-build-test-review}" "$ps" medium "${1:-not-required}" bbbbbbb
   if [ "$RC" != 0 ]; then bad "parallel: risk result failed: $OUT"; return 1; fi
   check 'parallel: fork is pinned to the implemented head' "$(o .fork.head)" bbbbbbb
 }
@@ -14,17 +15,17 @@ parallel_start() {
 pclaim() {
   local round=$1 alias=$2 worker="fixture-$2" session="fixture-session-$2"
   if ! jq -e --arg a "$alias" '.slots[$a] != null' "$ps" >/dev/null; then
-    adv build-test-review "$ps" --worker "$worker" --round "$round"
+    adv "${PWF:-build-test-review}" "$ps" --worker "$worker" --round "$round"
     check "parallel: claim launches $round in its own slot" "$(o '.assignment.next + ":" + .assignment.round')" "launch:$round"
     has "parallel: $round checks out the common detached head" "$(o .spec)" "git checkout --detach $(jq -r .change.head "$ps")"
   fi
-  adv build-test-review "$ps" --worker "$worker" --round "$round" --session "$session"
+  adv "${PWF:-build-test-review}" "$ps" --worker "$worker" --round "$round" --session "$session"
 }
 
 precord() {
   local round=$1 alias=$2 f=$3
   pclaim "$round" "$alias"
-  adv build-test-review "$ps" --worker "fixture-$alias" --session "fixture-session-$alias" --round "$round" --report "$f"
+  adv "${PWF:-build-test-review}" "$ps" --worker "fixture-$alias" --session "fixture-session-$alias" --round "$round" --report "$f"
   if [ "$RC" = 0 ]; then ok "parallel: record $round"; else bad "parallel: record $round: $OUT"; fi
 }
 
@@ -157,14 +158,14 @@ parallel_cases() {
   check 'parallel: the existing retro reader accepts sourced records' "$?" 0
 
   ps="$S/parallel-no-head/workflow.json"
-  adv build-test-review "$ps" --task 'implementation report without a commit' --parallel
+  adv build-test-review "$ps" --task 'implementation report without a commit'
   st_impl build-test-review "$ps" - -
   check 'parallel: a commitless implementation goes to classification without a head' \
     "$(o '[.step,.change] | @json')" '["classify",null]'
   st_risk build-test-review "$ps" medium not-required bbbbbbb
   check 'parallel: no accepted implementation head escalates without a fork or assignment' \
     "$(o '[.status,has("fork"),.assignment,.escalation.reason] | @json')" \
-    '["escalated",false,null,"parallel QA and review require an accepted implementation head"]'
+    '["escalated",false,null,"the parallel judge group requires an accepted implementation head"]'
 
   ps="$S/parallel-retry/workflow.json"
   parallel_start || return
@@ -275,17 +276,13 @@ parallel_cases() {
   st_impl build-test-review "$ps" aaaaaaa "$head"
   check 'parallel: step-back escalates without a fourth fix' "$(o .status)" escalated
 
+  # A definition without a judge group runs serially, and a state never changes mode in flight.
   dir="$T/no-declaration"; mkdir -p "$dir"
   jq 'del(.parallel)' "$FEATURE_DEF" > "$dir/build-test-review.json"
-  st_to_qa build-test-review "$S/serial-declared/workflow.json"
-  st_to_qa "$dir/build-test-review.json" "$S/serial-undeclared/workflow.json"
-  for order in declared undeclared; do
-    jq -S 'walk(if type == "object" then del(.at,.report) else . end)' "$S/serial-$order/workflow.json" > "$T/serial-$order"
-  done
-  check 'parallel: unset is exactly the same run as no declaration' "$(cmp -s "$T/serial-declared" "$T/serial-undeclared"; echo "$?")" 0
-  ps="$S/serial-declared/workflow.json"
+  ps="$S/serial-undeclared/workflow.json"
+  st_to_qa "$dir/build-test-review.json" "$ps"
   adv build-test-review "$ps"
-  check 'parallel: serial state stays engine 3 without a fork or declaration' "$(jq -c '[.engine,has("fork"),(.definition|has("parallel"))]' "$ps")/$(o 'has("fork")')" '[3,false,false]/false'
+  check 'parallel: a definition without a group stays engine 3 without a fork' "$(jq -c '[.engine,has("fork"),(.definition|has("parallel"))]' "$ps")/$(o 'has("fork")')" '[3,false,false]/false'
   jq --slurpfile feature "$FEATURE_DEF" '.definition.parallel = $feature[0].parallel' \
     "$ps" > "$T/serial-with-declaration.json"
   refuse_assignment 'parallel: an engine-3 state cannot carry a declaration' 'parallel state requires engine 4' \
@@ -294,15 +291,6 @@ parallel_cases() {
   refuse_assignment 'parallel: an engine-4 state cannot omit its declaration' 'engine 4 requires an embedded parallel declaration' \
     build-test-review "$T/parallel-without-declaration.json"
   refuse_assignment 'parallel: serial review cannot precede QA' 'expected round qa#1' build-test-review "$ps" --worker fixture-reviewer --round 'review#1'
-  refuse_assignment 'parallel: not an in-flight switch' 'only applies when the state file is created' build-test-review "$ps" --parallel
-  for alias in plan-build-test-review bug-fix refactor ui-build-verify-review research-decide; do
-    ps="$S/no-$alias/workflow.json"
-    adv "$alias" "$ps" --task 'serial only' --parallel
-    check "parallel: $alias refuses opt-in" "$RC" 1
-    has "parallel: $alias explains the opt-in refusal" "$OUT" 'requires a build-test-review definition with a parallel declaration'
-    check "parallel: $alias leaves no state after refusing opt-in" "$([ -e "$ps" ] && echo yes || echo no)" no
-    check "parallel: $alias still has no declaration" "$("$W" show "$alias" | jq .parallel)" null
-  done
 }
 
 # The current definition has no verifier: a review FAIL joins QA directly into one fix packet, and a
@@ -364,24 +352,23 @@ parallel_direct_cases() {
 }
 
 parallel_direct_definition_cases() {
-  expect_invalid 'direct parallel review fail without a loop' '.steps.review.on.fail = "implement"' \
-    'second member fail must route straight to its verifier, or both member fail routes must use distinct loops to the same fix step'
-  expect_invalid 'direct parallel review fail sharing the QA loop' '.steps.review.on.fail.loop = "qa-fix"' 'distinct loops to the same fix step'
-  expect_invalid 'direct parallel review fail to another step' '.steps.review.on.fail.to = "classify"' 'distinct loops to the same fix step'
+  expect_invalid 'group member fail without a loop' '.steps.review.on.fail = "implement"' \
+    'every member fail (or its verifier fail) must take a loop to the same fix step'
+  expect_invalid 'group member fail to another step' '.steps.review.on.fail.to = "classify"' 'to the same fix step'
+  expect_invalid 'group pass that skips a member' '.steps.qa.on.pass = "security"' 'qa pass must route straight to the next member review'
+  expect_invalid '... is named as out of group order' '.steps.qa.on.pass = "security"' 'qa pass must not route to member security out of group order'
+  expect_invalid 'group members out of pass order' '.parallel.steps = ["qa","security","review"]' 'qa pass must route straight to the next member security'
+  expect_invalid 'group member that reads another member report' '.parallel.steps += ["ship"]' 'ship reads the report of member qa'
+  expect_invalid 'group with one member' '.parallel.steps = ["qa"]' 'parallel.steps needs at least 2 item(s)'
 }
 
+# The legacy two-member qa/review group with a review verifier, as runs that opted in still embed it.
 parallel_definition_cases() {
   local army="$T/parallel-mutable-role" out rc
-  local other="$T/fx/parallel-on-bug-fix/bug-fix.json"
-  mkdir -p "$(dirname "$other")"
-  workflow_definition "$WF/bug-fix.json" | jq --slurpfile feature "$FEATURE_DEF" \
-    '.parallel = $feature[0].parallel' > "$other"
-  out=$("$W" validate "$other" 2>&1); rc=$?
-  check 'validate rejects a parallel declaration on another workflow' "$rc" 1
-  has 'validate explains which workflow can declare parallel QA' "$out" 'parallel is only supported by build-test-review'
   expect_invalid 'parallel unknown step' '.parallel.steps[1] = "unknown"' 'unknown step'
-  expect_invalid 'parallel one step' '.parallel.steps |= .[:1]' 'exactly two'
-  expect_invalid 'parallel three steps' '.parallel.steps += ["ship"]' 'exactly two'
+  expect_invalid 'parallel one step' '.parallel.steps |= .[:1]' 'needs at least 2 item(s)'
+  expect_invalid 'parallel member reading another member report' '.parallel.steps += ["ship"]' 'reads the report of member'
+  expect_invalid 'parallel verifier on a member that is not last' '.parallel.steps += ["ship"]' 'only the last member may fail into a verifier'
   expect_invalid 'parallel duplicate step' '.parallel.steps = ["qa","qa"]' 'duplicate items'
   expect_invalid 'parallel risk step' '.parallel.steps[0] = "classify"' 'work verdict'
   expect_invalid 'parallel committing step' '.parallel.steps[0] = "implement"' 'work verdict'
@@ -391,9 +378,9 @@ parallel_definition_cases() {
   expect_invalid 'parallel reversed' '.parallel.steps |= reverse' 'pass must route straight'
   expect_invalid 'parallel not adjacent' '.parallel.steps[1] = "ship"' 'pass must route straight'
   expect_invalid 'parallel starts at member' '.start = "qa"' 'must not be the start'
-  expect_invalid 'parallel skips verifier' '.steps.review.on.fail = "ship"' 'must route straight to its verifier'
+  expect_invalid 'parallel skips verifier' '.steps.review.on.fail = "ship"' 'must take a loop to the same fix step'
   expect_invalid 'parallel verifier sharing the reviewer slot' '.steps["verify-review"].role = "reviewer"' 'verifier must use an independent slot'
-  expect_invalid 'parallel verifier sharing the QA fix loop' '.steps["verify-review"].on.fail.loop = "qa-fix"' 'must use distinct loops'
+  expect_invalid 'parallel verifier fail outside a loop' '.steps["verify-review"].on.fail = "implement"' 'must take a loop to the same fix step'
   expect_invalid 'parallel different fix routes' '.steps.qa.on.fail.to = "classify"' 'same fix step'
   expect_invalid 'parallel blank instruction' '.parallel.fixInstruction = " "' 'fixInstruction must not be blank'
   expect_invalid 'parallel unknown key' '.parallel.extra = true' 'parallel.extra is an unknown key'
@@ -402,4 +389,135 @@ parallel_definition_cases() {
   out=$(FM_CONFIG_ROOT="$army" "$W" validate "$FEATURE_DEF" 2>&1); rc=$?
   check 'validate rejects a parallel member with a mutating role' "$rc" 1
   has 'validate explains the read-only member requirement' "$out" 'must have a read-only role and slot'
+}
+
+# The shipped default: every code-review workflow runs its same-head judge group after classify;
+# security is a member only when classify requires it; the group joins into one packet; ship waits
+# for the whole group; a missing, stale or blocked member is never a pass.
+group_cases() {
+  local ps f wf round alias
+  # Start rules: every code-review workflow opens the group with no opt-in; a definition without one
+  # stays serial; the removed opt-in flag is refused.
+  for wf in build-test-review plan-build-test-review bug-fix refactor ui-build-verify-review research-decide; do
+    ps="$S/group-start-$wf/workflow.json"
+    adv "$wf" "$ps" --task 'start rule'
+    case $wf in
+      research-decide) check "group: $wf has no group and stays engine 3" "$(jq -c '[.engine, .definition.parallel]' "$ps")" '[3,null]' ;;
+      ui-build-verify-review) check "group: $wf embeds the group with its browser verification (engine 4)" "$(jq -c '[.engine, .definition.parallel.steps]' "$ps")" '[4,["qa","ui-verify","review","security"]]' ;;
+      *) check "group: $wf embeds the shared group (engine 4)" "$(jq -c '[.engine, .definition.parallel.steps]' "$ps")" '[4,["qa","review","security"]]' ;;
+    esac
+  done
+  check 'group: every code-review workflow shares one fix instruction' \
+    "$(for wf in build-test-review plan-build-test-review bug-fix refactor ui-build-verify-review; do "$W" show "$wf" | jq -r .parallel.fixInstruction; done | sort -u | wc -l | tr -d ' ')" 1
+  adv build-test-review "$S/group-flag/workflow.json" --task 'removed flag' --parallel
+  check 'group: the removed --parallel opt-in is a usage error' "$RC" 2
+  check '... and writes no state' "$([ -e "$S/group-flag/workflow.json" ] && echo yes || echo no)" no
+
+  # A. security required: QA, review and security open together on the classified head; one packet.
+  ps="$S/group-sec/workflow.json"
+  adv build-test-review "$ps" --task 'default judge group fixture'
+  st_impl build-test-review "$ps" aaaaaaa bbbbbbb
+  st_risk build-test-review "$ps" high required bbbbbbb '["auth"]'
+  check 'group: required security opens with QA and review, every member launchable at once' \
+    "$(o '[.fork.head, (.fork.members[] | "\(.round):\(.assignment.next)")] | join(" ")')" 'bbbbbbb qa#1:launch review#1:launch security#1:launch'
+  pclaim 'security#1' security
+  has 'group: the security member judges with the group, not after review' "$(o .spec)" 'qa, review, security independently judge this same head at the same time'
+  pv 'security#1' security FAIL bbbbbbb 'SEC-1:BLOCKER:the token is logged'
+  pv 'qa#1' qa PASS bbbbbbb
+  check 'group: held verdicts route nothing while a member is missing' \
+    "$(o '[.step, (.fork.members[] | "\(.step)=\(.held)")] | join(" ")')/$(jq '.history | length' "$ps")" 'qa qa=true review=false security=true/2'
+  pv 'review#1' reviewer PASS ccccccc
+  check 'group: a stale review verdict is refused and re-requested, never a pass' \
+    "$(o '[.fork.members[] | "\(.round):\(.held)"] | join(" ")')/$(jq -r '[.history[] | select(.step == "review") | .outcome] | join(" ")' "$ps")" 'qa#1:true review#2:false security#1:true/redo'
+  pv 'review#2' reviewer FAIL bbbbbbb 'REV-1:IMPORTANT:refunds keep the wrong sign'
+  check 'group: one packet reaches the implementer, in group order, every item sourced to its judge and head' \
+    "$(o '[.step, (.inputs[].items[]? | "\(.source.step):\(.id)@\(.source.commit)")] | join(" ")')" 'implement review:review/REV-1@bbbbbbb security:security/SEC-1@bbbbbbb'
+  check 'group: review and security spend one fix round of their shared loop' "$(o '"\(.loops["qa-fix"].used) \(.loops["review-fix"].used)"')" '0 1'
+  check 'group: the three verdicts are bound to the same head' \
+    "$(jq -c '[.history[] | select((.step == "qa" or .step == "review" or .step == "security") and .outcome != "redo") | "\(.step)@\(.commit)"]' "$ps")" '["qa@bbbbbbb","review@bbbbbbb","security@bbbbbbb"]'
+  check 'group: one join records every member and its sourced ids' \
+    "$(jq -cs '[.[] | select(.event == "join") | [.detail.head, [.detail.members[].step], .detail.ids]]' "$(dirname "$ps")/retro.jsonl")" \
+    '[["bbbbbbb",["qa","review","security"],{"qa":[],"review":["review/REV-1"],"security":["security/SEC-1"]}]]'
+  has 'group: the implementer gets the shared fix instruction, security included' "$(o .spec)" 'Re-check every review and security item against the source after your QA fixes'
+  st_impl build-test-review "$ps" bbbbbbb ccccccc '[{"id":"review/REV-1","status":"fixed","evidence":"bash tests/refund.sh: red before, green after"},{"id":"security/SEC-1","status":"rejected","reason":"the log line is debug only","evidence":"grep -n token src/log.py: line 9 sits under if DEBUG, false in config/prod.toml:3"}]'
+  check 'group: evidenced fixed and rejected answers satisfy the answers gate' "$(jq -r '[.history[-1].gates[]? | select(.gate == "answers")] | length' "$ps")" 0
+  st_risk build-test-review "$ps" high required ccccccc '["auth"]'
+  check 'group: security stays a member in every round classify requires it' "$(o '[.fork.members[].round] | join(" ")')" 'qa#2 review#3 security#2'
+  for round in qa#2 review#3 security#2; do
+    case $round in qa*) alias=qa ;; review*) alias=reviewer ;; *) alias=security ;; esac
+    pclaim "$round" "$alias"
+    has "group: $round judges the delta, even after a pass" "$(o .spec)" '(the commits since the last commit this step judged'
+    has "group: ... from the joined head to the fix" "$(o .spec)" 'bbbbbbb..ccccccc'
+  done
+  has 'group: the security rejection returns to security as a dispute' "$(o .spec)" '"answer":{"id":"security/SEC-1","status":"rejected","reason":"the log line is debug only"'
+  f=$(nf)
+  { printf '```verdict\n'
+    jq -n '{verdict:"PASS", commit:"ccccccc", feedback:[], dropped:[{id:"security/SEC-1", reason:"not-reproducible", evidence:"config/prod.toml:3 sets DEBUG = false; traced src/log.py:9"}]}'
+    printf '```\n'; } > "$f"
+  precord 'security#2' security "$f"
+  pv 'qa#2' qa PASS ccccccc
+  check 'group: ship waits for the last member' "$(o '[.step, (.fork.members | map(select(.held | not)) | .[].round)] | join(" ")')" 'qa review#3'
+  pv 'review#3' reviewer PASS ccccccc
+  check 'group: ship runs once every member passed on the head' "$(o '[.step, .iteration] | join(" ")')" 'ship 1'
+  check 'group: the dispute closed by its raising judge spends no extra round' "$(o '.loops["review-fix"].used')/$(jq '[.feedback[] | select(.open)] | length' "$ps")" '1/0'
+  check 'group: each round is implement, classify and one group' "$(jq -r '[.history[] | select(.outcome != "redo") | "\(.step):\(.outcome)"] | join(" ")' "$ps")" \
+    'implement:done classify:high qa:pass review:fail security:fail implement:done classify:high qa:pass review:pass security:pass'
+  st_vd build-test-review "$ps" PASS ccccccc
+  has 'group: the delivery stamp shows every member current on the head' "$(o .spec)" '- security: pass at commit ccccccc'
+  adv build-test-review "$ps" --outcome done
+  check 'group: the run completes on the head every member passed' "$(o '[.status, .change.head] | join(" ")')" 'complete ccccccc'
+
+  # B. security not required: it never starts; it joins the first round whose classification requires it.
+  ps="$S/group-nosec/workflow.json"
+  adv build-test-review "$ps" --task 'security not required'
+  st_impl build-test-review "$ps" aaaaaaa bbbbbbb
+  st_risk build-test-review "$ps" medium not-required bbbbbbb
+  check 'group: without required security only QA and review open' "$(o '[.fork.members[].round] | join(" ")')" 'qa#1 review#1'
+  refuse_assignment 'group: no security round opens when classify does not require it' 'expected fork round' build-test-review "$ps" --worker fixture-security --round 'security#1'
+  pv 'qa#1' qa PASS bbbbbbb
+  pv 'review#1' reviewer FAIL bbbbbbb 'REV-1:IMPORTANT:wrong sign'
+  st_impl build-test-review "$ps" bbbbbbb ccccccc '[{"id":"review/REV-1","status":"fixed","evidence":"red before, green after"}]'
+  st_risk build-test-review "$ps" medium required ccccccc '["auth"]'
+  check 'group: security joins the round whose classification requires it' "$(o '[.fork.members[].round] | join(" ")')" 'qa#2 review#2 security#1'
+  pclaim 'security#1' security
+  check 'group: ... and, never having judged, reviews the whole change' "$(o '[.inputs[] | select(.name == "change" or .name == "delta") | "\(.name)=\(.value)"] | join(" ")')" 'change=aaaaaaa..ccccccc'
+  pv 'security#1' security PASS ccccccc
+  pv 'qa#2' qa PASS ccccccc
+  pv 'review#2' reviewer PASS ccccccc
+  check 'group: ... reaching ship only with the whole group' "$(o .step)/$(jq -r '[.history[] | select(.step == "security") | .commit] | join(" ")' "$ps")" 'ship/ccccccc'
+  ps="$S/group-nosec-only/workflow.json"
+  parallel_start not-required || return
+  pv 'review#1' reviewer PASS bbbbbbb
+  pv 'qa#1' qa PASS bbbbbbb
+  check 'group: a run that never requires security never starts it' "$(o .step)/$(jq -c '[.runs.security, (.slots | has("security")), ([.history[].step] | index("security"))]' "$ps")" 'ship/[null,false,null]'
+
+  # C. every member fails: one packet, QA first; each loop spent once.
+  ps="$S/group-all-fail/workflow.json"
+  parallel_start required || return
+  pv 'review#1' reviewer FAIL bbbbbbb 'REV-1:IMPORTANT:review defect'
+  pv 'security#1' security FAIL bbbbbbb 'SEC-1:BLOCKER:security defect'
+  pv 'qa#1' qa FAIL bbbbbbb 'QA-1:IMPORTANT:acceptance fails'
+  check 'group: all failures arrive in one packet in group order, whatever the arrival order' \
+    "$(o '[.step, (.inputs[].items[]?.id)] | join(" ")')" 'implement qa/QA-1 review/REV-1 security/SEC-1'
+  check 'group: ... spending the QA and the review loop once each' "$(o '"\(.loops["qa-fix"].used) \(.loops["review-fix"].used)"')" '1 1'
+
+  # D. a blocked member escalates after the join; the group never reaches ship.
+  ps="$S/group-blocked/workflow.json"
+  parallel_start required || return
+  pv 'qa#1' qa PASS bbbbbbb
+  pv 'review#1' reviewer PASS bbbbbbb
+  pv 'security#1' security BLOCKED - 'ENV:BLOCKER:the scanner cannot run'
+  check 'group: a blocked member is not a pass: the run escalates and never reaches ship' \
+    "$(o .status)/$(jq -c '[.history[].step] | index("ship")' "$ps")/$(o .escalation.reason)" 'escalated/null/step security ended blocked, which the definition routes to the captain'
+
+  # E. ui-build-verify-review: the browser verification is a member; no browser is BLOCKED, never a pass.
+  ps="$S/group-ui-blocked/workflow.json"
+  PWF=ui-build-verify-review parallel_start not-required || return
+  check 'group: the browser verification opens with QA and review' "$(o '[.fork.members[] | "\(.round)/\(.assignment.role)"] | join(" ")')" 'qa#1/qa ui-verify#1/ui review#1/reviewer'
+  PWF=ui-build-verify-review pclaim 'ui-verify#1' ui
+  has 'group: the browser member keeps the real-browser rule' "$(o .spec)" 'No browser capability is a BLOCKED verdict naming what is missing, never a pass from reading code'
+  PWF=ui-build-verify-review pv 'review#1' reviewer PASS bbbbbbb
+  PWF=ui-build-verify-review pv 'qa#1' qa PASS bbbbbbb
+  PWF=ui-build-verify-review pv 'ui-verify#1' ui BLOCKED - 'BROWSER-1:BLOCKER:no browser capability in this session'
+  check 'group: a browser member without a browser blocks the run instead of passing it' "$(o .status)/$(o .escalation.reason)" 'escalated/step ui-verify ended blocked, which the definition routes to the captain'
 }

@@ -1,4 +1,4 @@
-# Live workflow case (vi): refactor (refactorist -> classify -> qa -> review -> ship -> deliver).
+# Live workflow case (vi): refactor (refactorist -> classify -> {qa || review || security when required} -> ship -> deliver).
 # Problem: documents.py render_documents() repeats the same net-total computation (a sum over the lines plus the
 #   optional discount) in each of its three kind branches and is 29 lines long. The ticket asks for a behaviour-preserving
 #   restructure: the computation exists once and no function is longer than 20 lines. Behaviour must stay byte-identical,

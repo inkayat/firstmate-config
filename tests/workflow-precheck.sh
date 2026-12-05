@@ -29,6 +29,16 @@ mkdir -p "$LEGACY_ROOT"
 for legacy_wf in build-test-review ui-build-verify-review; do
   "$W" show "$legacy_wf" | jq -f "$FIX_SRC/tests/legacy-verifier.jq" > "$LEGACY_ROOT/$legacy_wf.json"
 done
+# Runs started before the judge group became the default are serial; runs that opted into the earlier
+# two-member qa/review group on the legacy shape keep it.
+SERIAL_ROOT="$T/wfroot-serial" LEGACY_PAR_ROOT="$T/wfroot-legacy-parallel"
+mkdir -p "$SERIAL_ROOT" "$LEGACY_PAR_ROOT"
+for serial_wf in build-test-review ui-build-verify-review; do
+  "$W" show "$serial_wf" | jq 'del(.parallel)' > "$SERIAL_ROOT/$serial_wf.json"
+done
+jq --argjson shipped "$("$W" show build-test-review)" \
+  '.parallel = {steps: ["qa", "review"], fixInstruction: $shipped.parallel.fixInstruction}' \
+  "$LEGACY_ROOT/build-test-review.json" > "$LEGACY_PAR_ROOT/build-test-review.json"
 implement() {
   HEAD=$(g rev-parse HEAD)
   write_result "$1" "$HEAD"
@@ -78,11 +88,11 @@ advance_main() {
   MAIN=$(g rev-parse HEAD)
   g checkout -q "$TOPIC"
 }
-setup() {
-  local prefix=${2:-fm/}
+setup() { # <name> [<branch-prefix>] [serial|serial-security|parallel]: serial modes start from the serial shape
+  local prefix=${2:-fm/} root=${FM_WORKFLOWS_ROOT:-}
   local -a options=()
   [ "$#" -lt 2 ] || options=(--branch-prefix "$prefix")
-  if [ "${3:-serial}" = parallel ]; then options+=(--parallel); fi
+  if [ "${3:-serial}" != parallel ] && [ -z "$root" ]; then root=$SERIAL_ROOT; fi
   TOPIC="${prefix}fixture-implementer"
   R="$T/$1-repo" S="$T/data/$1/workflow.json"
   mkdir -p "$R"
@@ -104,7 +114,7 @@ JSON
   printf '%s\n' topic two three four five six seven eight nine > "$R/app.txt"
   printf "%s\n" "import './literal-dep.js'" > "$R/client.js"
   commit_all topic
-  OUT=$(next --task 'inert Git workflow' --repo "$R" --base-ref refs/heads/main "${options[@]+"${options[@]}"}") \
+  OUT=$(FM_WORKFLOWS_ROOT="${root:-$FIX_SRC/workflows}" next --task 'inert Git workflow' --repo "$R" --base-ref refs/heads/main "${options[@]+"${options[@]}"}") \
     || { bad 'direct workflow must bind project and upstream at start'; finish; }
 }
 
@@ -513,7 +523,8 @@ OUT=$(next --outcome 'done')
 expect 'delivery can be recorded after the guard' .status complete
 
 for route in serial serial-security parallel; do
-  FM_WORKFLOWS_ROOT="$LEGACY_ROOT" setup "verifier-$route" fm/ "$route"
+  root=$LEGACY_ROOT; if [ "$route" = parallel ]; then root=$LEGACY_PAR_ROOT; fi
+  FM_WORKFLOWS_ROOT="$root" setup "verifier-$route" fm/ "$route"
   implement "$BASE"
   security=not-required
   if [ "$route" = serial-security ]; then security=required; fi
