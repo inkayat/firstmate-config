@@ -23,8 +23,8 @@ log() {
   mkdir -p "$home/data/$task"
   printf '%s\n' "$@" >> "$home/data/$task/retro.jsonl"
 }
-finding() { # <class> [severity] [ts]: one finding record
-  jq -nc --arg c "$1" --arg s "${2:-BLOCKER}" --argjson ts "${3:-1}" '{ts: $ts, workflow: "build-test-review", event: "finding", severity: $s, class: $c, id: "REV-1", layer: "review", caughtBy: "code-reviewer"}'
+finding() { # <class> [severity] [ts]: one finding record, raised by the review step
+  jq -nc --arg c "$1" --arg s "${2:-BLOCKER}" --argjson ts "${3:-1}" '{ts: $ts, workflow: "build-test-review", event: "finding", step: "review", role: "code-reviewer", severity: $s, class: $c, id: "REV-1", layer: "review", caughtBy: "code-reviewer"}'
 }
 COMPLETE='{"ts":2,"event":"complete","detail":{"rounds":{"qa":1}}}'
 rows() { # <home> <outcome>: improver rows with that outcome
@@ -360,11 +360,12 @@ log "$D" w3 "$(finding thin-rule BLOCKER "$WLATER")" "$(finding thin-rule OPTION
 log "$D" w4 "$(finding thin-rule IMPORTANT "$WLATER")" "$(finding thin-rule OPTIONAL "$WLATER")" "$COMPLETE"
 FM_HOME="$D" run "$TRIG" w4
 has 'two findings their judge downgraded after a rejection do not requeue' "$OUT" 'skipped: class thin-rule rejected; 0 of 2 new cases since the rejection'
-# only the raising judge's later verdict supersedes: another judge's OPTIONAL under the same id does not
-other=$(finding thin-rule OPTIONAL "$WLATER" | jq -c '.caughtBy = "qa" | .role = "qa"')
+# only the raising step's later verdict supersedes: another step's OPTIONAL under the same id does
+# not, even when both steps run the same role
+other=$(finding thin-rule OPTIONAL "$WLATER" | jq -c '.step = "qa"')
 log "$D" w5 "$(finding thin-rule BLOCKER "$WLATER")" "$other" "$COMPLETE"
 FM_HOME="$D" run "$TRIG" w5
-has "another judge's lower severity does not supersede the raised one" "$OUT" '1 of 2 new cases since the rejection'
+has "another step's lower severity does not supersede the raised one" "$OUT" '1 of 2 new cases since the rejection'
 # a judge that raises it to blocking again after the downgrade ends blocking: the case counts
 log "$D" w6 "$(finding thin-rule BLOCKER "$WLATER")" "$(finding thin-rule OPTIONAL "$WLATER")" "$(finding thin-rule BLOCKER "$WLATER")" "$COMPLETE"
 FM_HOME="$D" run "$TRIG" w6
@@ -512,6 +513,13 @@ check 'a running recurrence writes no ineffective mark' "$(rows "$M" ineffective
 log "$M" g7 "$(finding lost-update OPTIONAL "$((CT + 1))")" "$COMPLETE"
 FM_HOME="$M" run "$TRIG" g7
 has 'downgraded before its task completed, it never reopened it' "$OUT" 'skipped: class lost-update merged; no new case since the merge'
+# a step's accepted downgrade is not undone by another step of the same role raising its own REV-1
+# (here of another class) later in the task
+log "$M" g9 "$(finding lost-update BLOCKER "$((CT + 1))" | jq -c '.step = "qa"')" \
+  "$(finding lost-update OPTIONAL "$((CT + 1))" | jq -c '.step = "qa"')" "$(finding unrelated-rule BLOCKER "$((CT + 1))")" "$COMPLETE"
+FM_HOME="$M" run "$TRIG" g9
+has "another step's later blocking REV-1 does not revive the downgraded one" "$OUT" 'skipped: class lost-update merged; no new case since the merge'
+check 'the revived blocker writes no ineffective mark' "$(rows "$M" ineffective)" 0
 # a recurrence after the merge commit but before the merge was recorded still counts
 log "$M" g4 "$(finding lost-update BLOCKER "$((CT + 1))")" "$COMPLETE"
 check 'the fixture records the merge after the recurrence' \
@@ -519,7 +527,7 @@ check 'the fixture records the merge after the recurrence' \
 FM_HOME="$M" run "$TRIG" g4
 check 'a recurrence after the merge exits 0' "$RC" 0
 has 'a recurrence after the merge requeues the pattern and marks the fix' "$OUT" \
-  'queued: class lost-update (tasks g1, g2, g4, g6, g7); merged [PROP-2] marked: fix did not work'
+  'queued: class lost-update (tasks g1, g2, g4, g6, g7, g9); merged [PROP-2] marked: fix did not work'
 check 'the merged proposal is marked ineffective' \
   "$(jq -r 'select(.outcome == "ineffective") | [.class, .detail.proposal, .detail.commit, (.detail.recurrence | join(","))] | join("|")' "$M/data/retro/misc.jsonl")" \
   "lost-update|PROP-2|$fix|g4"

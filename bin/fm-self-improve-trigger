@@ -77,9 +77,10 @@ printf 'fm-self-improve-trigger: task %s complete; ran fm-retro propose --min-ca
 # fm-retro's order with its case key (a misc revert is revert-<commit>, or
 # revert-rec<read position> without a commit). A case is new after time t when its first
 # backing record is later than t; for that, a finding counts only once its task has a `complete`
-# record after it (until then its judge may still drop or downgrade it), and only while its raising
-# judge's last rating of it (same task, id and judge) is BLOCKER or IMPORTANT: an accepted severity
-# challenge is a later finding at the lower severity. A row is `skip<TAB>message` or
+# record after it (until then its judge may still drop or downgrade it), and only while the last
+# rating of it by its raising workflow step (same task, id and step; two steps may run one role)
+# is BLOCKER or IMPORTANT: an accepted severity challenge is a later finding at the lower
+# severity. A row is `skip<TAB>message` or
 # `queue<TAB>class<TAB>tasks<TAB>new cases<TAB>merged proposal<TAB>merged commit<TAB>n` (- when none; n numbers the class's queue rows).
 rows=$(
   set -o pipefail
@@ -108,7 +109,7 @@ rows=$(
       or (any($recs[]; .event == "complete" and .task == $f.task and ._i > $f._i)
         and ($f.id == null
           or ([$recs[] | select(.event == "finding" and .task == $f.task and .id == $f.id and ._i >= $f._i
-                and (.caughtBy // .role) == ($f.caughtBy // $f.role))] | last | .severity | . == "BLOCKER" or . == "IMPORTANT")));
+                and .step == $f.step)] | last | .severity | . == "BLOCKER" or . == "IMPORTANT")));
     def fresh($c; $t): [$recs[] | select(case($c) and settled) | {k: key, late: ((.ts | type) == "number" and .ts > $t)}] as $cs
       | ([$cs[] | select(.late) | .k] - [$cs[] | select(.late | not) | .k]) | unique;
     def reopen: 2;

@@ -496,8 +496,8 @@ A proposed pattern is not queued again; a rejected one only after two
 new cases since the rejection; a merged one as soon as it recurs after the
 merge commit's time, which marks
 the proposal `ineffective` (the fix did not work). A finding becomes a new case or
-recurrence only once its task completed, and not if its raising judge downgraded it
-(an accepted severity challenge). An improver run that is
+recurrence only once its task completed, and not if the workflow step that raised it
+later downgraded it (an accepted severity challenge). An improver run that is
 interrupted, fails or names no proposal id records nothing, so the next
 completion evaluates the pattern again. An unreadable log or a malformed
 queue-log line stops both commands before any write. No scheduler runs them,
