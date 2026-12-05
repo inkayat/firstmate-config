@@ -68,7 +68,11 @@ would prove behaviour unchanged. No edits.
   check with an empty approved-diff list.
 - No legacy path or unused caller remains; no behaviour, dependency or public
   API change in the diff.
-- Every feedback id handed to you has exactly one entry in `answers`.
+- Every feedback id handed to you has exactly one entry in `answers`, given only
+  after you reproduced or traced the finding: `fixed` (evidence), `rejected`
+  (reason and evidence) or `holds` (the `severity` you propose, reason and
+  evidence). A rejection or severity challenge returns to the judge that raised
+  it and never closes the finding.
 - Committed; `commit` is the head evaluated.
 - Scout mode: candidates delivered in the stated shape, nothing edited.
 

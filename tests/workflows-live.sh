@@ -5,8 +5,8 @@
 # bin/fm-workflow for the next step, starts one OMP session per role alias and
 # resumes it on later rounds with the new spec, role handoff and inputs, records the outcome, and
 # repeats until the workflow completes or escalates. Every work step names its output contract
-# and the driver honours it: result (implementer, step-back) / verdict (qa, review, verify-review,
-# security, verify-security, ship) / risk (classify) steps are recorded with --report <the worker's
+# and the driver honours it: result (implementer, step-back) / verdict (qa, review, security, ship; and
+# verify-review / verify-security in a run pinned to the legacy verifier shape) / risk (classify) steps are recorded with --report <the worker's
 # final report> and the engine parses the outcome from the fenced block that ends it; a report step
 # (the planner) is recorded with --outcome done|blocked and the plan file as --report; the decision
 # step (redirect) is answered mechanically with `escalate` unless the case names another choice (CASE_DECIDE_REDIRECT, and
@@ -20,8 +20,8 @@
 #
 # What this proves: roles, block contracts, handoff and loop mechanics hold with real
 # workers: QA failing a change and the implementer fixing it from QA's feedback, a review
-# finding that only the reviewer catches going through the finding-verifier back to the implementer
-# (who gets the verifier's CONFIRMED list, not the raw review), a plan reaching every later step, and
+# finding that only the reviewer catches going straight back to the implementer, who reproduces it
+# before fixing it, a plan reaching every later step, and
 # (control) the same fix round WITHOUT the forcing input not producing the fix. Every fix re-runs
 # classify, qa and review. What it cannot prove: that a Captain MODEL chooses the right
 # workflow (the driver picks the workflow named by the case), or judges a change of direction well
@@ -422,8 +422,8 @@ for h, d in zip(work, dirs):
     spec = open(os.path.join(d, "spec.txt"), encoding="utf-8").read().rstrip("\n")
     res(spec in prompt, "%s: the worker's input carries the engine's spec verbatim (role handoff included)" % os.path.basename(d))
 # feedback travelled verbatim: after every non-pass verdict, the next worker's spec holds each item the engine
-# hands on as recorded (a fail hands on its BLOCKER/IMPORTANT items: QA -> implementer, review -> verify-review,
-# verify-review -> implementer; the implementer never receives the reviewer's raw list)
+# hands on as recorded (a fail hands on its BLOCKER/IMPORTANT items: QA, review or security -> implementer;
+# in a legacy-verifier run review -> verify-review -> implementer)
 widx = [i for i, h in enumerate(hist) if steps[h["step"]]["kind"] == "work"]
 for k, i in enumerate(widx):
     h = hist[i]

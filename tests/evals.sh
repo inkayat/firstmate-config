@@ -45,7 +45,13 @@ mutant() { # <label> <pattern-id> <workflow-file-or-"-"> <jq-edit>   (a workflow
   check "2: a change that $1 fails the eval" "$rc" 1
   has "2: ... and names pattern $2" "$out" "FAIL - $2"
 }
-mutant 'lets an unverified review finding go straight back to the implementer' P-003 build-test-review '.steps.review.on.fail = "implement"'
+mutant 'routes a review finding to the implementer outside the bounded review-fix round' P-003 build-test-review '.steps.review.on.fail = "implement"'
+mutant 'lets the implementer act on a finding it never reproduced or traced' P-003 build-test-review '.steps.implement.instruction |= sub("before you accept any finding, reproduce it"; "apply each finding")'
+mutant 'lets the implementer close a finding it rejected (no return to the judge)' P-003 build-test-review '.steps.implement.instruction |= sub("does not close the finding"; "closes the finding")'
+mutant 'stops the reviewer from seeing its own disputed findings' P-003 build-test-review '.steps.review.input |= map(select(.name != "feedback"))'
+mutant 'drops the judge re-evaluation of disputed security findings' P-003 build-test-review '.steps.security.instruction |= sub("re-evaluate it yourself"; "accept it")'
+mutant 'lets the bug-fix fixer act on unreproduced findings' P-003 bug-fix '.steps.fix.instruction |= sub("before you accept any finding, reproduce it"; "apply each finding")'
+mutant 'removes the coverage gate that observes an unaccounted dispute' P-003 build-test-review 'del(.gates.coverage)'
 mutant 'raises the review round cap to 5' P-001 build-test-review '.loops["review-fix"].maxIterations = 5'
 mutant 'sends an exhausted loop to the captain with no step-back' P-001 build-test-review '.loops["qa-fix"].onExhausted = "escalate"'
 mutant 'drops the early change-direction outcome from QA' P-008 build-test-review 'del(.steps.qa.on["change-direction"])'

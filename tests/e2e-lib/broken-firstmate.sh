@@ -13,7 +13,7 @@
 #   extra-skill          a Selected shared worker skill the role does not autoload is added
 #   drop-feedback        the feedback input of a step that has one is missing
 #   wrong-feedback       the feedback ids are not the ones the previous step produced
-#   leak-review-wording  the repeat implementer inbox receives raw wording alongside verified feedback
+#   leak-review-wording  the repeat implementer inbox receives review wording the engine did not hand on (an extra finding)
 #   drop-spec-header     the Workflow step header, the first line of the spec, is missing
 #   trim-spec            a line of the spec is missing (the spec is not pasted whole)
 #   leak-home            a tmux call runs with the real HOME
@@ -81,8 +81,8 @@ if [ "$mode" = leak-review-wording ]; then
 set -u
 if [ "$#" -eq 2 ]; then
   case $2 in
-    "Workflow step: "*", step implement, run #"*'"what":"confirmed by running it: the retry swallows the error"'*)
-      set -- "$1" "$2"$'\n''- raw review: {"id":"REV-1","severity":"IMPORTANT","what":"the retry swallows the error"}' ;;
+    "Workflow step: "*", step implement, run #"*'"what":"the retry swallows the error"'*)
+      set -- "$1" "$2"$'\n''- extra review: {"id":"REV-9","severity":"IMPORTANT","what":"the cache is never cleared"}' ;;
   esac
 fi
 exec "$(dirname "$0")/fm-send-official.sh" "$@"

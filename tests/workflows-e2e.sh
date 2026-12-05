@@ -3,10 +3,10 @@
 # spawn and inbox send path on a private tmux server and project. A fake omp
 # records first input and stays alive; scripted reports drive the outcomes.
 # worker reports (result blocks for the implementer, risk blocks for the classifier,
-# verdict blocks for QA, review, the finding-verifier and ship; --outcome done for the
+# verdict blocks for QA, review and ship; --outcome done for the
 # planner and deliver) are fed back to the engine, so BOTH workflows are driven end to
 # end: implement -> classify -> qa FAIL -> implement -> classify -> qa PASS -> review FAIL ->
-# verify-review (confirms) -> implement -> classify -> qa -> review PASS -> ship -> deliver,
+# implement -> classify -> qa -> review PASS -> ship -> deliver,
 # and plan -> implement -> classify -> qa -> review -> ship -> deliver.
 # The ship setup fixture also runs a first fix at its carried tester commit.
 #
@@ -16,8 +16,8 @@
 # `Workflow step: <workflow> v<version>, step <step>, run #<n>` header built from the
 # state file. The feedback block is EXACTLY the list the definition hands
 # that step (QA's failure straight to the implementer; the reviewer's blocking
-# list to the verifier; the verifier's confirmed list, never the raw review,
-# to the implementer), or absent when the step has none.
+# list straight to the implementer, who must reproduce each item before accepting it),
+# or absent when the step has none.
 # The brief also carries the change/risk/plan inputs.
 #
 # What this proves: the briefs a real spawn delivers carry the right role handoff and
@@ -39,8 +39,8 @@
 # SKIPs (never PASS) without tmux, treehouse, jq, or an official FirstMate checkout at
 # $FIRSTMATE_ROOT (default ~/Developer/tools/firstmate). The negative controls
 # in tests/e2e-lib/broken-firstmate.sh corrupt a launch or a continuation, or
-# leave the lab. Each broken mode must FAIL; leak-review-wording injects the
-# raw reviewer text into the implementer's repeat inbox handoff.
+# leave the lab. Each broken mode must FAIL; leak-review-wording injects review
+# wording the engine did not hand on into the implementer's repeat inbox handoff.
 set -u
 
 CONFIG_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -259,7 +259,6 @@ result_report "$TMP/impl2.md" $H1 $H2 QA-1 QA-2
 risk_report "$TMP/risk2.md" $H2
 report "$TMP/qa2.md" PASS $H2
 report "$TMP/rev1.md" FAIL $H2 'REV-1:IMPORTANT:the retry swallows the error' 'REV-2:OPTIONAL:rename x'
-report "$TMP/ver1.md" FAIL $H2 'REV-1:IMPORTANT:confirmed by running it: the retry swallows the error'
 result_report "$TMP/impl3.md" $H2 $H3 REV-1
 risk_report "$TMP/risk3.md" $H3
 report "$TMP/qa3.md" PASS $H3
@@ -283,32 +282,29 @@ record_work "$WFA" "$SA" --report "$TMP/qa2.md"
 dispatch 'A7 review' "$WFA" "$SA" code-reviewer none "change:$B0..$H2" 'risk:tier medium, security review not-required'
 record_work "$WFA" "$SA" --report "$TMP/rev1.md"
 wantr=$(fbj "$TMP/rev1.md")
-dispatch 'A8 verify-review (receives the reviewer blocking list)' "$WFA" "$SA" finding-verifier "$wantr" "change:$B0..$H2"
-record_work "$WFA" "$SA" --report "$TMP/ver1.md"
-wantv=$(fbj "$TMP/ver1.md")
-dispatch 'A9 implement (fix of the verifier confirmed list)' "$WFA" "$SA" senior-fullstack "$wantv" "change:$B0..$H2"
-lacks 'A9: the implementer never sees the reviewer raw wording' "$LAST_FIRST" '"what":"the retry swallows the error"'
+dispatch 'A8 implement (the reviewer blocking list, straight from the review)' "$WFA" "$SA" senior-fullstack "$wantr" "change:$B0..$H2"
+has 'A8: the implementer must reproduce or trace each finding before accepting it' "$LAST_FIRST" 'before you accept any finding, reproduce it'
 record_work "$WFA" "$SA" --report "$TMP/impl3.md"
-dispatch 'A10 classify (again after the review fix)' "$WFA" "$SA" risk-classifier none "change:$B0..$H3"
+dispatch 'A9 classify (again after the review fix)' "$WFA" "$SA" risk-classifier none "change:$B0..$H3"
 record_work "$WFA" "$SA" --report "$TMP/risk3.md"
-dispatch 'A11 qa (after review feedback; the confirmed list is still open)' "$WFA" "$SA" qa "$wantv" "change:$B0..$H3" "delta:$H2..$H3"
+dispatch 'A10 qa (after review feedback; the review findings are still open)' "$WFA" "$SA" qa "$wantr" "change:$B0..$H3" "delta:$H2..$H3"
 record_work "$WFA" "$SA" --report "$TMP/qa3.md"
-dispatch 'A12 review (the delta, with the confirmed findings)' "$WFA" "$SA" code-reviewer "$wantv" "change:$B0..$H3" "delta:$H2..$H3"
+dispatch 'A11 review (the delta, with its own findings)' "$WFA" "$SA" code-reviewer "$wantr" "change:$B0..$H3" "delta:$H2..$H3"
 record_work "$WFA" "$SA" --report "$TMP/rev2.md"
-dispatch 'A13 ship (carries the non-blocking notes)' "$WFA" "$SA" release-engineer none "change:$B0..$H3" 'risk:tier medium, security review not-required' 'notes:non-blocking notes'
+dispatch 'A12 ship (carries the non-blocking notes)' "$WFA" "$SA" release-engineer none "change:$B0..$H3" 'risk:tier medium, security review not-required' 'notes:non-blocking notes'
 record_work "$WFA" "$SA" --report "$TMP/ship.md"
 check 'A: ship passed, so the next step is delivery by Firstmate (no worker, no role)' "$("$W" next "$WFA" "$SA" | jq -r '"\(.step) \(.kind) \(.role)"')" 'deliver deliver null'
 "$W" next "$WFA" "$SA" --outcome done >/dev/null
 check 'A: the workflow is complete' "$("$W" next "$WFA" "$SA" | jq -r .status)" complete
-check 'A: six tasks were launched for thirteen work rounds' "$N" 6
+check 'A: five tasks were launched for twelve work rounds' "$N" 5
 check 'A: seven repeat rounds used the real inbox send path' "$SENDS" 7
 check 'A: each work alias has exactly one task and session in history' "$(jq -r '
   . as $st | [.history[] | select(.worker != null)
   | [$st.definition.steps[.step].role,.worker,.session]]
   | group_by(.[0]) | map(unique | length) | join(",")
-' "$SA")" '1,1,1,1,1,1'
+' "$SA")" '1,1,1,1,1'
 check 'A: the engine path is the scripted one' "$(jq -r '[.history[] | "\(.step):\(.outcome)"] | join(" ")' "$SA")" \
-  'implement:done classify:medium qa:fail implement:done classify:medium qa:pass review:fail verify-review:fail implement:done classify:medium qa:pass review:pass ship:pass deliver:done'
+  'implement:done classify:medium qa:fail implement:done classify:medium qa:pass review:fail implement:done classify:medium qa:pass review:pass ship:pass deliver:done'
 check 'A: the state file sits in the task data folder and nowhere in the repository' "$(git -C "$CONFIG_ROOT" status --porcelain | grep -c workflow.json)" 0
 
 # --- B. plan-build-test-review: the plan reaches every later step ---------------------------

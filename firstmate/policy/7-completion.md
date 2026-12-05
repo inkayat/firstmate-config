@@ -56,7 +56,7 @@ change as its path requires (see "Browser and manual verification" above) and
 no independent reviewer is dispatched or awaited - for substantive,
 cross-component, security, or payment work too - unless the captain
 explicitly requested one or the task runs a workflow (section 8), whose
-independent QA, review, finding-verification, security and ship steps are the
+independent QA, review, security and ship steps are the
 captain's standing explicit request for them. That request is what the
 official contract requires for a separate review; it is never inferred from
 risk, and a per-task choice of none (section 8) withdraws it. Genuine

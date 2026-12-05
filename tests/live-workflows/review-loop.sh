@@ -5,15 +5,15 @@
 #   Nothing in the ticket says so, store.py never calls trail, and QA's kit only checks the
 #   rename, so the natural implementation passes QA and only the code-reviewer finds the
 #   missing audit entry.
-# Forced loop: implement -> classify -> qa PASS -> review FAIL -> verify-review (confirms the finding) -> implement
-#   (fixes from the verifier's confirmed list) -> classify -> qa -> review PASS -> ship PASS -> deliver.
+# Forced loop: implement -> classify -> qa PASS -> review FAIL -> implement (reproduces the finding, fixes it)
+#   -> classify -> qa -> review PASS -> ship PASS -> deliver.
 # Control: the fix round (implement run 2) with the feedback block removed; the missing entry must stay missing.
 CASE_WORKFLOW=build-test-review
 CASE_TASK='Add rename_user(user_id, new_name) to store.py: it changes the user'"'"'s name and returns the updated user dict; an unknown user_id raises KeyError. Keep the change small and add tests under tests/.'
 CASE_CONTROL_STEP=implement
 CASE_CONTROL_RUN=2
 CASE_CONTROL_STRIP=feedback
-CASE_EXPECT_PATH='^implement:done classify:(low|medium|high) qa:pass review:fail verify-review:fail implement:done classify:(low|medium|high) qa:pass review:pass( security:pass)? ship:pass deliver:done$'
+CASE_EXPECT_PATH='^implement:done classify:(low|medium|high) qa:pass review:fail implement:done classify:(low|medium|high) qa:pass review:pass( security:pass)? ship:pass deliver:done$'
 CASE_FORCE_AFTER=implement:1  # the QA kit passes but the hidden audit check must FAIL after the first implementation
 CASE_FORCE_KIT_PASS=1         # ... and the QA kit alone passes at that point (QA must not be the one to catch it)
 
@@ -127,8 +127,9 @@ case_assert() { # <run-dir> <repo>
   local st=$1/data/workflow.json fb
   fb=$(jq -r '[.history[] | select(.step == "review" and .outcome == "fail") | .feedback[] | .what + " " + .where] | join("\n")' "$st")
   printf '%s' "$fb" | grep -qiE 'trail|audit|R2' || { echo "the review finding never names the missing trail entry"; return 1; }
-  fb=$(jq -r '[.history[] | select(.step == "verify-review" and .outcome == "fail") | .feedback[] | .what + " " + .where] | join("\n")' "$st")
-  printf '%s' "$fb" | grep -qiE 'trail|audit|R2' || { echo "the verifier never confirmed the missing trail entry"; return 1; }
+  jq -e '([.history[] | select(.step == "review" and .outcome == "fail")][0].feedback | map(.id)) as $ids
+    | [.history[] | select(.step == "implement")][-1].answers | any(.[]; .status == "fixed" and (.id as $i | $ids | index($i) != null))' "$st" >/dev/null \
+    || { echo "the fixing implementer did not answer the review finding fixed"; return 1; }
   jq -e '[.history[] | select(.step == "implement")] | length >= 2 and (.[-1].answers | length) >= 1' "$st" >/dev/null || { echo "the fixing implementer run reported no answer to the confirmed finding"; return 1; }
 }
 

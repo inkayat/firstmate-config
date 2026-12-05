@@ -32,7 +32,8 @@ Git 2.55).
   returned by that call with `deliveryReady: true`. Refresh and repeat if
   publication is delayed. A later remote update is outside this observation.
   If review raised blocking findings, ship accepts only a later same-head
-  verifier PASS that accounts for all of them.
+  review PASS (a run started on the legacy verifier shape also accepts a
+  same-head verifier PASS that accounts for all of them).
 - There are at most three rebase requests, separate from ordinary QA/review
   fixes. At the cap a conflict escalates; an exact-head QA/review/ship pass and
   a clean preview can open for review without another rebase. Include the
@@ -91,8 +92,9 @@ upstream rule-file change is row 2. In rows 2 and 3 the classifier runs again
 on the new head. If its tier is unchanged or lower and it requires no new
 security review, the row continues. If the tier rises or security becomes
 required, the engine records the rise, marks security required
-(`attrs.addedJudges`) and routes through the security review and its
-verifier before ship; row 2 still reviews the overlap.
+(`attrs.addedJudges`) and routes through the security review before ship (a
+run started on the legacy verifier shape also through its verifier); row 2
+still reviews the overlap.
 
 Documents are `.md`, `.markdown`, `.rst`, `.adoc`, `.asciidoc`, and `.txt`
 under `doc/` or `docs/`; rule files (`AGENTS.md` in every repository included)

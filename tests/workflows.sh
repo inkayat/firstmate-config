@@ -6,7 +6,7 @@
 #   1. the shipped definitions validate, and validation rejects each defect (negative fixtures)
 #   2. the three block parsers are strict: tables of well-formed and malformed reports
 #   3. the engine on scripted outcome sequences: straight through; QA failing then passing;
-#      review findings verified before they go back; refuted findings; the round cap and the
+#      review findings straight to the implementer, disputes back to their judge; legacy verifier runs; the round cap and the
 #      step-back; change of direction (redirect: reshape, close, escalate); malformed blocks;
 #      conditional security routing by risk tier; gates in observe and enforce mode; every
 #      workflow end to end
@@ -418,7 +418,13 @@ legacy_assignment_case() {
 
 # shellcheck source=tests/workflows-parallel.sh
 . "$FIX_SRC/tests/workflows-parallel.sh"
-if [ "${1:-}" = parallel ]; then parallel_cases; finish; fi
+# shellcheck source=tests/workflows-adjudication.sh
+. "$FIX_SRC/tests/workflows-adjudication.sh"
+# The existing parallel cases pin the verifier routing of runs started on the legacy shape; the direct cases
+# cover the current definition.
+legacy_parallel_cases() { FM_WORKFLOWS_ROOT="$LEGACY_ROOT" FEATURE_DEF="$LEGACY_DEF" parallel_cases; }
+if [ "${1:-}" = parallel ]; then legacy_parallel_cases; parallel_direct_cases; finish; fi
+if [ "${1:-}" = adjudication ]; then BTR=build-test-review; adjudication_cases; finish; fi
 
 assignment_cases
 legacy_assignment_case
@@ -427,28 +433,30 @@ checkout_cases
 assignment_policy_cases
 assignment_scope_case
 if [ "${1:-}" = assignments ]; then finish; fi
-# expect_invalid <label> <jq edit of build-test-review> <needle>
+# expect_invalid <label> <jq edit of build-test-review> <needle>; EXPECT_DEF overrides the definition edited
 expect_invalid() {
   local label=$1 edit=$2 needle=$3 d out rc
   d="$T/fx/$(printf '%s' "$label" | tr -c 'a-z0-9' '-')"
   mkdir -p "$d"
-  jq "$edit" "$FEATURE_DEF" > "$d/build-test-review.json"
+  jq "$edit" "${EXPECT_DEF:-$FEATURE_DEF}" > "$d/build-test-review.json"
   out=$("$W" validate "$d/build-test-review.json" 2>&1); rc=$?
   check "validate rejects $label: exit 1" "$rc" 1
   has "validate rejects $label: says why" "$out" "$needle"
 }
 
-parallel_cases
-parallel_definition_cases
+legacy_parallel_cases
+EXPECT_DEF="$LEGACY_DEF" FEATURE_DEF="$LEGACY_DEF" parallel_definition_cases
+parallel_direct_cases
+parallel_direct_definition_cases
 
 # --- 1. definitions and negative fixtures ---------------------------------------------
 ALL='build-test-review plan-build-test-review bug-fix refactor ui-build-verify-review research-decide'
 # shellcheck disable=SC2086
 out=$("$W" validate $ALL 2>&1); rc=$?
 check 'validate accepts every shipped workflow' "$rc" 0
-has 'validate reports build-test-review' "$out" "build-test-review.json (v$FEATURE_VERSION, 11 steps"
-has 'validate reports plan-build-test-review' "$out" "plan-build-test-review.json (v$(jq -r .version "$WF/plan-build-test-review.json"), 12 steps"
-has 'validate reports bug-fix' "$out" "bug-fix.json (v$(jq -r .version "$WF/bug-fix.json"), 13 steps"
+has 'validate reports build-test-review' "$out" "build-test-review.json (v$FEATURE_VERSION, 9 steps"
+has 'validate reports plan-build-test-review' "$out" "plan-build-test-review.json (v$(jq -r .version "$WF/plan-build-test-review.json"), 10 steps"
+has 'validate reports bug-fix' "$out" "bug-fix.json (v$(jq -r .version "$WF/bug-fix.json"), 11 steps"
 check 'the schema file is valid JSON' "$(jq -r .title "$WF/workflow.schema.json")" 'FirstMate workflow definition'
 for f in "$WF"/*.json; do
   case $(basename "$f") in workflow.schema.json|selection.json) continue ;; esac
@@ -524,8 +532,8 @@ expect_invalid 'a version below 1' '.version = 0' 'version must be >= 1'
 expect_invalid 'a missing when' 'del(.when)' 'missing required key "when"'
 expect_invalid 'commits on a step that is not a result step' '.steps.qa.commits = true' 'commits only applies to a work step with output result'
 expect_invalid 'verifies on a step that is not a verdict step' '.steps.implement.verifies = ["qa"]' 'verifies only applies to a work step with output verdict'
-expect_invalid 'verifies a step that is not a verdict step' '.steps["verify-review"].verifies = ["implement"]' 'verifies "implement", which is not a verdict step'
-expect_invalid 'a verifier that takes no feedback from what it verifies' '.steps["verify-review"].input |= map(select(.name != "feedback"))' 'verifies steps it takes no feedback from'
+EXPECT_DEF="$LEGACY_DEF" expect_invalid 'verifies a step that is not a verdict step' '.steps["verify-review"].verifies = ["implement"]' 'verifies "implement", which is not a verdict step'
+EXPECT_DEF="$LEGACY_DEF" expect_invalid 'a verifier that takes no feedback from what it verifies' '.steps["verify-review"].input |= map(select(.name != "feedback"))' 'verifies steps it takes no feedback from'
 expect_invalid 'a change input with no committing step' '.steps.implement.commits = false | del(.steps.implement.commits)' 'reads the change, but no step of this workflow commits'
 expect_invalid 'a when on an attribute that does not exist' '.steps.review.on.pass[0].when = {colour: ["red"]}' 'is not one of the allowed forms'
 expect_invalid 'a when with an impossible value' '.steps.review.on.pass[0].when = {security: ["maybe"]}' 'when security cannot be "maybe"'
@@ -789,24 +797,21 @@ check '3b: the first review after QA fix rounds gets the whole change, with no d
 check '3b: two fix rounds are counted' "$(o '.loops["qa-fix"].used')" 2
 check '3b: the review loop is untouched' "$(o '.loops["review-fix"].used')" 0
 
-# 3c. review findings: raw -> verified -> implementer; OPTIONAL and PRE-EXISTING are notes, not feedback
+# 3c. review findings go straight to the implementer (no verifier step); OPTIONAL and PRE-EXISTING are notes, not feedback
 st=$S/c/workflow.json
 st_to_qa $BTR "$st" medium not-required 'TASK-C'
 st_vd $BTR "$st" PASS bbbbbbb
 st_vd $BTR "$st" FAIL bbbbbbb 'REV-1:IMPORTANT:the retry swallows the error:swallowed-error' 'REV-2:OPTIONAL:rename x' 'REV-3:PRE-EXISTING:the old loader leaks a handle' 'REV-4:BLOCKER:wrong sign on refunds'
-check '3c: review FAIL -> verify-review (a second worker, before the implementer hears anything)' "$(o '"\(.step) \(.roleName)"')" 'verify-review finding-verifier'
-check '3c: no fix round is spent yet' "$(o '[.loops[].used] | add')" 0
-check '3c: the verifier receives only the blocking findings, verbatim' "$(o '.inputs[] | select(.name == "feedback") | .items | map(.id)' | fb .)" '["REV-1","REV-4"]'
-st_vd $BTR "$st" FAIL bbbbbbb 'REV-1:IMPORTANT:the retry swallows the error:swallowed-error'
-check '3c: verify-review FAIL -> implement (loop review-fix)' "$(o '"\(.step) \(.loops["review-fix"].used)"')" 'implement 1'
-check '3c: the implementer receives the CONFIRMED list, not the reviewer raw list' "$(o '.inputs[] | select(.name == "feedback") | .items | map(.id)' | fb .)" '["REV-1"]'
+check '3c: review FAIL -> implement (loop review-fix), no verifier step in between' "$(o '"\(.step) \(.roleName) \(.loops["review-fix"].used)"')" 'implement senior-fullstack 1'
+check '3c: the implementer receives only the blocking findings, verbatim' "$(o '.inputs[] | select(.name == "feedback") | .items | map(.id)' | fb .)" '["REV-1","REV-4"]'
+has '3c: ... and must reproduce or trace each one before accepting it' "$(o .spec)" 'before you accept any finding, reproduce it'
 check '3c: the OPTIONAL and PRE-EXISTING items are recorded as notes, not sent back' "$(jq -c '[.notes[].items[].id]' "$st")" '["REV-2","REV-3"]'
-st_impl $BTR "$st" bbbbbbb ccccccc '[{"id":"REV-1","status":"fixed","evidence":"bash tests/run.sh: retry now surfaces the error"}]'
+st_impl $BTR "$st" bbbbbbb ccccccc '[{"id":"REV-1","status":"fixed","evidence":"bash tests/run.sh: retry now surfaces the error"},{"id":"REV-4","status":"fixed","evidence":"bash tests/refund.sh: red before, green after"}]'
 st_risk $BTR "$st" medium not-required ccccccc
-check '3c: after the fix qa runs again, with the confirmed finding to re-check' "$(o '"\(.step) \(.inputs[] | select(.name == "feedback") | .items[0].id)"')" 'qa REV-1'
+check '3c: after the fix qa runs again, with the review findings to re-check' "$(o '"\(.step) \(.inputs[] | select(.name == "feedback") | .items[0].id)"')" 'qa REV-1'
 st_vd $BTR "$st" PASS ccccccc
-check '3c: the re-review is handed the confirmed findings and the delta' "$(o '"\(.step) \(.inputs[] | select(.name == "feedback") | .items[0].id) \(.inputs[] | select(.name == "delta") | .value)"')" 'review REV-1 bbbbbbb..ccccccc'
-has '3c: ... and the findings already posted, so none is repeated' "$(o .spec)" 'every finding recorded by review, verify-review'
+check '3c: the re-review is handed its own findings and the delta' "$(o '"\(.step) \(.inputs[] | select(.name == "feedback") | .items[0].id) \(.inputs[] | select(.name == "delta") | .value)"')" 'review REV-1 bbbbbbb..ccccccc'
+has '3c: ... and the findings already posted, so none is repeated' "$(o .spec)" 'every finding recorded by review, oldest first'
 check '3c: the review instruction says re-reviews cover the delta only' "$(o '.instruction | contains("Run 2 and later review only the delta")')" true
 st_vd $BTR "$st" PASS ccccccc
 check '3c: review PASS closes the findings -> ship' "$(o .step)" ship
@@ -816,18 +821,21 @@ has '3c: the medium tier still needs one human approval' "$(o .spec)" 'Required 
 adv $BTR "$st" --outcome done
 check '3c: complete' "$(o .status)" complete
 check '3c: the history is the exact path taken' "$(jq -r '[.history[] | "\(.step):\(.outcome)"] | join(" ")' "$st")" \
-  'implement:done classify:medium qa:pass review:fail verify-review:fail implement:done classify:medium qa:pass review:pass ship:pass deliver:done'
+  'implement:done classify:medium qa:pass review:fail implement:done classify:medium qa:pass review:pass ship:pass deliver:done'
 
-# 3d. the verifier refutes every finding: nothing goes back, the run goes on
+# 3d. a run started on the legacy verifier shape: the verifier refutes every finding, nothing goes back
 st=$S/d/workflow.json
-st_to_qa $BTR "$st" medium not-required 'TASK-D'
+FM_WORKFLOWS_ROOT="$LEGACY_ROOT" st_to_qa $BTR "$st" medium not-required 'TASK-D'
 st_vd $BTR "$st" PASS bbbbbbb
 st_vd $BTR "$st" FAIL bbbbbbb 'REV-1:IMPORTANT:a style opinion presented as a bug' 'REV-2:IMPORTANT:cannot happen: the caller validates'
 printf 'verified\n\n```verdict\n{"verdict":"PASS","commit":"bbbbbbb","feedback":[],"dropped":[{"id":"REV-1","reason":"style-only","evidence":"no behaviour differs: ran the suite with and without"},{"id":"REV-2","reason":"not-reproducible","evidence":"the caller rejects the input at src/app.py:12; ran it"}]}\n```\n' > "$T/ver-all.md"
 adv $BTR "$st" --report "$T/ver-all.md"
-check '3d: verify-review PASS (every finding refuted) -> ship, no implementer round' "$(o '"\(.step) \(.loops["review-fix"].used)"')" 'ship 0'
-check '3d: the dropped findings and their reasons are kept in the history' "$(jq -c '[.history[] | select(.step == "verify-review") | .dropped[] | [.id, .reason]]' "$st")" '[["REV-1","style-only"],["REV-2","not-reproducible"]]'
-check '3d: the raw review feedback is closed once verified' "$(jq -c '[.feedback[] | select(.open)] | length' "$st")" 0
+check '3d (legacy run): verify-review PASS (every finding refuted) -> ship, no implementer round' "$(o '"\(.step) \(.loops["review-fix"].used)"')" 'ship 0'
+check '3d (legacy run): the dropped findings and their reasons are kept in the history' "$(jq -c '[.history[] | select(.step == "verify-review") | .dropped[] | [.id, .reason]]' "$st")" '[["REV-1","style-only"],["REV-2","not-reproducible"]]'
+check '3d (legacy run): the raw review feedback is closed once verified' "$(jq -c '[.feedback[] | select(.open)] | length' "$st")" 0
+
+# 3d2. adjudication of disputed findings, the serial step count before and after, legacy runs
+adjudication_cases
 
 # 3e. the round cap: three fix rounds, then the author steps back instead of a fourth
 st=$S/e/workflow.json
@@ -960,16 +968,11 @@ st=$S/h/workflow.json
 st_to_qa $BTR "$st" high required 'TASK-H'
 check '3h: QA receives a high tier with one required human approval' "$(o '.inputs[] | select(.name == "risk") | .attrs.approvals')" 1
 st_vd $BTR "$st" PASS bbbbbbb
-st_vd $BTR "$st" FAIL bbbbbbb 'REV-S:IMPORTANT:check the trace again'
-printf '```verdict\n{"verdict":"PASS","commit":"bbbbbbb","feedback":[],"dropped":[{"id":"REV-S","reason":"not-reproducible","evidence":"checked trace"}]}\n```\n' > "$T/security-review-drop.md"
-adv $BTR "$st" --report "$T/security-review-drop.md"
-check '3h: no confirmed review findings, but security required -> security (not ship)' "$(o '"\(.step) \(.roleName)"')" 'security security-engineer'
+st_vd $BTR "$st" PASS bbbbbbb
+check '3h: review PASS, but security required -> security (not ship)' "$(o '"\(.step) \(.roleName)"')" 'security security-engineer'
 st_vd $BTR "$st" FAIL bbbbbbb 'SEC-1:BLOCKER:the token is logged:secret-in-log' 'SEC-2:OPTIONAL:tighten the regex'
-check '3h: a blocking security finding goes to its own verifier first' "$(o .step)" verify-security
-check '3h: the verifier receives the security findings that block' "$(o '.inputs[] | select(.name == "feedback") | .items | map(.id)' | fb .)" '["SEC-1"]'
-check '3h: the same independent finding verifier serves verify-review and verify-security' "$(o '[.assignment.next,.assignment.worker] | join(" ")')" 'send fixture-verifier'
-st_vd $BTR "$st" FAIL bbbbbbb 'SEC-1:BLOCKER:the token is logged:secret-in-log'
-check '3h: a confirmed security finding goes to the implementer' "$(o '"\(.step) \(.loops["review-fix"].used)"')" 'implement 1'
+check '3h: a blocking security finding goes straight to the implementer (no verifier step)' "$(o '"\(.step) \(.loops["review-fix"].used)"')" 'implement 1'
+check '3h: the implementer receives the security findings that block' "$(o '.inputs[] | select(.name == "feedback") | .items | map(.id)' | fb .)" '["SEC-1"]'
 st_impl $BTR "$st" bbbbbbb ccccccc '[{"id":"SEC-1","status":"fixed","evidence":"grep -r token src: no log line left"}]'
 st_risk $BTR "$st" high required ccccccc '["secrets"]'
 st_vd $BTR "$st" PASS ccccccc
@@ -996,10 +999,6 @@ st_risk $BTR "$st" medium not-required bbbbbbb
 st_vd $BTR "$st" PASS aaaaaaa
 check '3i: observe: a verdict naming an older commit is let through, logged as stale' "$(jq -c '.history[-1].gates | map([.gate, .status])' "$st")" '[["commit","would-block"]]'
 st_vd $BTR "$st" FAIL bbbbbbb 'REV-1:IMPORTANT:real one' 'REV-2:IMPORTANT:another real one'
-printf 'ver\n\n```verdict\n{"verdict":"FAIL","commit":"bbbbbbb","feedback":[{"id":"REV-1","severity":"IMPORTANT","what":"real","where":"f:1"}],"dropped":[]}\n```\n' > "$T/ver-miss.md"
-adv $BTR "$st" --report "$T/ver-miss.md"
-check '3i: observe: a verifier that leaves a finding unaccounted for is let through, logged' "$(jq -c '.history[-1].gates | map([.gate, .status])' "$st")" '[["coverage","would-block"]]'
-has '3i: ... naming the missing id' "$(jq -r '.history[-1].gates[0].problems[0]' "$st")" 'finding REV-2 is in neither feedback nor dropped'
 st_impl $BTR "$st" bbbbbbb ccccccc '[]'
 check '3i: observe: a fix that leaves a handed id unanswered is let through, logged' "$(jq -c '.history[-1].gates | map(.gate)' "$st")" '["answers"]'
 # enforce: the step is sent back with the problems; after two blocks of one gate the third is let through (escaped)
@@ -1025,9 +1024,9 @@ adv $BTR "$st" --report "$T/res-noev.md"
 check '3i: enforce: blocks are counted per step visit, so a later fix round is enforced again (not escaped at once)' "$(jq -c '[.history[-1].gates[] | select(.gate == "evidence") | .status]' "$st")" '["blocked"]'
 unset FM_WORKFLOWS_ROOT
 
-# 3i2. a malformed verifier report is sent back; the reviewer's findings are never lost
+# 3i2. legacy runs: a malformed verifier report is sent back; the reviewer's findings are never lost
 st=$S/i2a/workflow.json
-st_to_qa $BTR "$st" medium not-required 'TASK-I2'
+FM_WORKFLOWS_ROOT="$LEGACY_ROOT" st_to_qa $BTR "$st" medium not-required 'TASK-I2'
 st_vd $BTR "$st" PASS bbbbbbb
 st_vd $BTR "$st" FAIL bbbbbbb 'REV-1:BLOCKER:the migration drops a column'
 check '3i2: a review FAIL goes to the verifier' "$(o .step)" verify-review
@@ -1040,13 +1039,21 @@ st_vd $BTR "$st" FAIL bbbbbbb 'REV-1:BLOCKER:the migration drops a column'
 check '3i2: a valid verdict afterwards confirms it and goes to the implementer' "$(o '"\(.step) \(.loops["review-fix"].used)"')" 'implement 1'
 check '3i2: the confirmed item is the reviewer one' "$(o '.inputs[] | select(.name == "feedback") | .items | map(.id)' | fb .)" '["REV-1"]'
 st=$S/i2b/workflow.json
-st_to_qa $BTR "$st" medium not-required 'TASK-I3'
+FM_WORKFLOWS_ROOT="$LEGACY_ROOT" st_to_qa $BTR "$st" medium not-required 'TASK-I3'
 st_vd $BTR "$st" PASS bbbbbbb
 st_vd $BTR "$st" FAIL bbbbbbb 'REV-1:BLOCKER:the migration drops a column'
 adv $BTR "$st" --report "$T/ver-bad.md"; adv $BTR "$st" --report "$T/ver-bad.md"
 check '3i2: the verifier is sent back twice' "$(o '"\(.step) \(.iteration)"')" 'verify-review 3'
 adv $BTR "$st" --report "$T/ver-bad.md"
 check '3i2: a third malformed report is blocked -> escalated to the captain' "$(o .status)" escalated
+st=$S/i2c/workflow.json
+FM_WORKFLOWS_ROOT="$LEGACY_ROOT" st_to_qa $BTR "$st" medium not-required 'TASK-I4'
+st_vd $BTR "$st" PASS bbbbbbb
+st_vd $BTR "$st" FAIL bbbbbbb 'REV-1:IMPORTANT:real one' 'REV-2:IMPORTANT:another real one'
+printf 'ver\n\n```verdict\n{"verdict":"FAIL","commit":"bbbbbbb","feedback":[{"id":"REV-1","severity":"IMPORTANT","what":"real","where":"f:1"}],"dropped":[]}\n```\n' > "$T/ver-miss.md"
+adv $BTR "$st" --report "$T/ver-miss.md"
+check '3i2: observe: a verifier that leaves a finding unaccounted for is let through, logged' "$(jq -c '.history[-1].gates | map([.gate, .status])' "$st")" '[["coverage","would-block"]]'
+has '3i2: ... naming the missing id' "$(jq -r '.history[-1].gates[0].problems[0]' "$st")" 'finding REV-2 is in neither feedback nor dropped'
 
 # 3j. plan-build-test-review: the plan travels to every later step
 PBTR=plan-build-test-review
@@ -1227,9 +1234,7 @@ has '4: ... which names the skill the qa role loads' "$(o .handoff)" "$T/skills-
 st_vd $BTR "$st" PASS bbbbbbb
 check '4: review gets the code-reviewer role handoff' "$(o .handoff)" "$("$FIX_SRC/bin/fm-role-handoff" code-reviewer)"
 st_vd $BTR "$st" FAIL bbbbbbb 'REV-1:IMPORTANT:x'
-check '4: verify-review gets the finding-verifier role handoff' "$(o .handoff)" "$("$FIX_SRC/bin/fm-role-handoff" finding-verifier)"
-st_vd $BTR "$st" FAIL bbbbbbb 'REV-1:IMPORTANT:x'
-check '4: the fix round keeps the same role handoff' "$(o .handoff)" "$("$FIX_SRC/bin/fm-role-handoff" senior-fullstack)"
+check '4: a review FAIL goes straight to the fix round, which keeps the same role handoff' "$(o '.step')/$(o .handoff)" "implement/$("$FIX_SRC/bin/fm-role-handoff" senior-fullstack)"
 # changing the agent for one task is --role at start; for every task it is one edit of the roles map in a PR
 adv $BTR "$S/swap.json" --task 'TASK-J' --role implementer=test-engineer
 check '4: --role implementer=test-engineer at start swaps the agent of every implementer step of this task (test-engineer for a tests-only step)' "$(o .handoff)" "$("$FIX_SRC/bin/fm-role-handoff" test-engineer)"
@@ -1275,7 +1280,12 @@ st_vd $BTR "$rst" PASS bbbbbbb
 check '4: routes: the review round resolves to the reviewer assignment' "$(o .role)" reviewer
 check '4: routes: a workflow reviewer routes only to GPT-6.2 Sol in REVIEW' "$(routes reviewer REVIEW)" openai-codex/gpt-6.2-sol
 st_vd $BTR "$rst" FAIL bbbbbbb 'REV-1:IMPORTANT:x'
-check '4: routes: verify-review is the unbound verifier assignment' "$(o .role)" verifier
+check '4: routes: a review FAIL resolves straight to the implementer assignment' "$(o .role)" implementer
+rlg=$S/routes-legacy/workflow.json; mkdir -p "$S/routes-legacy"
+FM_WORKFLOWS_ROOT="$LEGACY_ROOT" st_to_qa $BTR "$rlg" medium not-required 'TASK-ROUTE-LEGACY'
+st_vd $BTR "$rlg" PASS bbbbbbb
+st_vd $BTR "$rlg" FAIL bbbbbbb 'REV-1:IMPORTANT:x'
+check '4: routes: in a legacy run verify-review is the unbound verifier assignment' "$(o .role)" verifier
 check '4: routes: ... which routes in REVIEW exactly like review outside a workflow' "$(routes verifier REVIEW)" "$(routes - REVIEW)"
 adv $BTR "$S/routes-swap.json" --task 'TASK-ROUTE-SWAP' --role implementer=test-engineer
 check '4: routes: a swapped implementer (--role implementer=test-engineer) keeps the implementer assignment' "$(o '"\(.role) \(.roleName)"')" 'implementer test-engineer'
@@ -1312,17 +1322,18 @@ check '5: inspecting a saved workflow leaves its state untouched' "$?" 0
 RET="$S/c/retro.jsonl"
 check '6: the engine appends one retro record per finding next to the state file' "$(jq -rs '[.[] | select(.event == "finding")] | length' "$RET")" 4
 check '6: records name task, workflow, step, role and the finding class' "$(jq -rc 'select(.id == "REV-1" and .event == "finding") | [.task, .workflow, .step, .role, .class, .severity]' "$RET")" '["c","build-test-review","review","code-reviewer","swallowed-error","IMPORTANT"]'
-check '6: the verifier confirmations are their own event, not new findings' "$(jq -rs '[.[] | select(.event == "confirmed") | .id] | join(",")' "$RET")" 'REV-1'
-check '6: the implementer answers are recorded' "$(jq -rc 'select(.event == "answer") | [.id, .disposition, .role]' "$RET")" '["REV-1","fixed","senior-fullstack"]'
+check '6: legacy verifier confirmations are their own event, not new findings' "$(jq -rs '[.[] | select(.event == "confirmed") | .id] | join(",")' "$S/adj-legacy/retro.jsonl")" 'REV-1'
+check '6: a direct run records no confirmation: the implementer answers are the next record' "$(jq -rsc '[.[] | select(.event == "confirmed" or .event == "answer") | [.event, .id, .disposition, .role]]' "$RET")" '[["answer","REV-1","fixed","senior-fullstack"],["answer","REV-4","fixed","senior-fullstack"]]'
 check '6: completion is recorded with the rounds' "$(jq -rc 'select(.event == "complete") | .detail.rounds["review-fix"]' "$RET")" 1
 check '6: the retro log lives in the task data folder, never in the repository' "$(git -C "$FIX_SRC" status --porcelain | grep -c retro.jsonl)" 0
-check '6: gate observations are recorded' "$(jq -rs '[.[] | select(.event == "gate")] | length' "$S/i/retro.jsonl")" 5
+check '6: gate observations are recorded' "$(jq -rs '[.[] | select(.event == "gate")] | length' "$S/i/retro.jsonl")" 4
 check '6: an escalation is recorded for each escalated run' "$(jq -rs '[.[] | select(.event == "escalation")] | length' "$S/g/retro.jsonl")" 4
 check '6: a change of direction is recorded each time one is raised' "$(jq -rs '[.[] | select(.event == "change-direction")] | length' "$S/f/retro.jsonl")" 4
 check '6: a refuted finding is recorded as dropped, with its reason' "$(jq -rc 'select(.event == "dropped") | [.id, .detail.reason]' "$S/d/retro.jsonl" | tr '\n' ' ')" '["REV-1","style-only"] ["REV-2","not-reproducible"] '
 check '6: a malformed verdict is recorded with the class malformed-report' "$(jq -rc 'select(.class == "malformed-report") | .id' "$S/g/retro.jsonl" | head -1)" VERDICT-1
 check '6: fm-retro reads what the engine wrote (the self-improvement loop, end to end on the fixture)' "$("$FIX_SRC/bin/fm-retro" report --root "$S" 2>&1 | head -1 | sed 's/[0-9][0-9]* task/N task/; s/[0-9][0-9]* record/N record/; s/[0-9][0-9]* skipped/N skipped/')" 'fm-retro report: N task(s), N record(s), N skipped line(s)'
 has '6: ... and reports the verification funnel' "$("$FIX_SRC/bin/fm-retro" report --root "$S" 2>&1)" 'verification:'
+has '6: ... and the adjudication of disputed findings per workflow' "$("$FIX_SRC/bin/fm-retro" report --root "$S" 2>&1)" 'adjudication (disputed findings, judge re-evaluation):'
 has '6: ... and proposes only, never applies' "$("$FIX_SRC/bin/fm-retro" propose --root "$S" --min-cases 1 2>&1 | head -1)" 'PROPOSALS ONLY'
 # every role that ends in a machine-read block carries an example the engine accepts
 for role in $(jq -r '.roles | to_entries[] | select(.value.outputs | map(. == "verdict" or . == "result" or . == "risk") | any) | .key' "$FIX_SRC/roles/manifest.json"); do

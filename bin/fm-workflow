@@ -205,15 +205,19 @@ def has_item($x): any(.[]; . == $x);
           ( if $a.role == $b.role then "parallel: members must have distinct role aliases" else empty end ),
           ( if $a.on.pass != $second then "parallel: first member pass must route straight to the second" else empty end ),
           ( $b.on.fail as $v | $d.steps[if ($v | type) == "string" then $v else "" end] as $verifier
-            | if $verifier == null or (($verifier.verifies // []) | has_item($second) | not)
-              then "parallel: second member fail must route straight to its verifier"
-              else
+            | if $verifier != null and (($verifier.verifies // []) | has_item($second)) then
                 ( if $verifier.role == $a.role or $verifier.role == $b.role then "parallel: verifier must use an independent slot" else empty end ),
                 ( $a.on.fail as $af | $verifier.on.fail as $vf
                   | if ($af | type) != "object" or ($vf | type) != "object"
                     or $af.loop == null or $vf.loop == null or $af.loop == $vf.loop or $af.to != $vf.to
                     or $d.steps[$af.to].commits != true
                     then "parallel: first member and verifier fail routes must use distinct loops to the same fix step" else empty end )
+              else
+                ( $a.on.fail as $af | $b.on.fail as $bf
+                  | if ($af | type) != "object" or ($bf | type) != "object"
+                    or $af.loop == null or $bf.loop == null or $af.loop == $bf.loop or $af.to != $bf.to
+                    or $d.steps[$af.to].commits != true
+                    then "parallel: second member fail must route straight to its verifier, or both member fail routes must use distinct loops to the same fix step" else empty end )
               end ),
           ( if $d.parallel.fixInstruction | test("\\S") then empty else "parallel.fixInstruction must not be blank" end )
       end ),
@@ -385,9 +389,11 @@ else
                 | if ($a | type) != "object" then "answers[\($i)] is not an object"
                   else
                     ( if ($a.id | isstr) then empty else "answers[\($i)].id must be a non-empty string" end ),
-                    ( if (["fixed", "rejected"] | has_item($a.status)) then empty else "answers[\($i)].status must be fixed or rejected" end ),
+                    ( if (["fixed", "rejected", "holds"] | has_item($a.status)) then empty else "answers[\($i)].status must be fixed, rejected or holds" end ),
                     ( if $a.status == "fixed" and (($a.evidence | isstr) | not) then "answers[\($i)] is fixed: evidence must be a non-empty string" else empty end ),
-                    ( if $a.status == "rejected" and (($a.reason | isstr) | not) then "answers[\($i)] is rejected: reason must be a non-empty string" else empty end ),
+                    ( if ($a.status == "rejected" or $a.status == "holds") and (($a.reason | isstr) | not) then "answers[\($i)] is \($a.status): reason must be a non-empty string" else empty end ),
+                    ( if $a.status == "holds" and ((["BLOCKER", "IMPORTANT", "OPTIONAL", "PRE-EXISTING"] | has_item($a.severity)) | not) then "answers[\($i)] holds: severity must be the proposed BLOCKER, IMPORTANT, OPTIONAL or PRE-EXISTING" else empty end ),
+                    ( if $a.status != "holds" and ($a | present("severity")) then "answers[\($i)]: severity is only for holds (a severity challenge)" else empty end ),
                     ( if ($a | present("class")) and (($a.class | iskebab) | not) then "answers[\($i)].class must be a short kebab-case name" else empty end )
                   end ),
               ( [$b.answers[] | objects | .id] | if length != (unique | length) then "answers ids are not unique" else empty end )
@@ -400,7 +406,7 @@ else
   | if ($problems | length) > 0 then invalid($problems)
     else {kind: "result", outcome: $b.status, status: $b.status, valid: true, problems: [], base: ($b.base // null), commit: ($b.commit // null),
           evidence: [($b.evidence // [])[] | {command, observed}],
-          answers: [($b.answers // [])[] | with_entries(select(.key | IN("id", "status", "evidence", "reason", "rootCause", "class")))],
+          answers: [($b.answers // [])[] | with_entries(select(.key | IN("id", "status", "evidence", "reason", "severity", "rootCause", "class")))],
           unverified: ($b.unverified // []), blocker: ($b.blocker // null), direction: ($b.direction // null)} end
 end
 JQ
@@ -491,13 +497,24 @@ def assignment_for($n):
          next: (if $slot == null then "launch" elif $slot.round == $round then "await" else "send" end)}
     end;
 def parallel_steps: .definition.parallel.steps;
-def parallel_verifier: . as $st | parallel_steps[1] | $st.definition.steps[.].on.fail;
+def parallel_verifier: . as $st | parallel_steps[1] as $second | $st.definition.steps[$second].on.fail
+  | if type == "string" and ((($st.definition.steps[.] // {}).verifies // []) | any(.[]; . == $second)) then . else null end;
 def packet_for($n):
   if .packet.step == $n and .packet.round == .runs[$n] then .packet else null end;
 def prior_answer($st; $id):
   [$st.history[] | select(.outcome == "done" and $st.definition.steps[.step].commits) | .answers[]? | select(.id == $id)] | last // null;
 def feedback_entry($st; $steps):
   [$st.feedback[] | select(.open and (.step | inlist($steps)) and .outcome != "redo")] | last // null;
+# The findings step $n raised that the implementer answered rejected or holds after that verdict.
+# Only $n's own next verdict closes them: it withdraws (dropped) or keeps each one (feedback).
+def disputes($st; $n):
+  feedback_entry($st; [$n]) as $open
+  | if $open == null then [] else
+      ([$st.history | to_entries[] | select(.value.step == $n and .value.run == $open.run and .value.outcome != "redo") | .key] | last) as $at
+      | [$st.history[(($at // -1) + 1):][] | select(.outcome == "done" and $st.definition.steps[.step].commits == true) | .answers[]?] as $answers
+      | [ $open.items[] | .id as $id | ([$answers[] | select(.id == $id)] | last) as $a
+          | select($a != null and ($a.status == "rejected" or $a.status == "holds")) | . + {answer: $a} ]
+    end;
 def shown_feedback($st; $steps):
   ($st | packet_for($st.current)) as $packet
   | if $packet != null and all($packet.sources[]; inlist($steps)) then
@@ -688,7 +705,7 @@ def record_result($cur; $ev; $at; $strict):
 # In the fork, a review pass or fail replaces its prior verifier's open findings.
 | ([$cur] + ($step.verifies // []) +
     (if $strict and $cur == $d.parallel.steps[1] and ($o0 == "pass" or $o0 == "fail")
-     then [$st | parallel_verifier] else [] end)) as $closing
+     then [$st | parallel_verifier | values] else [] end)) as $closing
 | ([($step.input // [])[] | select(.from == "feedback") | shown_feedback(($st | .current = $cur); .steps).items[]?]) as $handed
 | ([$step.verifies[]? | feedback_entry($st; [.]).items[]?]) as $to_verify
 | ( [ ($step.input // [])[] | select(.from == "change" or .from == "delta") ] | length > 0 ) as $judges_change
@@ -702,15 +719,15 @@ def record_result($cur; $ev; $at; $strict):
           else empty end ),
         ( if $step.kind == "work" and $step.output == "result" and $p.status == "done" and ($handed | length) > 0 then
             { gate: "answers",
-              problems: ( if ($st | packet_for($cur)) != null then
-                [ $handed | unique_by(.id)[] | .id as $hid
+              problems: [ $handed | unique_by(.id)[] as $item | $item.id as $hid
                   | ([$p.answers[] | select(.id == $hid)] | first // null) as $answer
-                  | if $answer == null then "feedback \($hid) is not answered"
-                    elif $answer.status == "rejected" and
+                  | if $answer == null then "feedback \($hid) is not answered: report it fixed (with evidence), rejected or holds (with a concrete reason and independent evidence)"
+                    elif ($answer.status == "rejected" or $answer.status == "holds") and
                          (($answer.evidence | type) != "string" or ($answer.evidence | test("\\S") | not))
-                    then "feedback \($hid) is rejected without independent evidence" else empty end ]
-                else [ $handed[] | .id as $hid | select(([$p.answers[] | select(.id == $hid)] | length) == 0) | "feedback \($hid) is not answered: report it fixed (with evidence) or rejected (with a concrete reason)" ]
-                end ) }
+                    then "feedback \($hid) is \(if $answer.status == "rejected" then "rejected" else "challenged (holds)" end) without independent evidence"
+                    elif $answer.status == "holds" and $answer.severity == $item.severity
+                    then "feedback \($hid) holds at \($answer.severity), the severity it already has: fix it, reject it or propose another severity"
+                    else empty end ] }
           else empty end ),
         ( if $judges_change and ($step.output == "verdict" or $step.output == "risk") and $st.change != null and $p.outcome != "blocked" then
             { gate: "commit",
@@ -723,6 +740,11 @@ def record_result($cur; $ev; $at; $strict):
               | { gate: "coverage",
                   problems: ( [ $want[] | select(inlist($given) | not) | "finding \(.) is in neither feedback nor dropped" ]
                             + [ $given[] | select(inlist($want) | not) | "id \(.) was not handed to this step" ] ) } )
+          elif $step.kind == "work" and $step.output == "verdict" and ($p.outcome == "pass" or $p.outcome == "fail") then
+            ( ([$p.feedback[].id] + [$p.dropped[].id]) as $given
+              | { gate: "coverage",
+                  problems: [ disputes($st; $cur)[] | select(.id | inlist($given) | not)
+                    | "disputed finding \(.id) (\(.answer.status) by the implementer) is in neither feedback nor dropped: keep it under the same id with evidence or withdraw it with evidence" ] } )
           else empty end ) ]
       | map(select(.problems | length > 0))
     end ) as $failed
@@ -786,7 +808,7 @@ def record_result($cur; $ev; $at; $strict):
               + [ $p.dropped[] | {event: "dropped", step: $cur, run: $run, role: $rn, id, disposition: "dropped", detail: {reason, evidence}} ]
             else [] end )
         + ( if $p != null and $p.kind == "result" then
-              [ $p.answers[] | {event: "answer", step: $cur, run: $run, role: $rn, id, class, rootCause, disposition: .status, detail: {evidence, reason}} ]
+              [ $p.answers[] | {event: "answer", step: $cur, run: $run, role: $rn, id, class, rootCause, disposition: .status, detail: {evidence, reason, severity}} ]
             else [] end )
         + ( if $o == "change-direction" then [{event: "change-direction", step: $cur, run: $run, role: $rn, detail: {text: ($p.direction // $ev.reason // null)}}] else [] end ) )
   end;
@@ -879,22 +901,29 @@ def packet_items($fork; $v; $verdict):
          $fork.held[$first].parsed.feedback[] | blocking
          | . + {source: {step: $first, run: $st.runs[$first], commit: $fork.head}}
        else empty end),
-      (if $verdict.outcome == "fail" then
+      (if $v == null then
+         (if $fork.held[$second].outcome == "fail" then
+            $fork.held[$second].parsed.feedback[] | blocking
+            | . + {source: {step: $second, run: $st.runs[$second], commit: $fork.head}}
+          else empty end)
+       elif $verdict.outcome == "fail" then
          $fork.held[$second].parsed.feedback[] | blocking | . as $original
          | $verdict.parsed.feedback[] | blocking | select(.id == $original.id)
          | . as $confirmed | $original + {source: {step: $second, run: $st.runs[$second], commit: $fork.head},
                                           verification: ($confirmed + {step: $v, run: $st.runs[$v], commit: $fork.head})}
        else empty end) ]
   | map(. + {previous: prior_answer($st; .id)});
+# Without a verifier ($v null) the second member's own fail is the judged source of the joint fix.
 def joint_fix($fork; $v; $ev; $items):
-  parallel_steps[0] as $first
+  parallel_steps as [$first, $second]
   | .definition.steps[$first].on.fail.to as $fix
+  | (if $v == null then $second else $v end) as $judge
   | [ (if $fork.held[$first].outcome == "fail" then $first else empty end),
-      (if $ev.outcome == "fail" then $v else empty end) ] as $failed
+      (if ($v == null and $fork.held[$second].outcome == "fail") or $ev.outcome == "fail" then $judge else empty end) ] as $failed
   | . as $st | [$failed[] | {step: ., transition: $st.definition.steps[.].on.fail}] as $routes
   | [$routes[] as $r | select(capped($r.transition)) | $r] as $capped
   | .direction = null
-  | .packet = {head: $fork.head, step: $fix, sources: [$first, $v], items: $items,
+  | .packet = {head: $fork.head, step: $fix, sources: [$first, $judge], items: $items,
                round: (if ($capped | length) == 0 then ((.runs[$fix] // 0) + 1) else null end)}
   | if ($capped | length) == 0 then
       reduce $routes[] as $r (.; use_loop($r.transition.loop)) | enter_step($fix)
@@ -911,12 +940,12 @@ def settle_join($fork; $v; $ev; $at):
   | if $stop != null then log_join($fork; null; []) | route($stop.step; $stop.ev.outcome; $stop.ev)
     elif $ev.outcome == "blocked" or $ev.outcome == "change-direction" then
       log_join($fork; $verification; []) | route($v; $ev.outcome; $ev)
-    elif $review == "fail" and $ev == null then
+    elif $review == "fail" and $ev == null and $v != null then
       .pendingJoin = $fork | route($second; "fail"; $fork.held[$second])
     else
       packet_items($fork; $v; $ev) as $items
       | log_join($fork; $verification; $items)
-      | if $qa == "fail" or $ev.outcome == "fail" then joint_fix($fork; $v; $ev; $items)
+      | if $qa == "fail" or $ev.outcome == "fail" or ($v == null and $review == "fail") then joint_fix($fork; $v; $ev; $items)
         elif $ev != null then route($v; $ev.outcome; $ev)
         else route($second; $review; $fork.held[$second]) end
     end;
@@ -1083,12 +1112,16 @@ fork_view as $fork
    else "" end) as $gatenote
 | ([$st.feedback[] | select(.step == $st.current and .open and .outcome == "redo")] | .[-1]) as $redo
 | (if $redo != null then "\n\nYour previous report for this step was refused: fix it and report again (a refusal is not a verdict):\n" + items_block($redo.items) else "" end) as $redonote
+| (if $step.kind == "work" and $step.output == "verdict" and $step.verifies == null then disputes($st; $st.current) else [] end) as $disputed
+| (if ($disputed | length) == 0 then "" else
+     "\n\nDisputed findings: you raised these and the implementer answered each with a rejection or a severity challenge (holds), with its reason and evidence. The implementer cannot close them; only your verdict does. Re-evaluate each on this head yourself: withdraw a finding that does not hold (an entry in dropped with the reason and your evidence), or keep it in feedback under the same id with the evidence that it holds. A severity challenge you accept keeps the id at the proposed severity; one you decline keeps the original severity. Account for every id below:\n" + items_block($disputed)
+   end) as $disputenote
 | (if $d.parallel == null then "" else parallel_context($st; $inputs) end) as $parallel_note
 | (if $st.fork != null or $st.pendingJoin != null then
      "A malformed verdict or verdict for the wrong head is a worker report refusal, not a finding; it is sent back twice, then blocked. Only a BLOCKED verdict may omit the head."
    else "" end) as $strict_note
 | (if $st.stepBack != null and $st.stepBack.to == $st.current then
-     "\n\nROUND CAP REACHED: loop \($st.stepBack.loop) used its \($st.stepBack.max) rounds and step \($st.stepBack.from) ended \($st.stepBack.outcome) again. Do not fix anything and do not start another round. Step back and reconsider the approach itself: from every accumulated finding name the class of defect that keeps returning and the premise it points at. If the approach is wrong, end with change-direction (the reshaped approach, or the reason to close). If it stands, end with done and the evidence that the next round would converge; the captain decides whether to grant it. Your result block fixes nothing: leave `answers` empty (\"answers\": []); an answer can only be fixed or rejected, and the accumulated findings are context for this step, not items to answer."
+     "\n\nROUND CAP REACHED: loop \($st.stepBack.loop) used its \($st.stepBack.max) rounds and step \($st.stepBack.from) ended \($st.stepBack.outcome) again. Do not fix anything and do not start another round. Step back and reconsider the approach itself: from every accumulated finding name the class of defect that keeps returning and the premise it points at. If the approach is wrong, end with change-direction (the reshaped approach, or the reason to close). If it stands, end with done and the evidence that the next round would converge; the captain decides whether to grant it. Your result block fixes nothing: leave `answers` empty (\"answers\": []); an answer can only be fixed, rejected or holds, and the accumulated findings are context for this step, not items to answer."
    else "" end) as $stepbacknote
 | ($st.deterministic.request | if .step == $st.current then . else null end) as $rebase
 | (if $rebase != null then
@@ -1182,7 +1215,7 @@ fork_view as $fork
      + "\n\nStep instruction: "
      + (if $report_retry then "Address the report refusal below. Use the original round base and the verified current HEAD. Reuse evidence that covers this HEAD and gather any missing evidence without changing the work."
         else $instruction end)
-     + $parallel_note + $stepbacknote + $redonote + $gatenote + $rebasenote + $risk_delta_note + $qa_note + $ship_check_note + $prechecknote + "\n\nInputs:\n"
+     + $parallel_note + $stepbacknote + $redonote + $disputenote + $gatenote + $rebasenote + $risk_delta_note + $qa_note + $ship_check_note + $prechecknote + "\n\nInputs:\n"
      + ($inputs | map(render_input) | join("\n"))
      + "\n\nOutput: " + contract_text($step; $strict_note; $st.deterministic != null) + "\n\n" + $handoff
    elif $step.kind == "decision" then

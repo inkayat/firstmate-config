@@ -60,7 +60,8 @@
     "finding-verifier": {
       "mode": "verify", "mutates": "none", "outputs": ["verdict"],
       "spawns": ["debugger", "tenth-man", "scout"],
-      "contract": "Tries to disprove each review or security finding before it reaches the implementer; only confirmed findings go back."
+      "adhoc": "no current workflow binds it: review and security findings go straight to the implementer, who reproduces each one, and a disputed finding returns to the judge that raised it. It stays only for workflow runs started before that change: their state files embed a definition with verify-review and verify-security steps bound to this role, and bin/fm-workflow next validates the embedded definition against roles/ on every call. Retire it once no such run is in flight",
+      "contract": "Tries to disprove each review or security finding before it reaches the implementer; only confirmed findings go back. Used only by workflow runs started on a definition that still has verifier steps."
     },
     "security-engineer": {
       "mode": "review", "mutates": "none", "outputs": ["report", "verdict"], "spawns": [],

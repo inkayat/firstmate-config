@@ -14,14 +14,17 @@
 #       worker launch, workflow or not) needs --role, a role of roles/manifest.json, and
 #       --detail '{"kind": K, "work": W}': K a kind of workflows/selection.json, W the id
 #       that links every launch of one piece of work, across fresh task ids.
-#   fm-retro report [--root <data dir>] [--workflow W] [--since <epoch>]
-#       Plain-text numbers over every <root>/*/retro.jsonl: rounds-to-pass, escalation,
-#       noise, gates, recurring finding classes, layers, severities.
+#   fm-retro report [--root <data dir>] [--workflow W] [--since <epoch>] [--until <epoch>]
+#       Plain-text numbers over every <root>/*/retro.jsonl: rounds-to-pass per workflow, escalation,
+#       noise, adjudication of disputed findings per workflow, gates, recurring finding classes,
+#       layers, severities. --since and --until bound the window ([since, until)) so two
+#       periods can be compared.
 #   fm-retro propose [--root <data dir>] [--min-cases 2] [--workflow W] [--unused-days 30]
 #       Proposals (prose) from the log, plus the route prune candidates: roles no record
 #       names within --unused-days (only in an unfiltered view whose route records span
 #       that window) and the same re-route seen in --min-cases units of work, or a line
-#       saying why none is named. Writes nothing.
+#       saying why none is named. Writes nothing. --until is refused: the prune check
+#       measures up to now.
 #   fm-retro eval patterns [--file <patterns.json>] [--config-root <dir>]
 #       Check that the roles and workflows still carry the protection each recorded
 #       failure pattern needs. Exit 1 when any pattern fails.
@@ -83,8 +86,8 @@ cmd_record() {
     || die "--severity must be BLOCKER, IMPORTANT, OPTIONAL or PRE-EXISTING, not: $severity"
   [ -z "$layer" ] || in_list "$layer" author qa review security ci spec checklist \
     || die "--layer must be one of author qa review security ci spec checklist, not: $layer"
-  [ -z "$disposition" ] || in_list "$disposition" open fixed rejected dropped \
-    || die "--disposition must be one of open fixed rejected dropped, not: $disposition"
+  [ -z "$disposition" ] || in_list "$disposition" open fixed rejected holds dropped \
+    || die "--disposition must be one of open fixed rejected holds dropped, not: $disposition"
   if [ -n "$detail" ]; then
     printf '%s' "$detail" | jq -e 'type == "object"' >/dev/null 2>&1 || die '--detail must be a JSON object'
   else
@@ -160,15 +163,25 @@ def tasks: map(select(._misc | not)) | group_by(.task) | map({task: .[0].task, w
 def dget($k): if (.detail | type) == "object" then .detail[$k] else null end;
 def rsum: if type == "number" then . elif type == "object" then ([.[] | numbers] | add // 0) else 0 end;
 def blocking: map(select(.event == "finding" and (.severity == "BLOCKER" or .severity == "IMPORTANT")));
-# a rejected answer counts as noise unless a LATER finding of the same task re-raises the same id (an id-less answer is never re-raised)
+# a rejected answer counts as noise unless a LATER finding of the same task re-raises the same id (an id-less answer is never re-raised);
+# one the judge later drops is already counted once as dropped
 def open_rejections: . as $all | [ .[] | select(.event == "answer" and .disposition == "rejected") | . as $a
-  | select($a.id == null or all($all[]; (.event == "finding" and .task == $a.task and .id == $a.id and ._i > $a._i) | not)) ];
+  | select($a.id == null or all($all[]; ((.event == "finding" or .event == "dropped") and .task == $a.task and .id == $a.id and ._i > $a._i) | not)) ];
 def is_noisy($all): . as $f | $f.id != null and any($all[]; .task == $f.task and .id == $f.id and ._i > $f._i
   and (.event == "dropped" or (.event == "answer" and .disposition == "rejected" and (. as $a
     | all($all[]; (.event == "finding" and .task == $a.task and .id == $a.id and ._i > $a._i) | not)))));
+# each rejected or severity-challenged (holds) answer and what the judge that raised the finding did next in the same task:
+# withdrew it (dropped), kept it (a finding with the same id: for holds, accepted at the proposed severity or declined),
+# or nothing yet (unresolved: no later verdict accounted for it)
+def adjudication: . as $all | [ .[] | select(.event == "answer" and (.disposition == "rejected" or .disposition == "holds")) | . as $a
+  | ([$all[] | select(.task == $a.task and .id == $a.id and ._i > $a._i and (.event == "finding" or .event == "dropped"))] | first) as $next
+  | {workflow: ($a.workflow // "unknown"), kind: $a.disposition,
+     result: (if $next == null then "unresolved" elif $next.event == "dropped" then "withdrawn"
+              elif $a.disposition == "rejected" then "kept"
+              elif $next.severity == ($a | dget("severity")) then "accepted" else "declined" end)} ];
 def gates: map(select(.event == "gate" and dget("gate") != null)) | group_by(dget("gate"))
   | map({gate: (.[0] | dget("gate")), wb: map(select(dget("status") == "would-block")), bl: map(select(dget("status") == "blocked")), es: map(select(dget("status") == "escaped"))});
-# real findings: BLOCKER or IMPORTANT, not later dropped by the verifier; a revert counts as an IMPORTANT case
+# real findings: BLOCKER or IMPORTANT, not later dropped (by a verifier or by the judge that raised them); a revert counts as an IMPORTANT case
 def real: . as $all | map(select(
     (.event == "finding" and (.severity == "BLOCKER" or .severity == "IMPORTANT")
       and (. as $f | $f.id == null or all($all[]; (.event == "dropped" and .task == $f.task and .id == $f.id and ._i > $f._i) | not)))
@@ -235,7 +248,12 @@ JQ_REPORT=$(cat <<'JQ'
         "noise: \($noise)/\($m) (\(pct($noise; $m)))",
         $verif,
         "disputed (rejected answers): \($rej)/\($m)",
-        "gates:" ]
+        "adjudication (disputed findings, judge re-evaluation):" ]
+    + ( [ $all | adjudication | group_by(.workflow)[] | . as $g
+          | def n($k; $r): [$g[] | select(.kind == $k and .result == $r)] | length;
+          "  \($g[0].workflow): rejected \([$g[] | select(.kind == "rejected")] | length) (withdrawn \(n("rejected"; "withdrawn")), kept \(n("rejected"; "kept")), unresolved \(n("rejected"; "unresolved"))), severity challenges \([$g[] | select(.kind == "holds")] | length) (accepted \(n("holds"; "accepted")), declined \(n("holds"; "declined")), withdrawn \(n("holds"; "withdrawn")), unresolved \(n("holds"; "unresolved")))" ]
+        | if length == 0 then ["  none"] else . end )
+    + [ "gates:" ]
     + ( [ $all | gates[] | "  \(.gate): would-block \(.wb | length), blocked \(.bl | length), escaped \(.es | length)" ] | if length == 0 then ["  none observed"] else . end )
     + (if ($fast|length)>0 or $prevented>0 then [
         "deterministic prechecks: \($fast|length) eligible attempts, \($not_run) with NOT_RUN (\(pct($not_run; $fast|length))), \($false_fail) adjudicated false failures, \(($would_save|length)-($judged|length)) failures unadjudicated",
@@ -339,30 +357,31 @@ ingest() {
   [ -z "$out" ] || ALL="$ALL$out"$'\n'
 }
 
-# load_records <root> <workflow> <since>: sets RECORDS (a JSON array) and SKIPPED. The misc log
+# load_records <root> <workflow> <since> <until>: sets RECORDS (a JSON array) and SKIPPED. The misc log
 # (<root>/retro/misc.jsonl) is read too; its records are marked _misc and never count as a task.
 load_records() {
-  local root=$1 wf=$2 since=$3 f
+  local root=$1 wf=$2 since=$3 until=$4 f
   SKIPPED=0 ALL=''
   for f in "$root"/*/retro.jsonl; do
     [ -e "$f" ] || continue
     ingest "$f" "$(basename "$(dirname "$f")")" 0
   done
   [ ! -e "$root/retro/misc.jsonl" ] || ingest "$root/retro/misc.jsonl" misc 1
-  RECORDS=$(printf '%s' "$ALL" | jq -s -c --arg wf "$wf" --argjson since "$since" "$JQ_LIB"'
+  RECORDS=$(printf '%s' "$ALL" | jq -s -c --arg wf "$wf" --argjson since "$since" --argjson until "$until" "$JQ_LIB"'
     wfmap as $wm
-    | map(select(($since == null or (.ts // 0) >= $since) and ($wf == "" or $wm[.task] == $wf)))
+    | map(select(($since == null or (.ts // 0) >= $since) and ($until == null or (.ts // 0) < $until) and ($wf == "" or $wm[.task] == $wf)))
     | to_entries | map(.value + {_i: .key})') || die 'could not read the logs'
 }
 
-read_view_args() { # sets ROOT WF SINCE MIN UNUSED from the options in "$@"
-  ROOT=$FM_DATA WF='' SINCE=null MIN=2 UNUSED=30
+read_view_args() { # sets ROOT WF SINCE UNTIL MIN UNUSED from the options in "$@"
+  ROOT=$FM_DATA WF='' SINCE=null UNTIL=null MIN=2 UNUSED=30
   while [ "$#" -gt 0 ]; do
     [ "$#" -ge 2 ] || die "$1 needs a value"
     case $1 in
       --root) ROOT=$2 ;;
       --workflow) WF=$2 ;;
       --since) case $2 in ''|*[!0-9]*) die '--since must be an epoch in seconds' ;; esac; SINCE=$2 ;;
+      --until) case $2 in ''|*[!0-9]*) die '--until must be an epoch in seconds' ;; esac; UNTIL=$2 ;;
       --min-cases) case $2 in ''|0|*[!0-9]*) die '--min-cases must be a positive integer' ;; esac; MIN=$2 ;;
       --unused-days) case $2 in ''|0|*[!0-9]*) die '--unused-days must be a positive integer' ;; esac; UNUSED=$2 ;;
       *) die "unknown option: $1" ;;
@@ -373,13 +392,14 @@ read_view_args() { # sets ROOT WF SINCE MIN UNUSED from the options in "$@"
 
 cmd_report() {
   read_view_args "$@"
-  load_records "$ROOT" "$WF" "$SINCE"
+  load_records "$ROOT" "$WF" "$SINCE" "$UNTIL"
   printf '%s' "$RECORDS" | jq -r --argjson skipped "$SKIPPED" "$JQ_LIB$JQ_REPORT"
 }
 
 cmd_propose() {
   read_view_args "$@"
-  load_records "$ROOT" "$WF" "$SINCE"
+  [ "$UNTIL" = null ] || die '--until applies to report only: propose measures unused roles up to now'
+  load_records "$ROOT" "$WF" "$SINCE" "$UNTIL"
   local roles
   roles=$(jq -c '.roles | keys' "$CONFIG_ROOT/roles/manifest.json") || die "cannot read $CONFIG_ROOT/roles/manifest.json"
   printf '%s' "$RECORDS" | jq -r --argjson min "$MIN" --argjson days "$UNUSED" --argjson roles "$roles" --arg wf "$WF" "$JQ_LIB$JQ_PROPOSE"

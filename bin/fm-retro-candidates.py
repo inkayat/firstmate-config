@@ -189,7 +189,7 @@ def assess(directory, state, log, by_id, line, expected_digest):
     related = by_id[finding["id"]]
     if sum(r["event"] == "finding" for _, r, _ in related) != 1:
         return "unknown", "ambiguous-finding"
-    if any(r["event"] == "dropped" or (r["event"] == "answer" and r.get("disposition") == "rejected")
+    if any(r["event"] == "dropped" or (r["event"] == "answer" and r.get("disposition") in ("rejected", "holds"))
            for _, r, _ in related):
         return "unknown", "disputed"
     confirmations = [(n, r, d) for n, r, d in related if r["event"] == "confirmed"]

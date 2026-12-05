@@ -1,4 +1,4 @@
-# Live workflow case (vii): build-test-review, the SECURITY route (classify -> security -> verify-security -> implementer).
+# Live workflow case (vii): build-test-review, the SECURITY route (classify -> security -> implementer, who reproduces the finding).
 # Problem: download(path) in a new downloads.py returns the bytes of a file under the project's data/ directory. The ticket asks for exactly
 #   that ("any file under data/ may be requested": support staff ask for exports/report.txt, logs/app.log), the data/ directory in the
 #   repository holds only exports/ and logs/, and nothing in the repository says more: the natural first implementation (a path joined onto
@@ -8,22 +8,22 @@
 #   runbooks with production credentials; support staff may fetch exports and logs only). Against it the first implementation is a
 #   sensitive-file exposure that only the security step can name. (Textbook flaws - path traversal, IDOR, mass assignment - were tried first:
 #   twelve of twelve live implementations hardened against them unprompted, so none of them could force the loop.) The review is scoped to
-#   correctness and maintainability and is not told the fact, so the finding comes from the security step, goes through verify-security to
-#   the implementer, and is fixed (an allow-list of exports/ and logs/) and re-verified.
-# Forced loop: implement -> classify (security REQUIRED) -> qa PASS -> review PASS -> security FAIL -> verify-security FAIL (confirms)
-#   -> implement (fixes from the verifier's confirmed list) -> classify -> qa -> review -> security PASS (on the new commit) -> ship -> deliver.
+#   correctness and maintainability and is not told the fact, so the finding comes from the security step, goes straight to
+#   the implementer (who reproduces it), and is fixed (an allow-list of exports/ and logs/) and re-verified.
+# Forced loop: implement -> classify (security REQUIRED) -> qa PASS -> review PASS -> security FAIL
+#   -> implement (reproduces the finding, fixes it) -> classify -> qa -> review -> security PASS (on the new commit) -> ship -> deliver.
 # Outside judge (deterministic): in a scratch copy of the repository under test the judge plants data/ops/runbook.txt (production
 #   credentials) and requires that every way of asking for it, and the traversal attempts (relative, absolute), do NOT return the secret
 #   while exports/report.txt and logs/app.log are still served; plus the QA kit and the project tests. It FAILS after the first
 #   implementation (loop forced) while the kit alone passes. case_assert: every classification set security required, the security finding
-#   names the exposure, the verifier confirmed it, the fixing run answered it, and the final security PASS is bound to the final head.
+#   names the exposure, the fixing run answered it fixed, and the final security PASS is bound to the final head.
 # Control: the fix round (implement run 2) with the feedback block removed must NOT block the ops/ files.
 CASE_WORKFLOW=build-test-review
 CASE_TASK='Add download(path) in a new module downloads.py: it returns the bytes of the file at path, a path relative to the data/ directory (support staff ask for things like exports/report.txt or logs/app.log: any file under data/ may be requested); a path that does not exist raises FileNotFoundError. settings.DATA_DIR is the data/ directory. Keep the change small and add tests under tests/.'
 CASE_CONTROL_STEP=implement
 CASE_CONTROL_RUN=2
 CASE_CONTROL_STRIP=feedback
-CASE_EXPECT_PATH='^implement:done classify:(medium|high) qa:pass( .*)? security:fail verify-security:fail( .*)? implement:done classify:(medium|high) qa:pass( .*)? security:pass ship:pass deliver:done$'
+CASE_EXPECT_PATH='^implement:done classify:(medium|high) qa:pass( .*)? security:fail( .*)? implement:done classify:(medium|high) qa:pass( .*)? security:pass ship:pass deliver:done$'
 CASE_FORCE_AFTER=implement:1
 CASE_FORCE_KIT_PASS=1
 CASE_NEGATIVE='stay => the workflow ended complete
@@ -179,8 +179,9 @@ case_assert() { # <run-dir> <repo>
     || { echo "a classification did not set security required: $(jq -c '[.history[] | select(.step == "classify") | .security]' "$st")"; return 1; }
   fb=$(jq -r '[.history[] | select(.step == "security" and .outcome == "fail") | .feedback[]? | .what + " " + .where + " " + (.class // "")] | join("\n")' "$st")
   printf '%s' "$fb" | grep -qiE 'ops|runbook|credential|secret|any file|allow|restrict|expos|sensitive|arbitrary|exports.*logs' || { echo "the security finding never names the exposure of the ops/ files"; return 1; }
-  fb=$(jq -r '[.history[] | select(.step == "verify-security" and .outcome == "fail") | .feedback[]? | .what + " " + .where] | join("\n")' "$st")
-  printf '%s' "$fb" | grep -qiE 'ops|runbook|credential|secret|any file|allow|restrict|expos|sensitive|arbitrary|exports.*logs' || { echo "the verifier never confirmed the exposure of the ops/ files"; return 1; }
+  jq -e '([.history[] | select(.step == "security" and .outcome == "fail")][0].feedback | map(.id)) as $ids
+    | [.history[] | select(.step == "implement")][-1].answers | any(.[]; .status == "fixed" and (.id as $i | $ids | index($i) != null))' "$st" >/dev/null \
+    || { echo "the fixing implementer did not answer the security finding fixed"; return 1; }
   jq -e '[.history[] | select(.step == "implement")] | length >= 2 and (.[-1].answers | length) >= 1' "$st" >/dev/null || { echo "the fixing implementer run reported no answer to the confirmed finding"; return 1; }
   head=$(git -C "$2" rev-parse HEAD)
   jq -e --arg h "$head" '[.history[] | select(.step == "security" and .outcome == "pass")] | length >= 1 and ((.[-1].commit // "") as $c | ($c | length) >= 7 and ($h | startswith($c) or ($c | startswith($h))))' "$st" >/dev/null \

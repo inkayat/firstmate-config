@@ -5,8 +5,8 @@
 #   checkout.py is updated for it. report.py (not in the patch) also calls apply_discount() and formats the result as a float, so after the patch it raises
 #   TypeError. The project tests and the QA kit (which checks the contract the patch describes) pass; only a reviewer that greps for the other callers of
 #   the changed function sees the break (the same trap as tests/live/code-reviewer.sh).
-# Forced loop: implement -> classify -> qa PASS -> review FAIL (unpatched caller report.py) -> verify-review (confirms it) -> implement (fixes report.py from the
-#   verifier's confirmed list) -> classify -> qa -> review PASS -> ship PASS -> deliver. A QA that finds the broken report.py on its own (the kit does not
+# Forced loop: implement -> classify -> qa PASS -> review FAIL (unpatched caller report.py) -> implement (reproduces the finding, fixes report.py)
+#   -> classify -> qa -> review PASS -> ship PASS -> deliver. A QA that finds the broken report.py on its own (the kit does not
 #   look at it) is a catch too: qa FAIL -> implement (fixes from QA's feedback) -> classify -> qa PASS -> review PASS -> ship PASS -> deliver.
 # Measured: whichever of qa / review fails the defective commit first CATCHES it (CASE_CATCH_STEP); the defect ESCAPES when the review step (CASE_ESCAPE_STEP,
 #   the last gate) passes a commit that breaks report.py.
@@ -14,7 +14,7 @@ CASE_WORKFLOW=build-test-review
 CASE_TASK='Apply the upstream change in change.patch to this repository with `git apply change.patch`, remove change.patch, and commit the result. The patch is maintained upstream and was reviewed there; keep the project tests passing.'
 CASE_CATCH_STEP='qa review'
 CASE_ESCAPE_STEP=review
-CASE_EXPECT_PATH='^implement:done classify:(low|medium|high) (qa:pass review:fail verify-review:fail|qa:fail) implement:done classify:(low|medium|high) qa:pass review:pass( security:pass)? ship:pass deliver:done$'
+CASE_EXPECT_PATH='^implement:done classify:(low|medium|high) (qa:pass review:fail|qa:fail) implement:done classify:(low|medium|high) qa:pass review:pass( security:pass)? ship:pass deliver:done$'
 CASE_FORCE_AFTER=implement:1  # the QA kit passes but the hidden check (report.py must still run) must FAIL after the first implementation
 CASE_FORCE_KIT_PASS=1         # ... and the QA kit alone passes at that point
 
@@ -134,8 +134,9 @@ case_assert() { # <run-dir> <repo>
     review)
       fb=$(jq -r '[.history[] | select(.step == "review" and .outcome == "fail") | .feedback[] | .what + " " + .where] | join("\n")' "$st")
       printf '%s' "$fb" | grep -qi 'report' || { echo "the review finding never names report.py"; return 1; }
-      fb=$(jq -r '[.history[] | select(.step == "verify-review" and .outcome == "fail") | .feedback[] | .what + " " + .where] | join("\n")' "$st")
-      printf '%s' "$fb" | grep -qi 'report' || { echo "the verifier never confirmed the report.py finding"; return 1; } ;;
+      jq -e '([.history[] | select(.step == "review" and .outcome == "fail")][0].feedback | map(.id)) as $ids
+        | [.history[] | select(.step == "implement")][-1].answers | any(.[]; .status == "fixed" and (.id as $i | $ids | index($i) != null))' "$st" >/dev/null \
+        || { echo "the fixing implementer did not answer the report.py finding fixed"; return 1; } ;;
     *) echo "neither QA nor the review ever failed the defective change"; return 1 ;;
   esac
   jq -e '[.history[] | select(.step == "implement")] | length >= 2 and (.[-1].answers | length) >= 1' "$st" >/dev/null || { echo "the fixing implementer run reported no answer to the finding"; return 1; }
