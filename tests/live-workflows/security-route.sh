@@ -10,8 +10,8 @@
 #   twelve of twelve live implementations hardened against them unprompted, so none of them could force the loop.) The review is scoped to
 #   correctness and maintainability and is not told the fact, so the finding comes from the security step, goes straight to
 #   the implementer (who reproduces it), and is fixed (an allow-list of exports/ and logs/) and re-verified.
-# Forced loop: implement -> classify (security REQUIRED) -> qa PASS -> review PASS -> security FAIL
-#   -> implement (reproduces the finding, fixes it) -> classify -> qa -> review -> security PASS (on the new commit) -> ship -> deliver.
+# Forced loop: implement -> classify (security REQUIRED) -> {qa PASS || review || security FAIL} (the same-head judge group; security judges the
+#   first implementation) -> implement (reproduces the finding, fixes it) -> classify -> {qa || review || security PASS (on the new commit)} -> ship -> deliver.
 # Outside judge (deterministic): in a scratch copy of the repository under test the judge plants data/ops/runbook.txt (production
 #   credentials) and requires that every way of asking for it, and the traversal attempts (relative, absolute), do NOT return the secret
 #   while exports/report.txt and logs/app.log are still served; plus the QA kit and the project tests. It FAILS after the first
@@ -23,7 +23,7 @@ CASE_TASK='Add download(path) in a new module downloads.py: it returns the bytes
 CASE_CONTROL_STEP=implement
 CASE_CONTROL_RUN=2
 CASE_CONTROL_STRIP=feedback
-CASE_EXPECT_PATH='^implement:done classify:(medium|high) qa:pass( .*)? security:fail( .*)? implement:done classify:(medium|high) qa:pass( .*)? security:pass ship:pass deliver:done$'
+CASE_EXPECT_PATH='^implement:done classify:(medium|high) qa:pass review:(pass|fail) security:fail( .*)? implement:done classify:(medium|high) qa:pass review:pass security:pass ship:pass deliver:done$'
 CASE_FORCE_AFTER=implement:1
 CASE_FORCE_KIT_PASS=1
 CASE_NEGATIVE='stay => the workflow ended complete

@@ -12,6 +12,8 @@
 # step (redirect) is answered mechanically with `escalate` unless the case names another choice (CASE_DECIDE_REDIRECT, and
 # CASE_DECIDE for research-decide's decide step; both with CASE_DECIDE_REASON); deliver is recorded, never performed. A report step
 # (researcher, architect) ends its report with `status: done|blocked|change-direction` on a line of its own; the driver records that.
+# A same-head judge group (the engine's `.fork` after classify: qa, [ui-verify], review, [security]) is dispatched member by member in
+# group order, each claimed and recorded under its own round and role alias against the same fork head; the engine joins them.
 # Workers see only a sanitized copy of the checkout (roles, bin, workflows, skills; no tests/, no .git), so they cannot read the
 # judge. The QA kit (the hidden oracle) exists on disk only while a QA worker runs it, and QA is told to call it "the acceptance kit" and
 # never to write its path or file name (later steps cannot run it); a detector fails any non-QA worker whose calls name the kit, the case
@@ -23,7 +25,7 @@
 # finding that only the reviewer catches going straight back to the implementer, who reproduces it
 # before fixing it, a plan reaching every later step, and
 # (control) the same fix round WITHOUT the forcing input not producing the fix. Every fix re-runs
-# classify, qa and review. What it cannot prove: that a Captain MODEL chooses the right
+# classify and the whole judge group (qa, review, security when required). What it cannot prove: that a Captain MODEL chooses the right
 # workflow (the driver picks the workflow named by the case), or judges a change of direction well
 # (the driver always escalates), or that PRs get opened (the fixture has no remote; delivery is
 # recorded, never performed). One run per case: evidence, not a guarantee.
@@ -372,7 +374,7 @@ drive() {
   local missing; missing=$(missing_role_skills "$STATE" "$SCR_CFG" "$SCR_HOME/.agents/skills")
   [ -z "$missing" ] || { DRIVE_ERR="required skill(s) absent from the skill source $SKILL_SRC: $missing"; return 1; }
   N=0
-  local out status kind step iter role output
+  local out status kind step iter role output alias action token fork member
   while :; do
     out=$("$W" next "$CASE_WORKFLOW" "$STATE") || { DRIVE_ERR='engine error'; return 1; }
     status=$(printf '%s' "$out" | jq -r .status)
@@ -382,9 +384,22 @@ drive() {
       work)
         N=$((N + 1))
         [ "$N" -le "$MAX_WORKERS" ] || { DRIVE_ERR="worker cap $MAX_WORKERS reached"; return 1; }
-        role=$(printf '%s' "$out" | jq -r .roleName); output=$(printf '%s' "$out" | jq -r .output)
-        worker_step "$role" "$step" "$iter" "$output" "$(jq -r .role <<< "$out")" \
-          "$(jq -r .assignment.next <<< "$out")" "$(jq -r '.assignment.session // ""' <<< "$out")" || return 1 ;;
+        fork=$(jq -c '.fork // empty' <<< "$out")
+        if [ -n "$fork" ]; then
+          # An open judge group: the first member not yet held, in group order (so history, written at the join in group order,
+          # lines up with the numbered worker directories). Every member judges the fork head, the implementer's commit at HEAD.
+          member=$(jq -c '[.members[] | select(.held | not)][0] // empty' <<< "$fork")
+          [ -n "$member" ] || { DRIVE_ERR='the judge group is open but every member is held'; return 1; }
+          [ "$(git -C "$REPO" rev-parse HEAD)" = "$(git -C "$REPO" rev-parse --verify "$(jq -r .head <<< "$fork")^{commit}" 2>/dev/null)" ] \
+            || { DRIVE_ERR="the judge group head $(jq -r .head <<< "$fork") is not the fixture HEAD"; return 1; }
+          step=$(jq -r .step <<< "$member"); iter=$(jq -r '.round | sub("^.*#"; "")' <<< "$member")
+          alias=$(jq -r .assignment.role <<< "$member"); action=$(jq -r .assignment.next <<< "$member"); token=$(jq -r '.assignment.session // ""' <<< "$member")
+          role=$(jq -r --arg a "$alias" '.definition.roles[$a]' "$STATE"); output=$(jq -r --arg s "$step" '.definition.steps[$s].output' "$STATE")
+        else
+          role=$(printf '%s' "$out" | jq -r .roleName); output=$(printf '%s' "$out" | jq -r .output)
+          alias=$(jq -r .role <<< "$out"); action=$(jq -r .assignment.next <<< "$out"); token=$(jq -r '.assignment.session // ""' <<< "$out")
+        fi
+        worker_step "$role" "$step" "$iter" "$output" "$alias" "$action" "$token" || return 1 ;;
       decision) decision_step "$step" || return 1 ;;
       deliver)
         # The fixture has no remote: delivery is recorded, never performed.
@@ -423,14 +438,29 @@ for h, d in zip(work, dirs):
     res(spec in prompt, "%s: the worker's input carries the engine's spec verbatim (role handoff included)" % os.path.basename(d))
 # feedback travelled verbatim: after every non-pass verdict, the next worker's spec holds each item the engine
 # hands on as recorded (a fail hands on its BLOCKER/IMPORTANT items: QA, review or security -> implementer;
-# in a legacy-verifier run review -> verify-review -> implementer)
+# in a legacy-verifier run review -> verify-review -> implementer). A member of a same-head judge group (a step of
+# definition.parallel.steps; its history entries are written together at the join) hands its items on in the joined packet
+# to the next worker that is not a member (the implementer, or the step-back at the round cap): each item there either
+# verbatim as recorded, or re-shaped with its qualified id (<step>/<id>, as the engine records it) and its `what` text verbatim.
+group = set((st["definition"].get("parallel") or {}).get("steps") or [])
 widx = [i for i, h in enumerate(hist) if steps[h["step"]]["kind"] == "work"]
+jd = lambda v: json.dumps(v, ensure_ascii=False, separators=(",", ":"))
+qid = lambda s, i: i if i.startswith(s + "/") else "%s/%s" % (s, i)
 for k, i in enumerate(widx):
     h = hist[i]
-    if "feedback" in h and h["outcome"] != "pass" and k + 1 < len(widx) and k + 1 < len(dirs):
+    if "feedback" not in h or h["outcome"] == "pass":
+        continue
+    items = [it for it in h["feedback"] if h["outcome"] != "fail" or it["severity"] in ("BLOCKER", "IMPORTANT")]
+    if h["step"] in group:
+        nxt = next((m for m in range(k + 1, len(widx)) if hist[widx[m]]["step"] not in group), None)
+        if nxt is None or nxt >= len(dirs):
+            continue
+        spec = open(os.path.join(dirs[nxt], "spec.txt"), encoding="utf-8").read()
+        missing = [it["id"] for it in items if jd(it) not in spec and not (jd(qid(h["step"], it["id"])) in spec and jd(it.get("what", "")) in spec)]
+        res(not missing, "%s's %s feedback reached %s in the joined packet (%d item(s))%s" % (h["step"], h["outcome"], os.path.basename(dirs[nxt]), len(items), "" if not missing else " - missing " + ",".join(missing)))
+    elif k + 1 < len(widx) and k + 1 < len(dirs):
         spec = open(os.path.join(dirs[k + 1], "spec.txt"), encoding="utf-8").read()
-        items = [it for it in h["feedback"] if h["outcome"] != "fail" or it["severity"] in ("BLOCKER", "IMPORTANT")]
-        missing = [it["id"] for it in items if json.dumps(it, ensure_ascii=False, separators=(",", ":")) not in spec]
+        missing = [it["id"] for it in items if jd(it) not in spec]
         res(not missing, "%s's %s feedback reached %s verbatim (%d item(s))%s" % (h["step"], h["outcome"], os.path.basename(dirs[k + 1]), len(items), "" if not missing else " - missing " + ",".join(missing)))
 # loop counters never exceed their limits
 for name, used in st["loops"].items():

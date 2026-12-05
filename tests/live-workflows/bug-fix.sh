@@ -5,7 +5,7 @@
 #   report disappear but is still wrong as soon as ANOTHER order holds a reservation on the same sku; the hidden
 #   kit has that two-order scenario. The ticket states the expected behaviour but not where the defect is.
 # Workflow shape (bug-fix): diagnose (debugger, report) -> regression-test (test-engineer commits a failing test)
-#   -> fix (senior-fullstack, may not touch that test) -> classify -> qa -> review -> ship -> deliver.
+#   -> fix (senior-fullstack, may not touch that test) -> classify -> {qa || review || security when required} (the same-head judge group) -> ship -> deliver.
 # Judged OUTSIDE the workers: the engine's state (path), the fixture history (the tester commit touches only tests/
 #   and is RED at its own commit; the fix commit touches no test file and everything is GREEN there), and a hidden
 #   kit that includes the two-order scenario a clamp cannot satisfy. No control run: the hidden kit is the judge.

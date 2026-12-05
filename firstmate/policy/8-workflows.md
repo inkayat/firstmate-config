@@ -13,12 +13,14 @@ which has neither. Six workflows exist;
 `bin/fm-workflow list` prints each with its `when`:
 
 - Workflow `build-test-review`: implement, classify the risk of the change,
-  independent QA, a fresh-context review whose findings go straight to the
-  implementer, who reproduces or traces each one before acting on it (a
-  disputed finding returns to the reviewer), a blocking security review under
-  the same rule when the change touches a sensitive
-  surface, a ship-readiness check, delivery. For a task that changes behavior
-  or code and whose requirement is clear enough to implement without a plan.
+  then one same-head judge group: independent QA, a fresh-context review and,
+  when the change touches a sensitive surface, a blocking security review,
+  all judging the same head at once. Their findings go to the implementer as
+  one packet; it reproduces or traces each one before acting on it (a
+  disputed finding returns to the judge that raised it). A ship-readiness
+  check once the whole group passes, delivery. For a task that changes
+  behavior or code and whose requirement is clear enough to implement
+  without a plan.
 - Workflow `plan-build-test-review`: the same with a planner step first; every
   later step receives the plan. For a requirement a reasonable implementer
   could read two ways that behave differently, or too large to start without an
@@ -28,8 +30,9 @@ which has neither. Six workflows exist;
   that test), then the same gates.
 - Workflow `refactor`: one behavior-preserving change proven by the same checks
   before and after, then the same gates.
-- Workflow `ui-build-verify-review`: a browser-visible change gets QA and then a
-  real-browser verification with screenshot evidence before the review.
+- Workflow `ui-build-verify-review`: a browser-visible change adds a
+  real-browser verification with screenshot evidence to the same judge group
+  (no browser is BLOCKED, never a pass).
 - Workflow `research-decide`: research from primary sources, options with one
   recommendation, a challenge, a recorded decision; changes no code. For a
   hard-to-reverse or cross-project choice the human makes the final decision.

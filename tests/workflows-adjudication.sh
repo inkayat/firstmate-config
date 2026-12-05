@@ -1,8 +1,9 @@
 # shellcheck shell=bash
 # Sourced by workflows.sh. Review and security findings go straight to the implementer, who
 # reproduces or traces each one; a rejection or a severity challenge (holds) goes back to the judge
-# that raised it, and only that judge's next verdict closes the finding. Also: the serial step count
-# before (the legacy verifier shape) and after, and that runs started on the legacy shape keep it.
+# that raised it, and only that judge's next verdict closes the finding. Also: the sequential step
+# count of the legacy verifier shape, the serial shape and the default judge group on the same
+# defects, and that runs started on the legacy shape keep it.
 
 # Runs started before the verifier steps were removed embed this shape; build it once for every
 # code-review workflow (tests/legacy-verifier.jq).
@@ -13,6 +14,22 @@ for _w in build-test-review plan-build-test-review bug-fix refactor ui-build-ver
 done
 LEGACY_DEF="$LEGACY_ROOT/build-test-review.json"
 cp "$WF/research-decide.json" "$LEGACY_ROOT/"
+# Runs started before the judge group became the default embed their serial definitions (engine 3);
+# the serial routing cases pin what those runs still do.
+SERIAL_ROOT="$T/wfroot-serial"
+mkdir -p "$SERIAL_ROOT"
+for _w in build-test-review plan-build-test-review bug-fix refactor ui-build-verify-review; do
+  workflow_definition "$WF/$_w.json" | jq 'del(.parallel)' > "$SERIAL_ROOT/$_w.json" || exit 1
+done
+cp "$WF/research-decide.json" "$SERIAL_ROOT/"
+# Runs that opted into the earlier two-member qa/review group on the legacy verifier shape (engine 4).
+LEGACY_PAR_ROOT="$T/wfroot-legacy-parallel"
+LEGACY_PAR_DEF="$LEGACY_PAR_ROOT/build-test-review.json"
+mkdir -p "$LEGACY_PAR_ROOT"
+jq --slurpfile shared "$WF/shared/code-review.json" \
+  '.parallel = {steps: ["qa", "review"], fixInstruction: $shared[0].parallel.fixInstruction}' "$LEGACY_DEF" > "$LEGACY_PAR_DEF" || exit 1
+# Sequential stages of a run: its recorded steps, with each joined group counted once.
+adj_stages() { echo $(( $(jq '.history | length' "$1") - $(jq -s '[.[] | select(.event == "join") | (.detail.members | length) - 1] | add // 0' "$(dirname "$1")/retro.jsonl") )); }
 
 adj_open() { jq -c '[.feedback[] | select(.open) | .items[].id]' "$1"; }
 adj_path() { jq -r '[.history[] | "\(.step):\(.outcome)"] | join(" ")' "$1"; }
@@ -26,6 +43,9 @@ adj_verdict() {
 
 adjudication_cases() {
   local st f answers out rc army
+  # A-D and F pin the serial adjudication routing in-flight engine-3 runs keep; the default group's
+  # adjudication is covered by the group and parallel direct cases.
+  local FM_WORKFLOWS_ROOT="$SERIAL_ROOT"; export FM_WORKFLOWS_ROOT
   # A. one real and one false finding: the real one is fixed in one round, the false one is
   #    rejected with evidence and the reviewer withdraws it.
   st=$S/adj-a/workflow.json
@@ -154,7 +174,8 @@ adjudication_cases() {
   adv $BTR "$st" --report "$f"
   check 'adjudication: security withdraws its finding -> ship, no open finding' "$(o .step)/$(adj_open "$st")" 'ship/[]'
 
-  # E. serial steps before (the legacy verifier shape) and after, on the same scripted outcomes.
+  # E. sequential steps on the same defects: the legacy verifier shape, the serial shape (the default
+  #    before the judge group) and the default judge group.
   adj_drive() { # <state> <security>: one real review finding fixed in one round; with security, one more
     local st=$1 sec=$2 head=ccccccc
     st_to_qa $BTR "$st" medium "$sec" "STEPS-$sec"
@@ -178,25 +199,54 @@ adjudication_cases() {
     st_vd $BTR "$st" PASS "$head"
     adv $BTR "$st" --outcome done
   }
+  # The default group: QA, review and (when required) security judge the first head together, so the
+  # security defect that serial security only reached after the review fix is found in the same round.
+  adj_group_drive() { # <state> <security>
+    local st=$1 sec=$2 answers='[{"id":"review/REV-1","status":"fixed","evidence":"reproduced, fixed, test green"}'
+    FM_WORKFLOWS_ROOT="$WF" st_to_qa $BTR "$st" medium "$sec" "GROUP-$sec"
+    st_vd $BTR "$st" PASS bbbbbbb
+    st_vd $BTR "$st" FAIL bbbbbbb 'REV-1:IMPORTANT:real defect'
+    if [ "$sec" = required ]; then
+      st_vd $BTR "$st" FAIL bbbbbbb 'SEC-1:BLOCKER:real security defect'
+      answers="$answers"',{"id":"security/SEC-1","status":"fixed","evidence":"reproduced, fixed, probe green"}'
+    fi
+    st_impl $BTR "$st" bbbbbbb ccccccc "$answers]"
+    st_risk $BTR "$st" medium "$sec" ccccccc
+    st_vd $BTR "$st" PASS ccccccc
+    st_vd $BTR "$st" PASS ccccccc
+    if [ "$sec" = required ]; then st_vd $BTR "$st" PASS ccccccc; fi
+    st_vd $BTR "$st" PASS ccccccc
+    adv $BTR "$st" --outcome done
+  }
   FM_WORKFLOWS_ROOT="$LEGACY_ROOT" adj_drive "$S/steps-legacy/workflow.json" not-required
   FM_WORKFLOWS_ROOT="$LEGACY_ROOT" adj_drive "$S/steps-legacy-sec/workflow.json" required
   adj_drive "$S/steps-now/workflow.json" not-required
   adj_drive "$S/steps-now-sec/workflow.json" required
-  check 'steps: before (legacy verifier shape), one real review finding: 11 serial steps' \
+  adj_group_drive "$S/steps-group/workflow.json" not-required
+  adj_group_drive "$S/steps-group-sec/workflow.json" required
+  check 'steps: legacy verifier shape, one real review finding: 11 serial steps' \
     "$(jq '.history | length' "$S/steps-legacy/workflow.json"): $(adj_path "$S/steps-legacy/workflow.json")" \
     '11: implement:done classify:medium qa:pass review:fail verify-review:fail implement:done classify:medium qa:pass review:pass ship:pass deliver:done'
-  check 'steps: after, the same outcomes: 10 serial steps' \
+  check 'steps: serial shape, the same outcomes: 10 serial steps' \
     "$(jq '.history | length' "$S/steps-now/workflow.json"): $(adj_path "$S/steps-now/workflow.json")" \
     '10: implement:done classify:medium qa:pass review:fail implement:done classify:medium qa:pass review:pass ship:pass deliver:done'
-  check 'steps: before, one real review and one real security finding: 18 serial steps' \
+  check 'steps: legacy verifier shape, one real review and one real security finding: 18 serial steps' \
     "$(jq '.history | length' "$S/steps-legacy-sec/workflow.json"): $(adj_path "$S/steps-legacy-sec/workflow.json")" \
     '18: implement:done classify:medium qa:pass review:fail verify-review:fail implement:done classify:medium qa:pass review:pass security:fail verify-security:fail implement:done classify:medium qa:pass review:pass security:pass ship:pass deliver:done'
-  check 'steps: after, the same outcomes: 16 serial steps' \
+  check 'steps: serial shape, the same outcomes: 16 serial steps' \
     "$(jq '.history | length' "$S/steps-now-sec/workflow.json"): $(adj_path "$S/steps-now-sec/workflow.json")" \
     '16: implement:done classify:medium qa:pass review:fail implement:done classify:medium qa:pass review:pass security:fail implement:done classify:medium qa:pass review:pass security:pass ship:pass deliver:done'
-  check 'steps: the fix rounds are the same before and after (the verifier only added steps)' \
+  check 'steps: the verifier only added steps: legacy and serial spend the same fix rounds' \
     "$(jq -cS '.loops' "$S/steps-legacy-sec/workflow.json") $(jq -cS '.loops' "$S/steps-now-sec/workflow.json")" \
     '{"direction":0,"qa-fix":0,"review-fix":2} {"direction":0,"qa-fix":0,"review-fix":2}'
+  check 'steps: default group, one real review finding: 10 recorded steps in 8 sequential stages' \
+    "$(jq '.history | length' "$S/steps-group/workflow.json")/$(adj_stages "$S/steps-group/workflow.json"): $(adj_path "$S/steps-group/workflow.json")" \
+    '10/8: implement:done classify:medium qa:pass review:fail implement:done classify:medium qa:pass review:pass ship:pass deliver:done'
+  check 'steps: default group with security: 12 recorded steps in the same 8 sequential stages (serial: 16)' \
+    "$(jq '.history | length' "$S/steps-group-sec/workflow.json")/$(adj_stages "$S/steps-group-sec/workflow.json"): $(adj_path "$S/steps-group-sec/workflow.json")" \
+    '12/8: implement:done classify:medium qa:pass review:fail security:fail implement:done classify:medium qa:pass review:pass security:pass ship:pass deliver:done'
+  check 'steps: the group finds the review and the security defect in one fix round (serial: two)' \
+    "$(jq -cS '.loops' "$S/steps-group-sec/workflow.json")" '{"direction":0,"qa-fix":0,"review-fix":1}'
 
   # F. a run started on the legacy shape keeps its verifier routing, role and closure rules.
   st=$S/adj-legacy/workflow.json

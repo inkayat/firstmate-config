@@ -76,14 +76,17 @@ lacks() { case $2 in *"$3"*) bad "$1 (unexpected '$3' in: $2)" ;; *) ok "$1" ;; 
 finish() { [ "$FAILED" -eq 0 ] && printf 'PASS\n'; exit "$FAILED"; }
 
 # Drive the real claim/record contract for scripted outcomes, without a runtime.
-fixture_work_result() { # <engine> <workflow> <state> <result flags...>
+fixture_work_result() { # <engine> <workflow> <state> <result flags...>; an open fork records its first unheld member
   local w=$1 wf=$2 st=$3 role round previous worker session
   shift 3
   if [ -f "$st" ]; then
     read -r role round previous < <(jq -r '
       select((.engine == 3 or .engine == 4 or .engine == 5 or .engine == 6) and .status == "running")
-      | .definition.steps[.current].role as $role | select($role != null)
-      | "\($role) \(.current)#\(.runs[.current]) \(.slots[$role].round // "-")"
+      | . as $st
+      | (if .fork != null then [(.fork.members // .definition.parallel.steps)[] | select($st.fork.held[.] == null)] | first
+         else .current end) as $cur
+      | .definition.steps[$cur].role as $role | select($role != null)
+      | "\($role) \($cur)#\(.runs[$cur]) \(.slots[$role].round // "-")"
     ' "$st") || role=''
     if [ -n "$role" ]; then
       worker="fixture-$role"; session="fixture-session-$role"

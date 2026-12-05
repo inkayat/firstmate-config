@@ -21,8 +21,8 @@ the reported SHA. If you spawn committing workers with another
 Git 2.55).
 
 - A Git merge preview checks the accepted head and checks again immediately
-  before serial QA or the opt-in parallel QA/review fork. If a conflict
-  appears during classification, neither judge is dispatched. The same
+  before the judge group (or a serial run's QA). If a conflict
+  appears during classification, no judge is dispatched. The same
   implementer rebases on a pinned target SHA. Git errors are not a clean
   preview. The preview uses a disposable bare object directory without the
   project's local Git drivers, hooks, checkout or index.
@@ -40,11 +40,11 @@ Git 2.55).
   engine's cap disclosure verbatim. It does not authorize merge.
 - After a rebase, engine 6 sends the head through the [rebase tiers](#rebase-tiers-engine-6):
   a deterministic checker decides which gates rerun. On engine 5, and on the
-  full path, a rebase reruns classification, QA and code review, including a
-  new same-head fork in parallel mode. UI and security steps get the same
-  two-part evidence when required. Returning judges compare against their
-  own last judged base/head (for a carried verdict, the range it was judged
-  on). A judge with no prior judgment reviews the full current
+  full path, a rebase reruns classification and the whole judge group on a new
+  same-head fork. UI and security members get the same two-part evidence when
+  required. Returning judges compare against their own last judged base/head
+  (for a carried verdict, the range it was judged on). A judge with no prior
+  judgment reviews the full current
   PR diff on the exact new head; the pre-rebase comparison is supplemental.
   The handoff includes `git range-diff` of the old and new PR ranges plus a
   separate upstream patch for paths the PR touches or uses. Trusted bases

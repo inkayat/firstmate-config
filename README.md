@@ -374,15 +374,16 @@ workflow ([primary policy §7](firstmate/policy/7-completion.md)).
 | [`plan-build-test-review`](workflows/plan-build-test-review.json) | the same, with an ambiguous or oversized requirement: plan first |
 | [`bug-fix`](workflows/bug-fix.json) | diagnose, failing regression test by another worker, fix without touching it |
 | [`refactor`](workflows/refactor.json) | one behavior-preserving change shown by the same checks before and after |
-| [`ui-build-verify-review`](workflows/ui-build-verify-review.json) | a browser-visible change: real-browser verification before review |
+| [`ui-build-verify-review`](workflows/ui-build-verify-review.json) | a browser-visible change: real-browser verification in the judge group |
 | [`research-decide`](workflows/research-decide.json) | research, options with one recommendation, a challenge, a recorded decision; every hard-to-reverse or cross-project choice, with the human making the final decision (code that carries it out is a later task under its own workflow) |
 
 The code-changing workflows apply Anthropic's
 [code review](https://claude.dev/blog/solving-code-review-at-anthropic/) and
 [verification](https://claude.dev/blog/how-the-claude-code-team-thinks-about-verification/)
 practice: the implementer shows command output before anyone reviews; the
-change is classified by risk (tier set by the diff, not the author) and QA runs
-it; a fresh-context reviewer's findings go straight to the implementer, who
+change is classified by risk (tier set by the diff, not the author), then QA,
+a fresh-context reviewer and any required security review judge the same head
+at once; their findings go straight to the implementer as one packet, who
 reproduces or traces each one before acting on it and answers fixed, rejected or
 holds (real but over-graded, with the proposed severity) with evidence; a
 rejection or severity challenge returns to the reviewer, whose next verdict alone
@@ -390,7 +391,7 @@ withdraws or keeps the finding; style-only findings are dropped; severities are
 BLOCKER, IMPORTANT, OPTIONAL (a nit) and PRE-EXISTING (never the author's fault);
 the class of bug is flagged;
 re-reviews read only the delta; rounds cap at 3 and then the author steps back;
-a security review blocks when the change touches a sensitive surface; required
+a security review joins the group when the change touches a sensitive surface; required
 human approvals before merge are set by the tier (see [policy §8](firstmate/policy/8-workflows-running.md#convergence-risk-and-direction)).
 Official merge authority still governs: high risk requires explicit human
 approval from the captain before merging, even under `yolo`, and no agent
@@ -412,7 +413,7 @@ An empty step object uses the shared step unchanged; local fields override share
 | `fm-workflow select [<kind>] (--delivery <mode> \| --none <why>)` | The workflow a kind of task must run, or its exception; `--delivery` is required for a code-changing kind that runs a workflow, and `no-mistakes` is refused; no kind prints the closed table |
 | `fm-workflow validate <workflow\|file>` | Schema, roles exist and can produce each step's output, every outcome routed, every step reachable, every cycle passes a limited loop |
 | `fm-workflow check` | The whole army: workflows validate, the selection table resolves, the manifest matches the roles, the call graph has one level, every role is reachable or documented ad hoc |
-| `fm-workflow next <workflow> <state-file> [--task t] [--role alias=role] [--parallel] [--spec] [--worker id --round '<step>#<run>' [--session gen]] [--report f] [--outcome o] [--decide c --reason r]` | Inspect, claim or record a round; at start only, `--role` swaps an alias and `--parallel` opts `build-test-review` into concurrent QA and code review |
+| `fm-workflow next <workflow> <state-file> [--task t] [--role alias=role] [--spec] [--worker id --round '<step>#<run>' [--session gen]] [--report f] [--outcome o] [--decide c --reason r]` | Inspect, claim or record a round; at start only, `--role` swaps an alias |
 | `fm-workflow next <workflow> <state-file> --merge-ask --head <sha> --ci <passed\|failed\|pending>` | Immediately before a merge-approval ask on a delivered direct-PR run: the live PR head, the refreshed target and hosted CI must all hold, or the ask is withheld |
 | `fm-workflow verdict\|result\|risk <report>` | Strict parse of a report's final fenced block; anything else is a FAIL (verdict) or invalid |
 
@@ -437,7 +438,8 @@ worker-written supporting evidence. Uncovered advisory checks are `NOT_RUN`.
 
 The engine launches or steers nothing. New repository-bound runs use engine 6,
 in either review mode; engine-5 runs already in flight keep the full
-post-rebase rerun and have no merge ask. Other serial runs use engine 3.
+post-rebase rerun and have no merge ask. Other runs use engine 4 with a judge
+group and engine 3 without one.
 The Captain claims each round, launches once per role alias, binds the original
 `spawn_gen`, and uses FirstMate's inbox for later rounds. A missing or changed
 session stops dispatch rather than triggering a replacement. Distinct aliases stay
@@ -445,14 +447,19 @@ independent; every round receives current inputs and evidence is tied to the
 exact head. The state and report snapshots live in the task's data folder
 beside the retro log. Existing engine-2 runs keep their original behavior.
 
-Only an explicit per-task `--parallel` on the initial `build-test-review`
-command enables parallel review. QA and code review judge the same head
-independently; a QA failure does not discard review. Review findings go into
-the packet directly (a run started with a verifier step keeps it). The engine hands the implementer one packet: validate findings
-independently, fix QA first, then re-check review findings on the changed code.
+Every code-review workflow runs a same-head judge group by default: after
+classify, QA, the code review and, when classify requires it, security (in
+`ui-build-verify-review` also the real-browser verification) judge the same
+head at once in separate read-only worktrees. Security opens with the group in
+every round whose classification requires it and never otherwise. A missing,
+stale or blocked member verdict is never a pass: the group joins only when
+every member reported on the same head, and ship runs only after every member
+passed. Findings go into one packet in group order (a run started with a
+verifier step keeps it). The engine hands the implementer that packet: validate findings
+independently, fix QA first, then re-check review and security findings on the changed code.
 Rejected items return with reasons and evidence to their source for re-evaluation.
-Required security review and round caps are unchanged. To stop opting in, omit
-the flag on new runs; do not change the mode of a run already in flight.
+The next round judges the delta again with every member. Round caps are unchanged;
+a run already in flight keeps the mode it started with.
 See [policy §8](firstmate/policy/8-workflows-running.md#running) for the claim protocol.
 
 ### Self-improvement
@@ -683,6 +690,7 @@ bash tests/status.sh         # bin/fm-status: exact blocks, reason codes, unread
 bash tests/roles.sh          # role lint, structure, skills inventory, handoff expansion, policy text, install --verify
 bash tests/workflows.sh      # schema, block parsers, engine sequences, forcing rule, army check, retro records
 bash tests/workflow-precheck.sh # direct workflow, local Git and canned runner
+bash tests/workflows-timing.sh [--engine <checkout>] [--unit <s>] # elapsed time of one fixture run, simulated workers
 bash tests/retro.sh          # bin/fm-retro: record, report, propose, route records, eval
 bash tests/self-improve-route.sh # application ring: routing, check-head, pattern to fake PR
 bash tests/self-improve-trigger.sh  # completion trigger and ledger: queue, replay, proposed, rejected, merged, refused improver writes
@@ -717,7 +725,7 @@ Workflows are proven in the same three layers:
 
 | Layer | Command | What it proves |
 | --- | --- | --- |
-| Automation | `bash tests/workflows.sh` | Every definition validates and each defect (unknown role, a role that cannot produce the step's output, unreachable step, missing `onExhausted`, unrouted outcome, unlimited cycle, bad alternatives, ...) is rejected; the verdict, result and risk parsers are strict; the engine on scripted outcomes: straight through, QA failing and the round cap with the step-back, review and security findings straight to the implementer, a false finding rejected with evidence and withdrawn by its judge, a severity challenge accepted or declined, the serial step count before and after the verifier steps were removed, runs pinned to the legacy verifier shape, change of direction (reshape, close, escalate), malformed blocks, security routing by risk tier, gates in observe and enforce mode, and every workflow end to end; handoffs are `bin/fm-role-handoff`'s; retro records are appended; `fm-workflow check` and `select` prove the call graph, the manifest, reachability and that every non-trivial code-changing kind resolves to a workflow under every delivery mode |
+| Automation | `bash tests/workflows.sh` | Every definition validates and each defect (unknown role, a role that cannot produce the step's output, unreachable step, missing `onExhausted`, unrouted outcome, unlimited cycle, bad alternatives, a judge group out of pass order, ...) is rejected; the verdict, result and risk parsers are strict; the engine on scripted outcomes: the default same-head judge group of every code-review workflow (security a member only when classify requires it, one packet in group order, ship only after every member passed, a missing, stale or blocked member never a pass), straight through, QA failing and the round cap with the step-back, review and security findings straight to the implementer, a false finding rejected with evidence and withdrawn by its judge, a severity challenge accepted or declined, the sequential step count of the legacy verifier shape, the serial shape and the judge group, runs pinned to the legacy verifier shape or to serial routing, change of direction (reshape, close, escalate), malformed blocks, security routing by risk tier, gates in observe and enforce mode, and every workflow end to end; handoffs are `bin/fm-role-handoff`'s; retro records are appended; `fm-workflow check` and `select` prove the call graph, the manifest, reachability and that every non-trivial code-changing kind resolves to a workflow under every delivery mode |
 | End to end | `bash tests/workflows-e2e.sh` | The two main workflows use real `fm-brief.sh`, `fm-spawn.sh` and `fm-send.sh` with a fake `omp`. The fixture proves one launch per alias, unchanged round handoffs through the same task inbox, restart inspection, and refusal of a changed generation (SKIPs without tmux/treehouse/FirstMate). |
 | Live (opt-in) | `FM_WORKFLOW_LIVE=1 bash tests/workflows-live.sh [case...]` | Real workers (same model, login and artifact rules as the roles live layer; `FM_WORKFLOW_LIVE_*` knobs) on fixture problems that force the loops: QA must fail a change that only a hidden acceptance kit catches and the implementer fixes it from QA's feedback; a flaw only the reviewer finds goes straight back to the implementer, who reproduces it and fixes it; an ambiguous requirement is settled by the planner's plan, which every later step receives. A control run of the same step without the forcing input must not produce the fix. A thin driver plays the Captain mechanically, so this tests roles, verdicts, handoff and loop mechanics, not the Captain model's choice of workflow |
 
