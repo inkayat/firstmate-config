@@ -470,6 +470,38 @@ surviving proposals (the [application ring](firstmate/self-improvement/README.md
 a challenged proposal whose scope is clear of the frozen core and of every
 high or medium tier surface of `REVIEW.md` opens a normal workflow task that
 commits and stops at a PR ready for review; anything else stays a report.
+When a workflow completes, the Captain runs
+[`$FM_CONFIG_ROOT/bin/fm-self-improve-trigger <task-id>`](bin/fm-self-improve-trigger) once
+(the FirstMate checkout's `bin/` does not have it). It runs
+`fm-retro propose --min-cases 2` and records an `improver` queue row
+for each `[PROP-n]` class proposal whose class and tasks the log backs, at most
+once per completion. Each row asks for one proposals-only improver task and
+names its id (`improve-<stem>-<hash>-<n>`, a valid FirstMate task id); the report is kept in that task's data folder. The
+improver writes nothing to the ledger: the Captain records each outcome with
+[`$FM_CONFIG_ROOT/bin/fm-self-improve-ledger`](bin/fm-self-improve-ledger), which
+refuses any write from a task session and accepts only verifiable evidence:
+`proposed` from a `status: done` improver report whose final `proposals` block
+has one entry for the class that fewer than 2 of its 3 tenth-man helpers refuted,
+in the data folder of an improver task a queue row named since the class's last outcome,
+`rejected` from a tenth-man FAIL verdict naming that proposal and no commit (a
+QA or review FAIL on the ring PR names its head) and written after
+it was recorded, or the Captain's own reason (with `--report`, for the id of a
+done report entry 2 of its 3 helpers refuted, the report in such a folder and the
+verdict written after that queue row), `merged` from a commit on the
+forge default branch (`origin/HEAD`, as last fetched) of the configuration
+checkout running it, committed after the proposal, whose message names
+`[PROP-n] class <c>` and the PR's `#<number>`; the caller names neither
+repository nor branch. Dropped findings are not cases, as in `fm-retro`.
+A proposed pattern is not queued again; a rejected one only after two
+new cases since the rejection; a merged one as soon as it recurs after the
+merge commit's time, which marks
+the proposal `ineffective` (the fix did not work). A finding becomes a new case or
+recurrence only once its task completed, and not if the workflow step that raised it
+later downgraded it (an accepted severity challenge). An improver run that is
+interrupted, fails or names no proposal id records nothing, so the next
+completion evaluates the pattern again. An unreadable log or a malformed
+queue-log line stops both commands before any write. No scheduler runs them,
+and they approve, apply or merge nothing.
 [`REVIEW.md`](REVIEW.md) holds this repository's diff-triggered
 checklist, read from the base branch by the risk classifier, QA and reviewer.
 The [frozen-core policy](firstmate/self-improvement/README.md) defines which
@@ -647,6 +679,7 @@ bash tests/workflows.sh      # schema, block parsers, engine sequences, forcing 
 bash tests/workflow-precheck.sh # direct workflow, local Git and canned runner
 bash tests/retro.sh          # bin/fm-retro: record, report, propose, route records, eval
 bash tests/self-improve-route.sh # application ring: routing, check-head, pattern to fake PR
+bash tests/self-improve-trigger.sh  # completion trigger and ledger: queue, replay, proposed, rejected, merged, refused improver writes
 python3 -I -B tests/retro-candidates_test.py  # manual review queue, synthetic inputs only
 bash tests/evals.sh          # failure-pattern evals, replay baseline, the self-improvement loop on a fixture
 FM_FROZEN_GIT=/absolute/path/to/git FM_FROZEN_JQ=/absolute/path/to/jq \

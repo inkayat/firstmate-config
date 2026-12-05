@@ -1,0 +1,189 @@
+#!/usr/bin/env bash
+# fm-self-improve-ledger - record what became of a queued improver pattern, only from an
+# event the Captain can verify: a done improver report, a tenth-man FAIL verdict, the
+# Captain's own rejection, or a merge commit on the forge's default branch. The improver never runs
+# this: it only reports, and every write from a task session (FM_TASK_ID set) is refused.
+# bin/fm-self-improve-trigger reads the ledger: a proposed pattern is not queued again;
+# a rejected one only after 2 new cases since the rejection; a merged one as soon as it
+# recurs after the merge, marking the proposal ineffective. An improver run that is
+# interrupted, fails or names no proposal id records nothing, so the next workflow
+# completion evaluates the pattern again.
+#
+# Usage:
+#   $FM_CONFIG_ROOT/bin/fm-self-improve-ledger proposed <class> --report <improver-report>
+#       The improver task for queued <class> finished: its report starts `status: done`,
+#       ends with the role's `proposals` block holding exactly one entry for <class>, which
+#       fewer than 2 of its 3 tenth-man helpers refuted, and lies in $FM_HOME/data/<attempt>/
+#       for an attempt a queue row named since the class's last outcome (a duplicate task of
+#       an earlier cycle is not this attempt). Records the id and report digest.
+#   $FM_CONFIG_ROOT/bin/fm-self-improve-ledger rejected <class> --by tenth-man --verdict <report> [--report <improver-report>]
+#       The tenth-man report ends with a valid FAIL verdict block that names no commit (it
+#       judges the proposal, not a change head such as the ring PR's), names the pending
+#       `[PROP-n] class <class>` and was written after the proposal was recorded (PROP-n is
+#       positional, so an earlier attempt's verdict is stale); a verdict already recorded is refused.
+#   $FM_CONFIG_ROOT/bin/fm-self-improve-ledger rejected <class> --by captain --reason <text> [--report <improver-report>]
+#       The Captain rejected the pending proposal.
+#   With --report, no proposal is pending: the improver report for queued <class> starts
+#   `status: done` and its proposals block holds exactly one entry for <class>, with a PROP-n
+#   id that 2 or 3 of its tenth-man helpers refuted, so it was never proposed. That id is the
+#   one rejected. The report lies in a current attempt's data folder, and a tenth-man verdict
+#   naming the id is written after the first queue row since the class's last outcome. A
+#   report already recorded is refused.
+#   $FM_CONFIG_ROOT/bin/fm-self-improve-ledger merged <class> --pr <https://.../pull/N> --commit <sha>
+#       The full <sha> applying the pending proposal is on the forge's default branch of the
+#       configuration checkout holding this command (refs/remotes/origin/HEAD, as fetched),
+#       was committed after the proposal, and its message names `[PROP-n] class <class>` and
+#       `#N` (a squash merge of a PR titled with the proposal). Its commit time is the merge
+#       date. The repository and branch are never the caller's choice.
+#   Exit 0 when recorded, 1 on a refusal (nothing written), 2 on usage.
+#
+# Needs bash, jq and git. No network: the merge is checked in this checkout as last fetched.
+set -u
+
+self=${BASH_SOURCE[0]}
+while [ -L "$self" ]; do
+  target=$(readlink "$self")
+  case $target in /*) self=$target ;; *) self="$(cd "$(dirname "$self")" && pwd)/$target" ;; esac
+done
+SELF_ROOT="$(cd "$(dirname "$self")/.." && pwd -P)"
+
+die() { printf 'fm-self-improve-ledger: %s\n' "$*" >&2; exit 1; }
+usage() { sed -n '/^# Usage:/,/^# Needs bash/p' "$self" | sed 's/^# \{0,1\}//' | sed '$d' >&2; exit 2; }
+command -v jq >/dev/null 2>&1 || die 'jq is required'
+# shellcheck source=bin/fm-self-improve-lib.sh
+. "$SELF_ROOT/bin/fm-self-improve-lib.sh"
+
+[ "$#" -ge 2 ] || usage
+op=$1 cls=$2
+shift 2
+report='' by='' verdict='' reason='' pr='' commit=''
+while [ "$#" -gt 0 ]; do
+  [ "$#" -ge 2 ] || usage
+  case $1 in
+    --report) report=$2 ;; --by) by=$2 ;; --verdict) verdict=$2 ;; --reason) reason=$2 ;;
+    --pr) pr=$2 ;; --commit) commit=$2 ;;
+    *) usage ;;
+  esac
+  shift 2
+done
+case $op in
+  proposed) [ -n "$report" ] || usage ;;
+  rejected) case $by in tenth-man) [ -n "$verdict" ] || usage ;; captain) [ -n "$reason" ] || usage ;; *) usage ;; esac ;;
+  merged) [ -n "$pr" ] && [ -n "$commit" ] || usage ;;
+  *) usage ;;
+esac
+printf '%s' "$cls" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$' || die "class must be a plain pattern name: $cls"
+
+sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | awk '{ print $1 }'; }
+abspath() { printf '%s/%s' "$(cd "$(dirname "$1")" && pwd -P)" "$(basename "$1")"; }
+readable() { [ -f "$1" ] && [ -r "$1" ] || die "cannot read $1; nothing recorded"; }
+mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"; }
+names() { # <file|-> <text>: the text occurs, not followed by a name character
+  awk -v s="$2" '{ l = $0; while ((i = index(l, s)) > 0) { if (substr(l, i + length(s), 1) !~ /[A-Za-z0-9_-]/) f = 1; l = substr(l, i + 1) } } END { exit !f }' "$1"
+}
+
+si_claim
+recs=$(si_records) || die "cannot read $MISC"
+state=$(jq -c --arg c "$cls" "$SI_JQ"' ledger(.; $c)' <<<"$recs") || die 'cannot read the ledger'
+st=$(jq -r .state <<<"$state")
+prop=$(jq -r '.proposal // empty' <<<"$state")
+used() { # <detail key> <digest>: an evidenced record already holds this digest
+  jq -e --arg k "$1" --arg s "$2" "$SI_JQ"' any(.[]; .event == "improver" and evidenced and .detail[$k] == $s)' <<<"$recs" >/dev/null
+}
+report_entry() { # sets ids, refutes and digest from the report's one entry for the class
+  readable "$report"
+  [ "$(head -n 1 "$report")" = 'status: done' ] \
+    || die "the improver run did not complete: $report does not start with 'status: done'; nothing recorded"
+  # the report's final fenced block, tagged proposals, with nothing after it: the improver
+  # role's machine-readable contract, read as bin/fm-self-improve-route reads it. It lists
+  # every proposal, surviving and refuted; only one fewer than 2 of 3 tenth-man helpers refuted
+  # is a proposal (the router's own rejected rule).
+  block=$(awk '
+    { sub(/\r$/, "") }
+    /^```/ && !inb { inb = 1; info = substr($0, 4); sub(/[ \t]+$/, "", info); body = ""; next }
+    inb && /^```[ \t]*$/ { inb = 0; li = info; lb = body; le = NR; seen = 1; next }
+    inb { body = body $0 "\n"; next }
+    /[^ \t]/ { tail = NR }
+    END { if (inb || !seen || tail > le || li != "proposals") exit 1; printf "%s", lb }' "$report") \
+    || die "$report does not end with its proposals block; nothing recorded"
+  entry=$(jq -ce --arg c "$cls" '[.proposals[] | select(type == "object" and .class == $c)]' <<<"$block" 2>/dev/null) \
+    || die "the proposals block of $report is not a JSON object with a proposals array; nothing recorded"
+  [ "$(jq length <<<"$entry")" -gt 0 ] || die "no proposal id for class $cls in the proposals block of $report; nothing recorded"
+  [ "$(jq length <<<"$entry")" -eq 1 ] || die "ambiguous: $report holds more than one proposal for class $cls; nothing recorded"
+  ids=$(jq -r '.[0].id | select(type == "string" and test("^PROP-[0-9]+$"))' <<<"$entry")
+  [ -n "$ids" ] || die "no proposal id for class $cls in the proposals block of $report; nothing recorded"
+  jq -e '.[0].tenthMan | type == "array" and length == 3 and all(.[]; . == "survive" or . == "refute")' <<<"$entry" >/dev/null \
+    || die "[$ids] class $cls was not challenged by three tenth-man helpers; nothing recorded"
+  refutes=$(jq '[.[0].tenthMan[] | select(. == "refute")] | length' <<<"$entry")
+  digest=$(sha "$report")
+}
+this_attempt() { # the class is queued, and the report is unrecorded and from an improver task opened for it
+  [ "$(jq -r .pending <<<"$state")" = true ] || die "class $cls is not queued; a proposal needs a queue row from a workflow completion"
+  ! used reportSha256 "$digest" || die "this report was already recorded for class $cls; nothing recorded"
+  # the attempt is the improver task a current queue row named (since the last outcome), identified
+  # by its data folder: a duplicate task of an earlier cycle answers a row of that cycle
+  here=$(cd "$(dirname "$report")" && pwd -P) || die "cannot resolve the folder of $report"
+  jq -e --arg t "${here#"$(cd "$FM_DATA" && pwd -P)"/}" '.attempts | index($t) != null' <<<"$state" >/dev/null \
+    || die "$report is not in the data folder of an improver task opened for the current queue rows ($(jq -r '.attempts | join(", ")' <<<"$state")); nothing recorded"
+}
+
+if [ "$op" = proposed ]; then
+  report_entry
+  [ "$refutes" -lt 2 ] || die "$refutes of 3 tenth-man helpers refuted [$ids] class $cls in $report: no proposal survived; nothing recorded"
+  [ "$st" != proposed ] || die "class $cls is in flight ([$prop] proposed); nothing recorded"
+  this_attempt
+  si_append proposed "$cls" "$(jq -nc --arg p "$ids" --arg r "$(abspath "$report")" --arg s "$digest" '{proposal: $p, report: $r, reportSha256: $s}')"
+  printf 'proposed: class %s [%s]\n' "$cls" "$ids"
+  exit 0
+fi
+
+detail='{}'
+if [ "$op" = rejected ] && [ -n "$report" ]; then
+  # refuted by the improver's own helpers, so never recorded as proposed: the report's id is
+  # rejected, and only a tenth-man verdict written after the queue row judges it
+  [ "$st" != proposed ] || die "class $cls is in flight ([$prop] proposed); reject it without --report; nothing recorded"
+  report_entry
+  [ "$refutes" -ge 2 ] || die "only $refutes of 3 tenth-man helpers refuted [$ids] class $cls in $report: it survived, record it as proposed; nothing recorded"
+  this_attempt
+  prop=$ids since=$(jq -r .queuedAt <<<"$state") after='the queue row'
+  detail=$(jq -nc --arg r "$(abspath "$report")" --arg s "$digest" '{report: $r, reportSha256: $s}')
+else
+  [ "$st" = proposed ] || die "class $cls has no pending proposal (state: $st); for a proposal its improver's helpers refuted, pass --report <improver report>; nothing recorded"
+  since=$(jq -r .ts <<<"$state") after="the proposal [$prop]"
+fi
+
+if [ "$op" = rejected ] && [ "$by" = captain ]; then
+  si_append rejected "$cls" "$(jq -nc --arg p "$prop" --arg r "$reason" --argjson d "$detail" '{proposal: $p, by: "captain", reason: $r} + $d')"
+elif [ "$op" = rejected ]; then
+  readable "$verdict"
+  parsed=$("$SELF_ROOT/bin/fm-workflow" verdict "$verdict" 2>/dev/null)
+  jq -e '.valid == true and .verdict == "FAIL"' <<<"$parsed" >/dev/null 2>&1 || die "$verdict is not a valid FAIL verdict; nothing recorded"
+  # a tenth-man judges the proposal, which has no commit; a QA or review FAIL on the ring PR names its head
+  judged=$(jq -r '.commit // empty' <<<"$parsed")
+  [ -z "$judged" ] || die "$verdict judges commit $judged, a change head, not the proposal; nothing recorded"
+  names "$verdict" "[$prop] class $cls" \
+    || die "$verdict does not name the pending proposal [$prop] class $cls (stale or unknown); nothing recorded"
+  [ "$(mtime "$verdict")" -ge "$since" ] || die "$verdict predates $after (recorded $since): stale; nothing recorded"
+  digest=$(sha "$verdict")
+  ! used reportSha256 "$digest" || die "$verdict is an improver report, not tenth-man evidence; nothing recorded"
+  ! used verdictSha256 "$digest" || die "this verdict was already recorded; nothing recorded"
+  si_append rejected "$cls" "$(jq -nc --arg p "$prop" --arg v "$(abspath "$verdict")" --arg s "$digest" --argjson d "$detail" '{proposal: $p, by: "tenth-man", verdict: $v, verdictSha256: $s} + $d')"
+else
+  printf '%s' "$pr" | grep -Eq '^https://[^[:space:]]+/pull/[0-9]+$' || die "the PR must be its https://.../pull/<number> URL: $pr"
+  printf '%s' "$commit" | grep -Eq '^[0-9a-f]{40}$' || die "the commit must be a full lowercase sha: $commit"
+  git -C "$SELF_ROOT" cat-file -e "$commit^{commit}" 2>/dev/null || die "unknown commit $commit in $SELF_ROOT; nothing recorded"
+  head=$(git -C "$SELF_ROOT" symbolic-ref -q refs/remotes/origin/HEAD) && case $head in refs/remotes/origin/?*) ;; *) false ;; esac \
+    || die "cannot resolve the default branch of $SELF_ROOT (refs/remotes/origin/HEAD); run git remote set-head origin --auto there; nothing recorded"
+  ref=${head#refs/remotes/}
+  git -C "$SELF_ROOT" merge-base --is-ancestor "$commit" "$head" || die "$commit is not on $ref (fetch first if it was just merged); nothing recorded"
+  at=$(git -C "$SELF_ROOT" log -1 --format=%ct "$commit") || die "cannot read the commit time of $commit"
+  [ "$at" -ge "$since" ] || die "$commit predates the proposal [$prop] (committed $at, proposed $since): stale; nothing recorded"
+  msg=$(git -C "$SELF_ROOT" log -1 --format=%B "$commit") || die "cannot read the message of $commit"
+  printf '%s\n' "$msg" | names - "[$prop] class $cls" \
+    || die "$commit does not name the pending proposal [$prop] class $cls in its message; nothing recorded"
+  printf '%s\n' "$msg" | names - "#${pr##*/pull/}" || die "$commit does not reference PR #${pr##*/pull/} in its message; nothing recorded"
+  si_append merged "$cls" "$(jq -nc --arg p "$prop" --arg u "$pr" --arg c "$commit" --arg r "$ref" --argjson at "$at" '{proposal: $p, pr: $u, commit: $c, ref: $r, mergedAt: $at}')"
+  printf 'merged: class %s [%s] in %s\n' "$cls" "$prop" "$commit"
+  exit 0
+fi
+printf 'rejected: class %s [%s] by %s\n' "$cls" "$prop" "$by"
