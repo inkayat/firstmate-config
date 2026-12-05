@@ -62,17 +62,22 @@ precheck_run_checks() ( # <object-only git dir> <source archive> <trusted base> 
 precheck_required() { # <object-only git dir> <trusted base>
   local config
   config=$(precheck_config "$1" "$2") || config='{}'
-  jq -c '
-    def invalid: {invalid:true, reason:"the trusted base mandatory-check declaration (.firstmate/precheck.json required) is invalid"};
+  # Slurp: a present file must hold exactly one JSON value; a blank or
+  # multi-document file is a declaration error with its own reason, never no output.
+  jq -cs '
+    def invalid($why): {invalid:true, reason:"the trusted base mandatory-check declaration (.firstmate/precheck.json required) is invalid\($why)"};
     def argv: type == "array" and length > 0 and all(.[]; type == "string" and (contains("\u0000") | not)) and .[0] != "";
-    if type != "object" or (has("required") | not) then
-      {reason:"the trusted base declares no mandatory checks (.firstmate/precheck.json required)"}
-    else .required
-      | if type == "object" and length > 0 and all(to_entries[];
-            (.key | IN("build", "lint", "typecheck", "test")) and (.value | type == "object")
-            and (.value.argv | argv)
-            and all(.value | to_entries[]; .key == "argv" or (.key == "platform" and (.value | type == "string" and length > 0))))
-        then {checks:.} else invalid end
+    if length != 1 then invalid(": the file holds \(length) JSON values, not exactly one")
+    else .[0]
+    | if type != "object" or (has("required") | not) then
+        {reason:"the trusted base declares no mandatory checks (.firstmate/precheck.json required)"}
+      else .required
+        | if type == "object" and length > 0 and all(to_entries[];
+              (.key | IN("build", "lint", "typecheck", "test")) and (.value | type == "object")
+              and (.value.argv | argv)
+              and all(.value | to_entries[]; .key == "argv" or (.key == "platform" and (.value | type == "string" and length > 0))))
+          then {checks:.} else invalid("") end
+      end
     end' <<<"$config" 2>/dev/null \
     || printf '%s\n' '{"invalid":true,"reason":"the trusted base mandatory-check declaration (.firstmate/precheck.json required) is invalid"}'
 }
@@ -619,6 +624,10 @@ precheck_advance() (
     fi
   elif [ "$action" = ship ] && [ "$merge_base" != "$tip" ] && [ -z "$issue" ]; then
     issue=lagging
+  elif [ "$action" = ship ] && [ -z "$issue" ] && [ "$tip" != "$(jq -r '.change.base' <<<"$new")" ]; then
+    # The head contains the target, yet the target is not the base this head
+    # was judged on (rewound or rewritten): the PR range differs from the judged one.
+    issue=rewound
   fi
 
   new=$(jq --arg mode "$mode" --arg action "$action" --arg issue "$issue" --arg tip "$tip" --arg target "$target" --arg from "$cur" --arg next "$step" --argjson check "$check" "$PRECHECK_JQ_GATES"'
@@ -644,7 +653,11 @@ precheck_advance() (
         | .deterministic.request={step:$fix, reason:$issue, base:$tip, head:$head, round:(if $counted then $n+1 else $n end), counted:$counted}
         | .emit += [pre_event("rebase-request"; .deterministic.request)]
         | move($fix);
-      if $tiered and $issue=="lagging" then request(false)
+      if $issue=="rewound" then
+        .status="escalated"
+        | .escalation={reason:"Target rewound: \($tip) is contained in head \($head) but is not its judged base \(.change.base), so the PR range against it was never judged. Nothing is delivered or asked; revalidate this head against the current target in a fresh run.",step:$from}
+        | .emit += [pre_event("escalation"; {reason:"target is not the judged base", target:$tip, base:.change.base})]
+      elif $tiered and $issue=="lagging" then request(false)
       elif $tiered and $issue=="incomplete" and $k<$max then .deterministic.incompleteSyncs=$k+1 | request(false)
       elif $tiered and $issue=="incomplete" then
         .status="escalated"
@@ -697,7 +710,7 @@ precheck_advance() (
 # (preview only, never a rebase here); a CI failure returns to the author.
 precheck_merge_ask() ( # <state file> <task dir> <live PR head> <passed|failed|pending>
   local state=$1 dir=$2 pr_head=$3 ci=$4 st head owner branch repo ref tip work objects format merge_base rc=0
-  local fresh=true preview=clean
+  local fresh=true preview=clean rewound=false
   st=$(jq -c . "$state") || return
   jq -e '.status == "complete" and .deterministic.delivery != null and .deterministic.delivery.head == .change.head' <<<"$st" >/dev/null \
     || die 'merge ask requires a delivered workflow: record delivery of the exact head first'
@@ -722,15 +735,23 @@ precheck_merge_ask() ( # <state file> <task dir> <live PR head> <passed|failed|p
     precheck_git --git-dir="$work" merge-tree --quiet --write-tree "$tip" "$head" || rc=$?
     [ "$rc" -le 1 ] || die 'Git could not determine mergeability; do not ask'
     if [ "$rc" -eq 1 ]; then preview=conflict; fi
+  elif [ "$tip" != "$(jq -r .change.base <<<"$st")" ]; then
+    # Contained but not the judged base (rewound or rewritten target): the PR
+    # range against it was never judged, so no ask is ready.
+    rewound=true
   fi
-  jq --arg tip "$tip" --arg ci "$ci" --argjson fresh "$fresh" --arg preview "$preview" --argjson at "$(date +%s)" "$JQ_LIB $JQ_APPLY"'
+  jq --arg tip "$tip" --arg ci "$ci" --argjson fresh "$fresh" --argjson rewound "$rewound" --arg preview "$preview" --argjson at "$(date +%s)" "$JQ_LIB $JQ_APPLY"'
     .change.head as $h
     | def ask_event($name; $detail): {event:$name, step:"deliver", run:.runs.deliver, commit:$h, detail:$detail};
-    (if ($fresh | not) then "stale" elif $ci == "passed" then "ready" elif $ci == "pending" then "ci-pending" else "ci-failed" end) as $why
+    (if ($fresh | not) then "stale" elif $rewound then "target-rewound" elif $ci == "passed" then "ready" elif $ci == "pending" then "ci-pending" else "ci-failed" end) as $why
     | .deterministic.mergeAsk = {ready:($why == "ready"), reason:$why, head:$h, target:$tip, ci:$ci, at:$at}
     | .emit = [ask_event("merge-ask"; {ready:($why == "ready"), reason:$why, ci:$ci, target:$tip}
                 + (if $fresh then {} else {preview:$preview} end))]
-    | if $why == "stale" then
+    | if $why == "target-rewound" then
+        .status = "escalated" | .deterministic.delivery = null
+        | .escalation = {reason:"Merge ask withheld: target rewound: \($tip) is contained in head \($h) but is not its judged base \(.change.base), so the PR range against it was never judged. Revalidate this head against the current target in a fresh run.", step:"deliver"}
+        | .emit += [ask_event("escalation"; {reason:"target is not the judged base", target:$tip, base:.change.base})]
+      elif $why == "stale" then
         .status = "running" | .deterministic.delivery = null
         | (if $preview == "conflict" then "conflict" else "lagging" end) as $issue
         | (if $issue == "conflict" then .emit += [ask_event("merge-conflict"; {target:$tip, preventedRounds:0})] else . end)

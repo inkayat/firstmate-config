@@ -1323,7 +1323,79 @@ security_refresh() {
     '[.step,.change.head] | join(" ")' "security $HEAD"
   verdict "$HEAD"
   expect 'security none: only the fresh security pass reaches ship' .step ship
+
+  # QA-19: QA and review pass but the required security judge FAILs on the
+  # judged head; a clean merge sync follows. Only the security clause of the
+  # carry gate decides: nothing carries, and delivery and the merge ask stay
+  # unavailable until a recorded security pass on the new head.
+  setup security-fail
+  declare_on_main "$CONTRACT"
+  implement "$BASE"
+  classify required
+  verdict "$HEAD"; verdict "$HEAD"
+  expect 'security fail: QA and review passed, the required security judge follows' .step security
+  write_verdict "$HEAD" FAIL '[{"id":"SEC-1","severity":"IMPORTANT","what":"fixture finding","where":"app.txt:1"}]'
+  record
+  expect 'security fail: the security finding returns to the author' .step implement
+  on_main 'unrelated upstream' unrelated.txt 'unrelated upstream'
+  g merge -q --no-ff -m 'sync main' "$MAIN"
+  implement "$MAIN"
+  expect 'security fail: a failed required security verdict blocks the carry' \
+    '[.deterministic.tier.row,(.deterministic.tier.rationale | test("no complete set of passing verdicts")),.step] | map(tostring) | join(" ")' \
+    '4 true classify'
+  check 'security fail: nothing is carried' "$(carried_here)" ''
+  classify required
+  verdict "$HEAD"; verdict "$HEAD"
+  expect 'security fail: the new head waits for its own security verdict' '[.step,.deliveryReady] | map(tostring) | join(" ")' 'security false'
+  expect_refused 'security fail: delivery is not prepared without a recorded security pass' 1 \
+    'requires the active delivery step' next --prepare-delivery
+  expect_refused 'security fail: no merge ask without a recorded security pass' 1 \
+    'merge ask requires a delivered workflow' next --merge-ask --head "$HEAD" --ci passed
+  verdict "$HEAD"
+  expect 'security fail: the recorded security pass reaches ship' .step ship
+  verdict "$HEAD"
+  OUT=$(next --prepare-delivery)
+  expect 'security fail: delivery is ready only after the recorded security pass' \
+    '[.deliveryReady,.deterministic.delivery.head] | map(tostring) | join(" ")' "true $HEAD"
+  OUT=$(next --outcome done)
+  OUT=$(next --merge-ask --head "$HEAD" --ci passed)
+  expect 'security fail: the merge ask is ready only after the recorded security pass' .mergeAskReady true
   no_runner
+}
+
+# T7REF-1: a target rolled back behind the judged base is still contained in
+# the head, but the PR range against it was never judged: neither the delivery
+# guard nor the merge ask restamps readiness against it; both escalate.
+target_rewind() {
+  local prior at
+  for at in delivery merge-ask; do
+    setup "rewind-$at"
+    prior=$BASE
+    on_main 'upstream before the change' upstream-1.txt 'upstream one'
+    g rebase -q "$MAIN"
+    implement "$MAIN"
+    classify; verdict "$HEAD"; verdict "$HEAD"; verdict "$HEAD"
+    OUT=$(next --prepare-delivery)
+    expect "rewind $at: the head is authorized against its judged base" \
+      '[.step,.deliveryReady,.deterministic.delivery.base] | map(tostring) | join(" ")' "deliver true $MAIN"
+    if [ "$at" = merge-ask ]; then
+      OUT=$(next --outcome done)
+      OUT=$(next --merge-ask --head "$HEAD" --ci passed)
+      expect 'rewind merge-ask: the ask is ready against the judged base' .mergeAskReady true
+      g update-ref refs/heads/main "$prior"
+      OUT=$(next --merge-ask --head "$HEAD" --ci passed)
+      expect 'rewind merge-ask: a target rolled back behind the judged base withholds the ask and escalates' \
+        '[.status,.mergeAskReady,.deterministic.mergeAsk.reason,.deterministic.delivery] | map(tostring) | join(" ")' \
+        'escalated false target-rewound null'
+    else
+      g update-ref refs/heads/main "$prior"
+      OUT=$(next --prepare-delivery)
+      expect 'rewind delivery: the delivery guard does not restamp against a rolled-back target' \
+        '[.status,.deliveryReady,.deterministic.delivery] | map(tostring) | join(" ")' 'escalated false null'
+    fi
+    has "rewind $at: the escalation names the target and the judged base" "$(jq -r .escalation.reason "$S")" \
+      "rewound: $prior is contained in head $HEAD but is not its judged base $MAIN"
+  done
 }
 
 merge_asks() {
@@ -1508,6 +1580,30 @@ check_identity() {
   has 'unreadable contract: the block names the declaration error' "$(view .spec)" \
     'ship PASS recorded BLOCKED: the trusted base mandatory-check declaration (.firstmate/precheck.json required) is invalid'
 
+  # T7REF-2: a present trusted-base precheck.json holding no JSON value (empty or
+  # whitespace only) or more than one is a declaration error with a structured
+  # reason, never an empty result: the last judge of the parallel group still
+  # joins it to ship, and a ship PASS is recorded BLOCKED.
+  local label decl count
+  for label in empty blank two-values; do
+    case $label in
+      empty) decl='' count=0 ;;
+      blank) decl='   ' count=0 ;;
+      two-values) decl='{} {}' count=2 ;;
+    esac
+    setup "identity-$label-contract" fm/ parallel
+    declare_on_main "$decl"
+    implement "$BASE"
+    classify; verdict "$HEAD"; verdict "$HEAD"
+    expect "$label contract: the last group judge still joins the group to ship" \
+      '[.status,.step,.deterministic.required.invalid] | map(tostring) | join(" ")' 'running ship true'
+    has "$label contract: the declaration error names the value count" "$(jq -r .deterministic.required.reason "$S")" \
+      "is invalid: the file holds $count JSON values, not exactly one"
+    verdict "$HEAD"
+    check "$label contract: a ship PASS is recorded BLOCKED" "$(ship_outcome)" 'escalated ship:blocked'
+    check "$label contract: nothing is authorized for delivery" "$(jq -r '.deterministic.delivery' "$S")" null
+  done
+
   # Untrusted evidence: the worker really runs the full argv, and also writes a
   # record in the receipt shape claiming the required platform. Neither is the runner's.
   identity_to_ship identity-worker-evidence "{\"argv\":$FULL,\"platform\":\"fixture-elsewhere\"}" '{}' full_on_head
@@ -1545,8 +1641,8 @@ check_identity() {
 
 if [ "${1:-}" = check-identity ]; then check_identity; finish; fi
 
-if [ "${1:-}" = rebase-tiers ]; then rebase_tiers; delivery_refresh; sync_budget; security_refresh; merge_asks; finish; fi
-if [ "${1:-}" = delivery-refresh ]; then delivery_refresh; sync_budget; security_refresh; finish; fi
+if [ "${1:-}" = rebase-tiers ]; then rebase_tiers; delivery_refresh; sync_budget; security_refresh; target_rewind; merge_asks; finish; fi
+if [ "${1:-}" = delivery-refresh ]; then delivery_refresh; sync_budget; security_refresh; target_rewind; finish; fi
 if [ "${1:-}" = required-judges ]; then required_judges_after_rebase; finish; fi
 if [ "${1:-}" = patch-coverage ]; then post_rebase_patch; finish; fi
 if [ "${1:-}" = refusals ]; then refusal_cases "${2:-}"; finish; fi
@@ -1816,6 +1912,7 @@ rebase_tiers
 delivery_refresh
 sync_budget
 security_refresh
+target_rewind
 merge_asks
 check_identity
 

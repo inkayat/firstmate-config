@@ -31,6 +31,9 @@ Git 2.55).
   tracking ref immediately before publication. Publish only the exact head
   returned by that call with `deliveryReady: true`. Refresh and repeat if
   publication is delayed. A later remote update is outside this observation.
+  A target that the head contains but that is not the base it was judged on
+  (rolled back or rewritten) is never ready: the PR range against it was not
+  judged, so the run escalates for revalidation in a fresh run.
   If review raised blocking findings, ship accepts only a later same-head
   review PASS (a run started on the legacy verifier shape also accepts a
   same-head verifier PASS that accounts for all of them).
@@ -185,6 +188,8 @@ result, and run `next <workflow> <state> --merge-ask --head <live PR head> --ci
 later plain read never reports a stored ask as ready; ask again first.
 
 - A live PR head other than the delivered head, or a moved branch, is refused.
+- A target the head contains but that is not its judged base (rolled back or
+  rewritten) withholds the ask and escalates: revalidate in a fresh run.
 - A head that does not contain the current target is stale: the ask is
   withheld, a non-executing merge preview runs, and the run returns to the same
   author with a sync request (conflict or clean refresh); only a conflict
@@ -232,7 +237,8 @@ the mandatory `npm test`. Only the isolated runner proves a mandatory check, so
 declare each required argv under `checks` or `shipChecks` too: one no runner
 request carries stays pending and blocks ship. A declared but invalid map
 (another key, a non-object value, a missing or empty argv, an empty platform,
-or an unreadable precheck.json) proves nothing and is never read as no
+an unreadable precheck.json, or one that holds no JSON value or more than one)
+proves nothing and is never read as no
 contract: QA and ship are not carried, and a ship PASS is recorded `BLOCKED`
 with the declaration error, even beside well-formed entries. Only an absent
 `required` means no contract. No host path, installed tool or launcher is ever
