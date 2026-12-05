@@ -29,9 +29,9 @@ head under section 1.
    without a group or for a serial run in flight. Engine-2 state files keep
    their original dispatch and report flags. For new direct-PR code-review runs,
    bind `--repo <project-root>` and `--base-ref <authorized-tracking-ref>`
-   (normally `refs/remotes/origin/main`). Engine 5 owns both review modes; do
-   not migrate in-flight runs. Without binding, new code-review runs are
-   local-only. Match any custom `--branch-prefix` to the brief and spawn.
+   (normally `refs/remotes/origin/main`). New runs use engine 6 in both review modes;
+   do not migrate in-flight engine-5 runs. Without binding, new code-review runs
+   are local-only. Match any custom `--branch-prefix` to the brief and spawn.
 2. Every `work` step belongs to one **role alias within this workflow run**,
    even across fix loops, format redos and a reshape. Different aliases use
    different tasks and sessions, even if both map to the same role.
@@ -175,11 +175,11 @@ head under section 1.
    next round's delta; loops are spent once per joined round.
 5. Every fix is a new commit, so classify and the judge group run again on it; a
    pass is valid only for the commit it ran on (a verdict names its commit; the
-   verification stamp marks a stale one).
-   Repository-bound runs check for conflicts before the judge group (or a
-   serial run's QA). For rebase deltas, the three-request cap, and observation-only fast
-   checks, see [deterministic prechecks](../../docs/deterministic-prechecks.md).
-   Do not substitute host execution for the isolated runner.
+   verification stamp marks a stale one). A rebase is not a fix: on engine 6 a deterministic checker
+   (no model) sets which gates the rebased head reruns and carries the rest with provenance; rows 2
+   and 3 always reclassify and add security if the tier rises. Only code or rule-file conflicts or
+   changes, checker errors and indeterminate inputs take the full path. A clean base sync, even of a delivered head, stays in the same run, never spends the 3-request rebase budget and stays available at 3/3; only checker-confirmed conflicts handed back count. Conflicts are checked before
+   the judge group (or a serial run's QA); never substitute host execution for the isolated runner ([prechecks](../../docs/deterministic-prechecks.md)).
 
 ### Convergence, risk and direction
 

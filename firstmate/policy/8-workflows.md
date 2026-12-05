@@ -103,3 +103,25 @@ itself. A pure question or diagnosis (`question`) and trivial work
 (`trivial`) run no workflow. An explicit captain
 choice of workflow, or of none, always wins. Section 7's no-reviewer default
 applies to everything that runs no workflow.
+
+### Concurrent tasks and merge asks
+
+- Start every authorized task immediately, in parallel when capacity
+  permits. Never defer one on a self-assessed order, overlap or dependency.
+  If two tasks redesign the same thing, say so in one sentence and continue;
+  only an explicit operator instruction defers a task.
+- There is no merge order: ask for exact-head human merge approval for the
+  first PR that is ready. For a PR delivered by an engine-6 run, immediately
+  before asking, refresh the target ref and run `bin/fm-workflow next ...
+  --merge-ask --head <live PR head> --ci <passed|failed|pending>` on that run;
+  ask only on `mergeAskReady: true`, with the exact tuple of section 1 and any
+  disclosure it prints. Hosted CI must have passed on that head. Every other
+  PR (an in-flight engine-5 or local-only run, or a task that ran no
+  workflow) has no merge ask: it follows section 1 and the frozen-core
+  procedure unchanged.
+- On engine-6 runs, refresh lazily: only the PR being proposed. A stale one
+  is withheld; the engine takes a non-executing merge preview and returns it
+  to the same author through the three-request rebase loop, who refreshes it
+  on the current base and updates only its own `fm/` branch. A CI failure
+  returns to the implementer. No workflow, tier or ask merges anything. See
+  [deterministic prechecks](../../docs/deterministic-prechecks.md#merge-ask-engine-6).

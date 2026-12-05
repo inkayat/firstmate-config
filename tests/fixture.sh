@@ -81,7 +81,7 @@ fixture_work_result() { # <engine> <workflow> <state> <result flags...>; an open
   shift 3
   if [ -f "$st" ]; then
     read -r role round previous < <(jq -r '
-      select((.engine == 3 or .engine == 4 or .engine == 5) and .status == "running")
+      select((.engine == 3 or .engine == 4 or .engine == 5 or .engine == 6) and .status == "running")
       | . as $st
       | (if .fork != null then [(.fork.members // .definition.parallel.steps)[] | select($st.fork.held[.] == null)] | first
          else .current end) as $cur
