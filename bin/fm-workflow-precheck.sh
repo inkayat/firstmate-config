@@ -621,7 +621,7 @@ precheck_advance() (
     issue=lagging
   fi
 
-  new=$(jq --arg mode "$mode" --arg action "$action" --arg issue "$issue" --arg tip "$tip" --arg from "$cur" --arg next "$step" --argjson check "$check" "$PRECHECK_JQ_GATES"'
+  new=$(jq --arg mode "$mode" --arg action "$action" --arg issue "$issue" --arg tip "$tip" --arg target "$target" --arg from "$cur" --arg next "$step" --argjson check "$check" "$PRECHECK_JQ_GATES"'
     def move($to): .current=$to | .runs[$to]=((.runs[$to] // 0)+1);
     def pre_event($name; $detail): {event:$name, step:$from, run:.runs[$from], commit:.change.head, detail:$detail};
     .change.head as $head
@@ -632,15 +632,26 @@ precheck_advance() (
     | if $action=="ship" then .deterministic.delivery=null else . end
     | if $issue=="conflict" then .emit += [pre_event("merge-conflict"; {target:$tip, preventedRounds:(if $action=="commit" or $action=="qa-entry" then 1 else 0 end)})] else . end
     | if $action=="qa-entry" then .runs[$next] -= 1 else . end
-    # The budget counts only returns for conflict resolution (or a reported
-    # head without the requested target); a clean base sync never spends it.
-    | if $issue!="" and $n<$max then
+    # Engine 6: only a checker-confirmed conflict handed back spends the
+    # rebase budget; a clean sync is always requested, even at the cap; a
+    # reported head without the requested target is bounded on its own.
+    # Earlier engines keep one shared budget for every request.
+    | ((.engine // 0) >= 6) as $tiered
+    | (.deterministic.incompleteSyncs // 0) as $k
+    | def request($counted):
         .definition.steps.ship.on.fail.to as $fix
-        | ($issue!="lagging") as $counted
         | (if $counted then .deterministic.rebases += 1 else . end)
         | .deterministic.request={step:$fix, reason:$issue, base:$tip, head:$head, round:(if $counted then $n+1 else $n end), counted:$counted}
         | .emit += [pre_event("rebase-request"; .deterministic.request)]
-        | move($fix)
+        | move($fix);
+      if $tiered and $issue=="lagging" then request(false)
+      elif $tiered and $issue=="incomplete" and $k<$max then .deterministic.incompleteSyncs=$k+1 | request(false)
+      elif $tiered and $issue=="incomplete" then
+        .status="escalated"
+        | .escalation={reason:"Sync not completed: \($k) reported heads lacked the requested target; \($head) does not contain \($target)",step:$from,loop:"rebase"}
+        | .emit += [pre_event("round-cap"; {loop:"sync", max:$max, status:"incomplete", target:$target}),
+                    pre_event("escalation"; {reason:"reported head without the requested target at the sync cap",target:$target})]
+      elif $issue!="" and $n<$max then request(true)
       elif $issue=="conflict" then
         .status="escalated"
         | .escalation={reason:"Rebase limit reached: merge conflict with \($tip) at \($head)",step:$from,loop:"rebase"}
@@ -653,7 +664,7 @@ precheck_advance() (
           else . end
         | if $action=="ship" then
             .deterministic.disclosure=(if $issue=="lagging" then
-              "Rebase limit reached (\($max) conflict rebases): reviewed head \($head) does not contain target \($tip), but Git merge preview was clean. Open for review only; this does not authorize merge."
+              "Rebase limit reached (\($max) requests): reviewed head \($head) does not contain target \($tip), but Git merge preview was clean. Open for review only; this does not authorize merge."
               else null end)
             | if $mode=="prepare" then
                 if current_pass("ship"; $head) then .deterministic.delivery={head:$head, base:$tip}
@@ -724,7 +735,8 @@ precheck_merge_ask() ( # <state file> <task dir> <live PR head> <passed|failed|p
         | (if $preview == "conflict" then "conflict" else "lagging" end) as $issue
         | (if $issue == "conflict" then .emit += [ask_event("merge-conflict"; {target:$tip, preventedRounds:0})] else . end)
         | .deterministic.rebases as $n | .deterministic.maxRebases as $max
-        | if $n < $max then
+        # Only a conflict spends the budget, and only a conflict at the cap escalates.
+        | if $issue == "lagging" or $n < $max then
             .definition.steps.ship.on.fail.to as $fix
             | ($issue == "conflict") as $counted
             | (if $counted then .deterministic.rebases += 1 else . end)

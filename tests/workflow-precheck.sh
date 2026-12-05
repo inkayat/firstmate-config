@@ -1164,6 +1164,168 @@ delivery_refresh() {
   no_runner
 }
 
+# --- engine-6 sync budget: only checker-confirmed conflicts count ----------
+CONTRACT='{"checks":{"test":["fixture-test"]},"shipChecks":{"test":["fixture-ship-test"]},"required":{"test":{"argv":["fixture-ship-test"]}}}'
+APP_RESOLVED='topic
+two
+three
+four
+five
+six
+seven
+eight
+nine'
+conflict_on_main() { # <n>: main rewrites the line the change edits
+  on_main "conflict $1" app.txt "conflict-$1
+two
+three
+four
+five
+six
+seven
+eight
+nine"
+}
+sync_budget() {
+  local n
+  pass_runner
+  setup sync-incomplete
+  declare_on_main "$CONTRACT"
+  implement "$BASE"
+  classify; verdict "$HEAD"; verdict "$HEAD"; verdict "$HEAD"
+  on_main 'unrelated upstream' unrelated.txt 'unrelated upstream'
+  OUT=$(next --prepare-delivery)
+  expect 'incomplete: the delivery guard requests a clean sync' \
+    '[.step,.deterministic.rebases,.deterministic.request.reason] | map(tostring) | join(" ")' 'implement 0 lagging'
+  for n in 1 2 3; do
+    implement "$MAIN"
+    expect "incomplete $n: a head without the requested target is sent back outside the conflict budget" \
+      '[.status,.step,.deterministic.rebases,.deterministic.incompleteSyncs,.deterministic.request.reason] | map(tostring) | join(" ")' \
+      "running implement 0 $n incomplete"
+  done
+  has 'incomplete: the author is told the head lacked the requested target' "$(view .spec)" \
+    'the reported head did not contain the requested target'
+  implement "$MAIN"
+  expect 'incomplete: a fourth head without the target escalates; no endless retry' \
+    '[.status,.deterministic.rebases] | map(tostring) | join(" ")' 'escalated 0'
+  has 'incomplete: the escalation names the separate bound' "$(jq -r .escalation.reason "$S")" \
+    'Sync not completed: 3 reported heads lacked the requested target'
+
+  setup sync-cap
+  declare_on_main "$CONTRACT"
+  implement "$BASE"
+  for n in 1 2 3; do
+    classify; verdict "$HEAD"
+    conflict_on_main "$n"
+    verdict "$HEAD"
+    expect "sync cap: checker-confirmed conflict $n is handed back and counted" \
+      '[.step,.deterministic.rebases,.deterministic.request.reason,.deterministic.request.counted] | map(tostring) | join(" ")' \
+      "implement $n conflict true"
+    rebase_onto_main app.txt "$APP_RESOLVED"
+    implement "$MAIN"
+  done
+  classify; verdict "$HEAD"; verdict "$HEAD"; verdict "$HEAD"
+  OUT=$(next --prepare-delivery)
+  expect 'sync cap: the head reaches delivery with the budget spent' \
+    '[.step,.deliveryReady,.deterministic.rebases] | map(tostring) | join(" ")' 'deliver true 3'
+  on_main 'clean upstream in delivery' clean-1.txt 'clean upstream in delivery'
+  OUT=$(next --prepare-delivery)
+  expect 'sync cap: in delivery at 3/3 a conflict-free sync is still requested, uncounted' \
+    '[.status,.step,.deliveryReady,.deterministic.rebases,.deterministic.request.reason,.deterministic.request.counted] | map(tostring) | join(" ")' \
+    'running implement false 3 lagging false'
+  lacks 'sync cap: no cap disclosure replaces the delivery sync' "$(view .spec)" 'Rebase limit reached'
+  g merge -q --no-ff -m 'sync main in delivery at the cap' "$MAIN"
+  implement "$MAIN"
+  expect 'sync cap: the clean refresh at 3/3 returns to delivery in the same run' \
+    '[.deterministic.tier.row,.status,.step] | map(tostring) | join(" ")' '1 running deliver'
+  OUT=$(next --prepare-delivery)
+  OUT=$(next --outcome done)
+  OUT=$(next --merge-ask --head "$HEAD" --ci passed)
+  expect 'sync cap: the refreshed head can be asked' .mergeAskReady true
+  on_main 'clean upstream at the merge ask' clean-2.txt 'clean upstream at the merge ask'
+  OUT=$(next --merge-ask --head "$HEAD" --ci passed)
+  expect 'sync cap: at the merge ask at 3/3 a conflict-free sync is still requested, uncounted' \
+    '[.status,.step,.mergeAskReady,.deterministic.rebases,.deterministic.request.reason,.deterministic.request.counted] | map(tostring) | join(" ")' \
+    'running implement false 3 lagging false'
+  g merge -q --no-ff -m 'sync main at the merge ask at the cap' "$MAIN"
+  implement "$MAIN"
+  expect 'sync cap: the merge-ask refresh at 3/3 returns to delivery in the same run' \
+    '[.deterministic.tier.row,.status,.step] | map(tostring) | join(" ")' '1 running deliver'
+  OUT=$(next --prepare-delivery)
+  OUT=$(next --outcome done)
+  OUT=$(next --merge-ask --head "$HEAD" --ci passed)
+  expect 'sync cap: hosted CI passed on the new head, so the ask is ready again' .mergeAskReady true
+  conflict_on_main 4
+  OUT=$(next --merge-ask --head "$HEAD" --ci passed)
+  expect 'sync cap: a fourth actual conflict escalates at the merge ask' \
+    '[.status,.mergeAskReady,.deterministic.rebases] | map(tostring) | join(" ")' 'escalated false 3'
+  no_runner
+}
+
+# A required security verdict already recorded on the judged head carries
+# with its source-head provenance; without one, the new head gets a fresh
+# formal security verdict. Receipts and hosted CI are never copied.
+security_refresh() {
+  local judged
+  pass_runner
+  setup security-refresh
+  declare_on_main "$CONTRACT"
+  implement "$BASE"
+  judged=$HEAD
+  classify required
+  verdict "$HEAD"; verdict "$HEAD"
+  expect 'security refresh: the required security judge follows review' .step security
+  verdict "$HEAD"; verdict "$HEAD"
+  OUT=$(next --prepare-delivery)
+  OUT=$(next --outcome done)
+  OUT=$(next --merge-ask --head "$HEAD" --ci passed)
+  expect 'security refresh: CI passed on the judged head' .mergeAskReady true
+  on_main 'unrelated upstream' unrelated.txt 'unrelated upstream'
+  OUT=$(next --merge-ask --head "$HEAD" --ci passed)
+  expect 'security refresh: the merge ask returns a clean sync' \
+    '[.status,.step,.deterministic.rebases,.deterministic.request.reason] | map(tostring) | join(" ")' 'running implement 0 lagging'
+  g merge -q --no-ff -m 'sync main' "$MAIN"
+  implement "$MAIN"
+  expect 'security refresh: unchanged content is row 1 straight back to delivery' \
+    '[.deterministic.tier.row,.status,.step] | map(tostring) | join(" ")' '1 running deliver'
+  check 'security refresh: the recorded security verdict carries with its source head' \
+    "$(carried_here)" "classify@$judged qa@$judged review@$judged security@$judged ship@$judged"
+  check 'security refresh: the carried security verdict keeps its judged base and row' \
+    "$(jq -r --arg h "$HEAD" '[.history[] | select(.commit == $h and .step == "security")][0].carried | [.row, .record, .fromBase] | map(tostring) | join(" ")' "$S")" \
+    "1 rebase/unchanged $BASE"
+  check 'security refresh: no merge ask or delivery is copied to the new head' \
+    "$(jq -c '[.deterministic.mergeAsk, .deterministic.delivery]' "$S")" '[null,null]'
+  check 'security refresh: the ship receipt is a fresh runner receipt on the new head' \
+    "$(jq -r '.deterministic.shipChecks.head' "$S")" "$HEAD"
+  OUT=$(next --prepare-delivery)
+  OUT=$(next --outcome done)
+  OUT=$(next --merge-ask --head "$HEAD" --ci pending)
+  expect 'security refresh: hosted CI must pass again on the new head' .mergeAskReady false
+
+  setup security-none
+  declare_on_main "$CONTRACT"
+  implement "$BASE"
+  OLD=$HEAD
+  classify required
+  write_verdict "$HEAD" FAIL '[{"id":"QA-1","severity":"IMPORTANT","what":"fixture finding","where":"app.txt:1"}]'
+  record
+  expect 'security none: the judged head never passed QA or security' .step implement
+  on_main 'unrelated upstream' unrelated.txt 'unrelated upstream'
+  g merge -q --no-ff -m 'sync main' "$MAIN"
+  implement "$MAIN"
+  expect 'security none: without a complete verdict set the refresh takes the full path' \
+    '[.deterministic.tier.row,(.deterministic.tier.rationale | test("no complete set of passing verdicts")),.step] | map(tostring) | join(" ")' \
+    '4 true classify'
+  check 'security none: nothing is carried' "$(carried_here)" ''
+  classify required
+  verdict "$HEAD"; verdict "$HEAD"
+  expect 'security none: a fresh formal security verdict is required on the new head' \
+    '[.step,.change.head] | join(" ")' "security $HEAD"
+  verdict "$HEAD"
+  expect 'security none: only the fresh security pass reaches ship' .step ship
+  no_runner
+}
+
 merge_asks() {
   local who pc_tip
   R="$T/prs-repo"
@@ -1383,8 +1545,8 @@ check_identity() {
 
 if [ "${1:-}" = check-identity ]; then check_identity; finish; fi
 
-if [ "${1:-}" = rebase-tiers ]; then rebase_tiers; delivery_refresh; merge_asks; finish; fi
-if [ "${1:-}" = delivery-refresh ]; then delivery_refresh; finish; fi
+if [ "${1:-}" = rebase-tiers ]; then rebase_tiers; delivery_refresh; sync_budget; security_refresh; merge_asks; finish; fi
+if [ "${1:-}" = delivery-refresh ]; then delivery_refresh; sync_budget; security_refresh; finish; fi
 if [ "${1:-}" = required-judges ]; then required_judges_after_rebase; finish; fi
 if [ "${1:-}" = patch-coverage ]; then post_rebase_patch; finish; fi
 if [ "${1:-}" = refusals ]; then refusal_cases "${2:-}"; finish; fi
@@ -1652,6 +1814,8 @@ required_judges_after_rebase
 post_rebase_patch
 rebase_tiers
 delivery_refresh
+sync_budget
+security_refresh
 merge_asks
 check_identity
 
@@ -1687,10 +1851,11 @@ write_verdict "$HEAD" FAIL '[{"id":"SHIP-1","severity":"IMPORTANT","what":"indep
 record
 expect 'ordinary ship verdict still returns to the author' .step implement
 
-# The rebase budget counts only requests that return the change for conflict
-# resolution. clean: four clean syncs at ship, none counted. conflict: three
-# conflict rebases spend it and a fourth conflict escalates. mixed: after three
-# conflict rebases a clean lag reaches ship with the cap disclosure.
+# Engine 6 spends the rebase budget only on checker-confirmed conflicts handed
+# back to the author. clean: four clean syncs at ship, none counted. conflict:
+# three conflict rebases spend it and a fourth conflict escalates. mixed: after
+# three conflict rebases a clean lag is still synced at 3/3. legacy: an
+# engine-5 run in flight keeps one shared budget and its cap disclosure.
 APP_TOPIC='topic
 two
 three
@@ -1700,14 +1865,15 @@ six
 seven
 eight
 nine'
-for cap in clean conflict mixed; do
+for cap in clean conflict mixed legacy; do
   setup "cap-$cap"
+  if [ "$cap" = legacy ]; then jq '.engine = 5' "$S" > "$S.engine" && mv "$S.engine" "$S"; fi
   printf '%s\n' '{"checks":{"lint":["untrusted-lint"]}}' > "$R/.firstmate/precheck.json"
   commit_all 'candidate tries to change check declaration'
   implement "$BASE"
   for n in 1 2 3 4; do
     classify; verdict "$HEAD"
-    if [ "$cap" = clean ] || { [ "$cap" = mixed ] && [ "$n" -eq 4 ]; }; then
+    if [ "$cap" = clean ] || [ "$cap" = legacy ] || { [ "$cap" = mixed ] && [ "$n" -eq 4 ]; }; then
       advance_main "main update $n"
     else
       on_main "conflict $n" app.txt "conflict-$n
@@ -1724,10 +1890,22 @@ nine"
     if [ "$cap" = clean ] && [ "$n" -eq 4 ]; then
       expect 'cap-clean: a fourth clean sync is still requested; clean syncs never spend the rebase budget' \
         '[.status,.step,.deterministic.rebases,.deterministic.request.reason] | join(" ")' 'running implement 0 lagging'
+    elif [ "$cap" = mixed ] && [ "$n" -eq 4 ]; then
+      expect 'cap-mixed: at 3/3 a conflict-free sync is still requested, uncounted' \
+        '[.status,.step,.deterministic.rebases,.deterministic.request.reason,.deterministic.request.counted] | map(tostring) | join(" ")' \
+        'running implement 3 lagging false'
+      lacks 'cap-mixed: no cap disclosure replaces the sync' "$(view .spec)" 'Rebase limit reached'
+      g rebase -q "$MAIN"
+      implement "$MAIN"
+      expect 'cap-mixed: the synced head continues in the same run' '[.status,.step] | join(" ")' 'running classify'
     elif [ "$n" -lt 4 ]; then
       if [ "$cap" = clean ]; then
         expect "cap-$cap: ship sends clean sync $n to the author without spending the budget" \
           '[.step,.deterministic.rebases,.deterministic.request.reason] | join(" ")' 'implement 0 lagging'
+        g rebase -q "$MAIN"
+      elif [ "$cap" = legacy ]; then
+        expect "cap-$cap: an engine-5 clean rebase $n spends the shared budget" \
+          '[.step,.deterministic.rebases,.deterministic.request.reason] | join(" ")' "implement $n lagging"
         g rebase -q "$MAIN"
       else
         expect "cap-$cap: ship sends conflict rebase $n to the author, counted" \
@@ -1741,7 +1919,7 @@ nine"
       if [ "$cap" = clean ]; then
         expect "cap-$cap: an isolated fast-check FAIL keeps a row-1 rebase on the full path" \
           '[.deterministic.tier.row,(.deterministic.tier.rationale | test("fast check"))] | join(" ")' '4 true'
-      else
+      elif [ "$cap" != legacy ]; then
         expect "cap-$cap: a resolved code conflict takes the full path" '.deterministic.tier.row' 4
       fi
     fi
@@ -1755,8 +1933,8 @@ nine"
     has 'retro includes adjudication tied to the checked base and head' "$("$FIX_SRC/bin/fm-retro" report --root "$T/data")" \
       '1 adjudicated false failures'
     has 'retro distinguishes counterfactual and prevented rounds' "$retro" 'counterfactual saved rounds: 7; actual prevented rounds: 3'
-  elif [ "$cap" = mixed ]; then
-    expect 'at the cap a clean branch reaches ship without a fourth rebase' '[.step,.deterministic.rebases] | join(" ")' 'ship 3'
+  elif [ "$cap" = legacy ]; then
+    expect 'engine 5: at the shared cap a clean branch reaches ship without a fourth rebase' '[.step,.deterministic.rebases] | join(" ")' 'ship 3'
     has 'ship handoff reports observed failures without requiring a host retry' "$(view .spec)" 'lint: FAIL'
     verdict "$HEAD"
     OUT=$(next --prepare-delivery)

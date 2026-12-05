@@ -34,13 +34,16 @@ Git 2.55).
   If review raised blocking findings, ship accepts only a later same-head
   review PASS (a run started on the legacy verifier shape also accepts a
   same-head verifier PASS that accounts for all of them).
-- At most three rebase requests that return the change for conflict
-  resolution (a merge conflict, or a reported head without the requested
-  target) are allowed, separate from ordinary QA/review fixes. A clean base
-  sync is requested whenever the head lags and never spends this budget. At
-  the cap a conflict escalates; an exact-head QA/review/ship pass and a clean
-  preview can open for review without another sync. Include the engine's cap
-  disclosure verbatim. It does not authorize merge.
+- On engine 6 only a merge conflict the checker confirms and hands back to the
+  author spends the three-request rebase budget, separate from ordinary
+  QA/review fixes. A clean base sync is requested whenever the head lags, also
+  at 3/3, in delivery and at the merge ask; it never spends the budget. A
+  reported head without the requested target is sent back on its own bound of
+  three, then escalates. At the cap a further conflict escalates. Engine-5 runs
+  in flight keep one shared budget for every request: at that cap an exact-head
+  QA/review/ship pass and a clean preview can open for review without another
+  rebase. Include the engine's cap disclosure verbatim. It does not authorize
+  merge.
 - After a rebase, engine 6 sends the head through the [rebase tiers](#rebase-tiers-engine-6):
   a deterministic checker decides which gates rerun. On engine 5, and on the
   full path, a rebase reruns classification and the whole judge group on a new
@@ -163,9 +166,13 @@ moved to the new head in the same run when the target advances: the delivery
 guard or the merge ask returns a sync request, the author's new head is
 recorded, and the tier decides the gates. A row-1 refresh with proven
 mandatory coverage returns straight to delivery with every verdict carried and
-attributed (without it, QA reruns for tests only); the isolated mandatory tests
-rerun on the exact new head, and the merge ask requires hosted CI to have
-passed on it. Nothing is carried to a head whose content changed.
+attributed (without it, QA reruns for tests only). A required security verdict
+recorded on the judged head carries with that head as its source; if the
+judged head lacks one (no complete passing set), the full path asks for a
+fresh security verdict on the new head. Receipts, delivery and hosted CI never
+carry: the isolated mandatory tests rerun on the exact new head, and the merge
+ask requires hosted CI to have passed on it. Nothing is carried to a head whose
+content changed.
 
 ## Merge ask (engine 6)
 
@@ -181,9 +188,9 @@ later plain read never reports a stored ask as ready; ask again first.
 - A head that does not contain the current target is stale: the ask is
   withheld, a non-executing merge preview runs, and the run returns to the same
   author with a sync request (conflict or clean refresh); only a conflict
-  spends the three-request budget. The author updates only its own `fm/`
-  branch, then the tiers, delivery guard and merge ask run again. At the cap
-  it escalates.
+  spends the three-request budget, and only a conflict at the cap escalates. A
+  clean refresh stays available at 3/3. The author updates only its own `fm/`
+  branch, then the tiers, delivery guard and merge ask run again.
 - Pending CI withholds the ask without moving the run. Failed CI returns
   the run to the implementer with a `CI-1` finding through the review-fix loop.
 - Other PRs are not refreshed until they are proposed. Nothing here merges;

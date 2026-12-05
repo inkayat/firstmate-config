@@ -1148,7 +1148,7 @@ fork_view as $fork
 | ($st.deterministic.request | if .step == $st.current then . else null end) as $rebase
 | (if $rebase != null then
       (if $rebase.counted == false then
-         "\n\nRequired base sync (reason: \($rebase.reason); a clean sync does not use the \($st.deterministic.maxRebases)-request conflict rebase budget, \($rebase.round) used): rebase your assigned branch at \($rebase.head) onto the exact target \($rebase.base), resolve conflicts without changing scope, and report the new head and rebase base."
+         "\n\nRequired base sync (reason: \($rebase.reason)\(if $rebase.reason == "incomplete" then ", the reported head did not contain the requested target" else "" end); it does not use the \($st.deterministic.maxRebases)-request conflict rebase budget, \($rebase.round) used): rebase your assigned branch at \($rebase.head) onto the exact target \($rebase.base), resolve conflicts without changing scope, and report the new head and rebase base."
        else
          "\n\nRequired rebase (\($rebase.round)/\($st.deterministic.maxRebases), reason: \($rebase.reason)): rebase your assigned branch at \($rebase.head) onto the exact target \($rebase.base), resolve conflicts without changing scope, and report the new head and rebase base." end)
       + (if $st.engine >= 6 then " If the branch is published, you may instead merge the exact target into it: a merge commit whose parents are \($rebase.head) and \($rebase.base), with nothing else, keeps its history and is recognized as Git's clean merge. Run the project tests on the new head and report them as evidence. Do not publish. A deterministic checker then compares the old and new change and decides which gates rerun; any doubt reruns them all."
