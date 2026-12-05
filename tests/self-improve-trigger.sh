@@ -372,6 +372,37 @@ has 'a finding raised to blocking again after a downgrade is a new case' "$OUT" 
 check 'the requeue names only the final-blocking new cases' \
   "$(jq -sr '[.[] | select(.outcome == "queued")] | last | .detail.newCases | join(",")' "$D/data/retro/misc.jsonl")" 'w5,w6'
 
+# --- 6d. running tasks: a finding counts for the retry rule only once its task completed after it,
+#         so its judge's adjudication (dropped or downgraded) is already recorded ---------------
+Y="$T/running"
+log "$Y" v1 "$(finding thin-run)" "$COMPLETE"
+log "$Y" v2 "$(finding thin-run)" "$COMPLETE"
+FM_HOME="$Y" run "$TRIG" v2
+report "$T/imp-v.md" 'status: done' '[PROP-1] class thin-run'
+FM_HOME="$Y" run "$LED" proposed thin-run --report "$(into "$Y" "$(attempt "$Y" thin-run)" "$T/imp-v.md")"
+FM_HOME="$Y" run "$LED" rejected thin-run --by captain --reason 'not now'
+check 'the running-task fixture is rejected' "$RC" 0
+VLATER=$(( $(date +%s) + 100 ))
+log "$Y" y2 "$(finding thin-run BLOCKER "$VLATER")"
+log "$Y" y3 "$(finding thin-run IMPORTANT "$VLATER")"
+log "$Y" z2 "$COMPLETE"
+FM_HOME="$Y" run "$TRIG" z2
+has 'blocking findings of tasks still running are not new cases yet' "$OUT" 'skipped: class thin-run rejected; 0 of 2 new cases since the rejection'
+log "$Y" y2 "$(jq -nc '{ts: 3, event: "dropped", id: "REV-1"}')" "$COMPLETE"
+log "$Y" y3 "$(finding thin-run OPTIONAL "$VLATER")" "$COMPLETE"
+FM_HOME="$Y" run "$TRIG" y3
+has 'a finding dropped or downgraded before its task completed never counted' "$OUT" '0 of 2 new cases since the rejection'
+log "$Y" y4 "$(finding thin-run BLOCKER "$VLATER")"
+log "$Y" y5 "$(finding thin-run BLOCKER "$VLATER")" "$COMPLETE"
+FM_HOME="$Y" run "$TRIG" y5
+has 'only the completed task counts while the other still runs' "$OUT" '1 of 2 new cases since the rejection'
+log "$Y" y4 "$COMPLETE"
+FM_HOME="$Y" run "$TRIG" y4
+has 'its completion counts the second case and requeues' "$OUT" 'queued: class thin-run'
+check 'the requeue names the two completed cases' \
+  "$(jq -sr '[.[] | select(.outcome == "queued")] | last | .detail.newCases | join(",")' "$Y/data/retro/misc.jsonl")" 'y4,y5'
+check 'nothing queued while the findings were provisional' "$(queued "$Y")" 2
+
 # --- 7. merged: a commit on the configuration checkout's origin default branch, after the
 #        proposal; a recurrence after the merge (its commit time) reopens it -------------------
 M="$T/merged"
@@ -472,6 +503,15 @@ log "$M" g6 "$(finding lost-update BLOCKER "$((CT + 1))")" "$(finding lost-updat
 FM_HOME="$M" run "$TRIG" g6
 has 'a downgraded finding after the merge does not reopen it' "$OUT" 'skipped: class lost-update merged; no new case since the merge'
 check 'a downgraded recurrence writes no ineffective mark' "$(rows "$M" ineffective)" 0
+# a recurrence in a task still running is not counted before that task completes
+log "$M" g7 "$(finding lost-update BLOCKER "$((CT + 1))")"
+log "$M" g8 "$COMPLETE"
+FM_HOME="$M" run "$TRIG" g8
+has 'a running recurrence does not reopen the merged pattern' "$OUT" 'skipped: class lost-update merged; no new case since the merge'
+check 'a running recurrence writes no ineffective mark' "$(rows "$M" ineffective)" 0
+log "$M" g7 "$(finding lost-update OPTIONAL "$((CT + 1))")" "$COMPLETE"
+FM_HOME="$M" run "$TRIG" g7
+has 'downgraded before its task completed, it never reopened it' "$OUT" 'skipped: class lost-update merged; no new case since the merge'
 # a recurrence after the merge commit but before the merge was recorded still counts
 log "$M" g4 "$(finding lost-update BLOCKER "$((CT + 1))")" "$COMPLETE"
 check 'the fixture records the merge after the recurrence' \
@@ -479,7 +519,7 @@ check 'the fixture records the merge after the recurrence' \
 FM_HOME="$M" run "$TRIG" g4
 check 'a recurrence after the merge exits 0' "$RC" 0
 has 'a recurrence after the merge requeues the pattern and marks the fix' "$OUT" \
-  'queued: class lost-update (tasks g1, g2, g4, g6); merged [PROP-2] marked: fix did not work'
+  'queued: class lost-update (tasks g1, g2, g4, g6, g7); merged [PROP-2] marked: fix did not work'
 check 'the merged proposal is marked ineffective' \
   "$(jq -r 'select(.outcome == "ineffective") | [.class, .detail.proposal, .detail.commit, (.detail.recurrence | join(","))] | join("|")' "$M/data/retro/misc.jsonl")" \
   "lost-update|PROP-2|$fix|g4"
