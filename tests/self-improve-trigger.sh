@@ -345,6 +345,33 @@ FM_HOME="$Q" run "$LED" rejected thin-check --by captain --reason 'refuted again
 check 'the Captain records a fresh refuted attempt' "$RC" 0
 has 'the Captain refutation is recorded' "$OUT" 'rejected: class thin-check [PROP-3] by captain'
 
+# --- 6c. superseded severity: a blocking finding its raising judge later downgraded (an accepted
+#         severity challenge) is no new case for the retry rule --------------------------------
+D="$T/downgraded"
+log "$D" w1 "$(finding thin-rule)" "$COMPLETE"
+log "$D" w2 "$(finding thin-rule)" "$COMPLETE"
+FM_HOME="$D" run "$TRIG" w2
+report "$T/imp-w.md" 'status: done' '[PROP-1] class thin-rule'
+FM_HOME="$D" run "$LED" proposed thin-rule --report "$(into "$D" "$(attempt "$D" thin-rule)" "$T/imp-w.md")"
+FM_HOME="$D" run "$LED" rejected thin-rule --by captain --reason 'not now'
+check 'the downgrade fixture is rejected' "$RC" 0
+WLATER=$(( $(date +%s) + 100 ))
+log "$D" w3 "$(finding thin-rule BLOCKER "$WLATER")" "$(finding thin-rule OPTIONAL "$WLATER")" "$COMPLETE"
+log "$D" w4 "$(finding thin-rule IMPORTANT "$WLATER")" "$(finding thin-rule OPTIONAL "$WLATER")" "$COMPLETE"
+FM_HOME="$D" run "$TRIG" w4
+has 'two findings their judge downgraded after a rejection do not requeue' "$OUT" 'skipped: class thin-rule rejected; 0 of 2 new cases since the rejection'
+# only the raising judge's later verdict supersedes: another judge's OPTIONAL under the same id does not
+other=$(finding thin-rule OPTIONAL "$WLATER" | jq -c '.caughtBy = "qa" | .role = "qa"')
+log "$D" w5 "$(finding thin-rule BLOCKER "$WLATER")" "$other" "$COMPLETE"
+FM_HOME="$D" run "$TRIG" w5
+has "another judge's lower severity does not supersede the raised one" "$OUT" '1 of 2 new cases since the rejection'
+# a judge that raises it to blocking again after the downgrade ends blocking: the case counts
+log "$D" w6 "$(finding thin-rule BLOCKER "$WLATER")" "$(finding thin-rule OPTIONAL "$WLATER")" "$(finding thin-rule BLOCKER "$WLATER")" "$COMPLETE"
+FM_HOME="$D" run "$TRIG" w6
+has 'a finding raised to blocking again after a downgrade is a new case' "$OUT" 'queued: class thin-rule'
+check 'the requeue names only the final-blocking new cases' \
+  "$(jq -sr '[.[] | select(.outcome == "queued")] | last | .detail.newCases | join(",")' "$D/data/retro/misc.jsonl")" 'w5,w6'
+
 # --- 7. merged: a commit on the configuration checkout's origin default branch, after the
 #        proposal; a recurrence after the merge (its commit time) reopens it -------------------
 M="$T/merged"
@@ -440,6 +467,11 @@ log "$M" g5 "$(finding lost-update BLOCKER "$((CT + 1))")" "$DROPPED" "$COMPLETE
 FM_HOME="$M" run "$TRIG" g5
 has 'a dropped finding after the merge does not reopen it' "$OUT" 'skipped: class lost-update merged; no new case since the merge'
 check 'a dropped recurrence writes no ineffective mark' "$(rows "$M" ineffective)" 0
+# a blocking finding its raising judge later downgraded is not a recurrence
+log "$M" g6 "$(finding lost-update BLOCKER "$((CT + 1))")" "$(finding lost-update OPTIONAL "$((CT + 1))")" "$COMPLETE"
+FM_HOME="$M" run "$TRIG" g6
+has 'a downgraded finding after the merge does not reopen it' "$OUT" 'skipped: class lost-update merged; no new case since the merge'
+check 'a downgraded recurrence writes no ineffective mark' "$(rows "$M" ineffective)" 0
 # a recurrence after the merge commit but before the merge was recorded still counts
 log "$M" g4 "$(finding lost-update BLOCKER "$((CT + 1))")" "$COMPLETE"
 check 'the fixture records the merge after the recurrence' \
@@ -447,7 +479,7 @@ check 'the fixture records the merge after the recurrence' \
 FM_HOME="$M" run "$TRIG" g4
 check 'a recurrence after the merge exits 0' "$RC" 0
 has 'a recurrence after the merge requeues the pattern and marks the fix' "$OUT" \
-  'queued: class lost-update (tasks g1, g2, g4); merged [PROP-2] marked: fix did not work'
+  'queued: class lost-update (tasks g1, g2, g4, g6); merged [PROP-2] marked: fix did not work'
 check 'the merged proposal is marked ineffective' \
   "$(jq -r 'select(.outcome == "ineffective") | [.class, .detail.proposal, .detail.commit, (.detail.recurrence | join(","))] | join("|")' "$M/data/retro/misc.jsonl")" \
   "lost-update|PROP-2|$fix|g4"

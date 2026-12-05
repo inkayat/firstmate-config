@@ -76,7 +76,9 @@ printf 'fm-self-improve-trigger: task %s complete; ran fm-retro propose --min-ca
 # record arrive on stdin, never as arguments: the logs only grow. Records are read in
 # fm-retro's order with its case key (a misc revert is revert-<commit>, or
 # revert-rec<read position> without a commit). A case is new after time t when its first
-# backing record is later than t. A row is `skip<TAB>message` or
+# backing record is later than t; for that, a finding counts only while its raising judge's last
+# rating of it (same task, id and judge) is BLOCKER or IMPORTANT: an accepted severity challenge
+# is a later finding at the lower severity. A row is `skip<TAB>message` or
 # `queue<TAB>class<TAB>tasks<TAB>new cases<TAB>merged proposal<TAB>merged commit<TAB>n` (- when none; n numbers the class's queue rows).
 rows=$(
   set -o pipefail
@@ -101,7 +103,10 @@ rows=$(
               or all($recs[]; (.event == "dropped" and .task == $f.task and .id == $f.id and ._i > $f._i) | not)))
         or .event == "revert");
     def backs($c; $t): any($recs[]; case($c) and key == $t);
-    def fresh($c; $t): [$recs[] | select(case($c)) | {k: key, late: ((.ts | type) == "number" and .ts > $t)}] as $cs
+    def final: . as $f | .event != "finding" or $f.id == null
+      or ([$recs[] | select(.event == "finding" and .task == $f.task and .id == $f.id and ._i >= $f._i
+            and (.caughtBy // .role) == ($f.caughtBy // $f.role))] | last | .severity | . == "BLOCKER" or . == "IMPORTANT");
+    def fresh($c; $t): [$recs[] | select(case($c) and final) | {k: key, late: ((.ts | type) == "number" and .ts > $t)}] as $cs
       | ([$cs[] | select(.late) | .k] - [$cs[] | select(.late | not) | .k]) | unique;
     def reopen: 2;
     def skip($m): "skip\t\($m)";

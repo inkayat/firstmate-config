@@ -495,7 +495,8 @@ repository nor branch. Dropped findings are not cases, as in `fm-retro`.
 A proposed pattern is not queued again; a rejected one only after two
 new cases since the rejection; a merged one as soon as it recurs after the
 merge commit's time, which marks
-the proposal `ineffective` (the fix did not work). An improver run that is
+the proposal `ineffective` (the fix did not work). A finding its raising judge
+later downgraded (an accepted severity challenge) is no new case or recurrence. An improver run that is
 interrupted, fails or names no proposal id records nothing, so the next
 completion evaluates the pattern again. An unreadable log or a malformed
 queue-log line stops both commands before any write. No scheduler runs them,
