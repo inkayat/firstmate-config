@@ -141,7 +141,7 @@ dir, requirement list, steps, `report` + `validate`), skip `acceptance-result`, 
 | requirement `FAIL`, `kind: explicit` | blocking finding (broken acceptance) |
 | requirement `FAIL`, `kind: implied` | important (non-blocking) finding, unless the caller treats it as acceptance |
 | requirement `BLOCKED` | a "what is missing / what unblocks it" item |
-| `observations` | optional / nit, or pre-existing when it predates the change |
+| `observations` | a real defect is a finding at the caller's own severity; a nit is optional; pre-existing when it predates the change |
 
 Keep finding ids stable across rounds by deriving them from requirement ids (`QA-R4`), so
 a re-run reports the same id as fixed or still failing. Put the evidence in the finding:

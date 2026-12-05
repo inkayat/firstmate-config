@@ -120,8 +120,10 @@ Work requirement by requirement. For each one:
 
 1. **Plan the shortest real user path** that would demonstrate the `check`, plus the
    variants the requirement itself implies (invalid input if it mentions validation,
-   reload/restart if it mentions saving, empty state if it mentions lists). Don't pad
-   with unrelated edge cases; that's qa-only's job.
+   reload/restart if it mentions saving, empty state if it mentions lists). Further
+   probing belongs to whoever owns it: when the role or workflow you run under asks for
+   boundary inputs or neighbouring behaviour, do them as it says; standalone, leave
+   open-ended bug hunting to qa-only.
 2. **Execute as steps.** One step = one user action + what you observed + evidence:
    - browser / macOS: take a screenshot *after* the action (and one before the first
      action of the requirement, so the starting state is visible). Then register it:
@@ -153,8 +155,9 @@ Work requirement by requirement. For each one:
      failure, missing credentials, permission not granted, budget expired). Say exactly
      what stopped you and what would unblock it. BLOCKED is never a quiet PASS.
 5. **Incidental bugs** you notice that are not part of any requirement go in
-   `observations` (one line + evidence). They do not change the verdict. The caller can
-   decide whether to run qa-only on them.
+   `observations` (one line + evidence). They do not change any requirement's verdict;
+   a calling role may still report a real defect among them as a finding at its own
+   severity. Standalone, the user can decide whether to run qa-only on them.
 
 Budget: `qa_accept.py status RUN_DIR` shows time left. When it runs out, untested
 requirements become `BLOCKED` with reason "budget expired".
