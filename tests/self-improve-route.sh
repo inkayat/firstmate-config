@@ -135,6 +135,7 @@ check '2: every block proposal has exactly one decision' "$(o '[.decisions[].id]
 check '2: an unprotected, challenged proposal opens a workflow task' "$(dec PROP-1 '[.action, .workflow, .delivery] | join(" ")')" 'open build-test-review direct-pr'
 has '2: ... whose brief carries the change' "$(dec PROP-1 .brief)" 'Add a line to README.md, docs/new.md for c-open.'
 has '2: ... and stops at the PR' "$(dec PROP-1 .brief)" 'never merge'
+has '2: ... titled with the proposal, so its squash commit binds the ledger merge' "$(dec PROP-1 .brief)" 'Title the PR "[PROP-1] class c-open"'
 check '2: ... with a stable self-improvement task id' "$(dec PROP-1 .task | grep -cE '^si-[0-9a-f]{12}$')" 1
 check '2: a protected scope stays a report' "$(dec PROP-2 '[.action, .classification] | join(" ")')" 'report protected'
 check '2: ... naming only the protected path' "$(dec PROP-2 '.protected_paths | join(",")')" bin/fm-workflow

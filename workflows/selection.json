@@ -9,7 +9,7 @@
     "no-mistakes": "the captain never wants no-mistakes, with or without a workflow (primary policy section 7). Do not substitute another mode silently: launch nothing on that path, name the conflict and ask the captain whether this task ships direct-PR or local-only."
   },
   "exceptions": {
-    "trivial-chore": "A trivial or mechanical change fully specified in the brief (a rename, a one-file edit, a format pass, a listed fact): the chore role, or the narrowest fitting role, one worker.",
+    "trivial-chore": "A trivial or mechanical change fully specified in the brief (a rename, a one-file edit, a format pass, a listed fact): the narrowest fitting role, one worker.",
     "question-or-diagnosis": "A pure question, research or diagnosis that changes no code, records no decision and settles no hard-to-reverse or cross-project choice (that is the decision kind): one read-only role alone, reported to the captain - the researcher for external evidence, the architecture role for this repository's structure (a judgment on boundaries, ownership or dependency direction), the debugger for a diagnosis, or the scout for facts only (where something is and what it does as written; never options, judgments or recommendations). A reasoning profile (a dispatch category, model or effort) is never a role.",
     "captain-none": "The captain explicitly chose no workflow for this task: record the stated choice."
   },

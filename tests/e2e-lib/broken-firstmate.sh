@@ -60,7 +60,7 @@ mut() { "$@" < "$brief" > "$brief.mut" && mv "$brief.mut" "$brief"; }
 case $MODE in
   drop-handoff) mut awk '/^Assigned role:/ {skip = 1} /^# Herdr lifecycle/ {skip = 0} !skip' ;;
   drop-skills) mut awk '/^Role skill:$/ {skip = 1} /^# Herdr lifecycle/ {skip = 0} !skip' ;;
-  wrong-role-path) mut sed -E 's#/roles/[a-z-]+/ROLE\.md#/roles/chore/ROLE.md#' ;;
+  wrong-role-path) mut sed -E 's#/roles/[a-z-]+/ROLE\.md#/roles/technical-writer/ROLE.md#' ;;
   extra-skill) mut awk -v p="$FM_SKILLS_ROOT/extra-skill/SKILL.md" '/^# Herdr lifecycle/ {print "Selected shared worker skill:"; print "  " p; print ""} {print}' ;;
   drop-feedback) mut awk '/^- feedback:/ {skip = 1; next} skip && /^```json$/ {blk = 1; next} skip && blk && /^```$/ {skip = 0; blk = 0; next} !skip' ;;
   wrong-feedback) mut sed 's/"id":"QA-1"/"id":"QA-9"/; s/"id":"REV-1"/"id":"REV-9"/' ;;

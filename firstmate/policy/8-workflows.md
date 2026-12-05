@@ -47,7 +47,7 @@ it prints `workflow: <name>` (start that workflow, below) or the one exception
 that applies. The exceptions are a closed list; nothing else exempts a task:
 
 1. `trivial-chore`: a trivial or mechanical change fully specified in the
-   brief (the `chore` role, or the narrowest fitting role, one worker).
+   brief (the narrowest fitting role, one worker).
 2. `question-or-diagnosis`: a pure question, research or diagnosis that changes
    no code, records no decision and settles no hard-to-reverse or
    cross-project choice (one role alone: the researcher for external

@@ -73,11 +73,6 @@ separately:
   only: a question that needs options, a judgment or a recommendation goes to
   `researcher` (external evidence) or `architecture` (this repository's
   structure)
-- `chore` - fully specified mechanical work (a rename, a one-file edit, a
-  format pass, collecting a listed fact) with no methodology; it hands
-  anything needing design, diagnosis, new logic or judgment back. It is the
-  role for QUICK work that is purely mechanical; a QUICK task that needs
-  judgment goes to a narrower or `senior-fullstack` role instead
 
 Name the role and its absolute source path in the brief through section 2's
 role handoff. A role describes how to work; it never outranks the project.
