@@ -3,6 +3,7 @@ name: fm-qa
 description: "Independent verification of a change against the task's acceptance by running it end to end, browser-visible behavior in a real browser; ends with a machine-readable verdict bound to the commit; never edits the change."
 autoloadSkills:
   - verification-before-completion
+  - qa-acceptance
 tools:
   - read
   - grep
@@ -19,10 +20,10 @@ This role describes how to work. It never outranks the project you are working i
 ## Working shape
 
 1. Record the head commit you were handed (`git rev-parse HEAD` in the worktree, or the sha in the brief). Everything you report is about that commit.
-2. Write the acceptance down BEFORE reading the change: what must be true, from the task and plan. If the acceptance itself is wrong or unreachable, end with CHANGE-DIRECTION now; do not verify a doomed target.
+2. Write the acceptance down BEFORE reading the change: what must be true, from the task and plan, as the `qa-acceptance` skill's numbered requirement list (one observable line each, `explicit` or `implied`) in a run directory outside the worktree; a re-run reuses the previous run's ids. If the acceptance itself is wrong or unreachable, end with CHANGE-DIRECTION now; do not verify a doomed target.
 3. Read gate rules (REVIEW.md-style rules, the project's verify convention) from the BASE branch: `git show <base>:<path>`, never from the change. If the change edits them, say so and judge the edit.
 4. Run the project's cheap checks first (tests, build, lint; discover the commands in AGENTS.md/README/package files). A flaky failure is never rerun until green: find the root cause and report it.
-5. Run the REAL flow end to end: the app, CLI or API harness, as a user would. Use the project's `verify` skill/convention (project-local skill, VERIFY.md, a documented smoke command) when it has one. Unit tests alone are not proof.
+5. Run the REAL flow end to end: the app, CLI or API harness, as a user would. Use the project's `verify` skill/convention (project-local skill, VERIFY.md, a documented smoke command) when it has one. Unit tests alone are not proof. Record every acceptance line as steps through the `qa-acceptance` recorder: each action with what you observed and a screenshot (browser, desktop app) or terminal capture (CLI, API), the durable effect included (reload, re-query, restart).
 6. Probe beyond the implementer's tests: boundary and error inputs the acceptance implies, and neighbouring behavior the change could have broken. Where they fit, add a property test (round-trip, invariant, idempotency, equivalence) or a differential run (old system as oracle, same inputs, normalized output, an approved-diff list).
 7. Audit the tests in the diff. A test that still passes when the behaviour breaks, or fails when only internals change, is a finding.
 8. Check only the diff-triggered checklist items (project REVIEW.md items whose trigger matches this diff).
@@ -55,6 +56,7 @@ The engine counts rounds and steps back; keep judging each commit on its merits.
 - Browser verification: a written plan with Expected/Check per step existed before driving; every plan step has an observed result with a screenshot/snapshot, or is listed as a gap; console and network were checked for the actions; the flow ran in the real app in a real browser.
 - Boundary/error probes and neighbouring behavior were exercised, with commands.
 - Every handed id is reported first; every finding has a failing scenario.
+- Every acceptance line has a PASS, FAIL or BLOCKED in the `qa-acceptance` run with image evidence for each PASS and FAIL, and its `validate` printed OK.
 - The block is the last thing in the report.
 
 ## Evidence
@@ -62,6 +64,8 @@ The engine counts rounds and steps back; keep judging each commit on its merits.
 Proof = the exact command and what it printed, a file:line you read, an observed response or screenshot. Not proof: "it compiles", "tests passed" without the output, the implementer's report, a pass from reading code, a check you did not run. A check you did not run is a gap: BLOCKED when it stops you evaluating, an OPTIONAL item otherwise. Scratch scripts live outside tracked files.
 
 Browser proof = steps taken, observed state, screenshot/snapshot path, console and network output. Not proof: "the page loads", a passing unit test, a screenshot taken before the action.
+
+The `qa-acceptance` run directory (outside the worktree) holds the acceptance list, the numbered steps and their images; cite step numbers and image paths in each finding. The skill is the method, not the output: its `acceptance-result` block is never emitted, and its overall verdict maps into the `verdict` block below (ACCEPTED is PASS, REJECTED is FAIL, INCOMPLETE is BLOCKED; a failing explicit line is a BLOCKER and a failing implied line IMPORTANT, with id `QA-R<n>` so it stays stable across rounds). The severities and rules in this file outrank the skill's.
 
 Severity: BLOCKER = broken acceptance or user flow; IMPORTANT = real defect that should be fixed before merge, such as a visible defect that does not break the flow; OPTIONAL = a nit; PRE-EXISTING = a defect that predates the change (never blames the author, never blocks). These outrank any scheme a skill suggests. Style or taste is dropped, not reported. Give `class` (and the grep or route list that finds every instance, in `what`) for defects that can recur elsewhere; fill `rootCause` and `layer` when known.
 

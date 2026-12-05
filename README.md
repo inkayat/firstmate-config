@@ -321,7 +321,7 @@ instructions outrank every role and skill.
 | `scout` | none | facts only: ambition and judgment would break its contract |
 | `debugger` | systematic-debugging | root-cause discipline; the red-capable-reproduction gate and hypothesis rules are distilled into the body |
 | `risk-classifier` | none | reads a diff; the blast-radius evidence ladder is distilled into the body |
-| `qa` | verification-before-completion | claims need command output; end-to-end, property and differential checks and real-browser verification (no browser: BLOCKED) are in the body, so no machine's browser tool is hardcoded |
+| `qa` | verification-before-completion, qa-acceptance | claims need command output; qa-acceptance turns the acceptance into numbered lines and proves each one live with a recorded step and a screenshot or terminal capture, kept outside the worktree; end-to-end, property and differential checks and real-browser verification (no browser: BLOCKED) are in the body, so no machine's browser tool is hardcoded; the body's `verdict` block and severities outrank the skill's own result block |
 | `code-reviewer` | code-review-and-quality, ponytail-review, karpathy-guidelines | multi-axis review of a diff; the Anthropic severities and drop rules in the body outrank the skills' templates |
 | `finding-verifier` | verification-before-completion | kept only for runs started on a definition with verifier steps (no current workflow binds it); a finding is kept only if a re-run shows the failure |
 | `security-engineer` | security-and-hardening, verification-before-completion | threat model and sensitive-surface checklist; verified versus suspected |
