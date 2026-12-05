@@ -247,4 +247,16 @@ check 'no role calls a role that verifies, reviews or classifies' "$(verifier_ca
 jq '.roles.planner.spawns += ["qa"]' "$FIX_SRC/roles/manifest.json" > "$T/manifest-calls-qa.json"
 check '... and a role that would call one is named' "$(verifier_calls "$T/manifest-calls-qa.json")" 'planner -> qa'
 
+# --- 8. qa-acceptance: validate refuses a report.md that predates the last verdict change ------
+QA_PY="$FIX_SRC/skills/qa-acceptance/scripts/qa_accept.py"
+QA_RUN=$(python3 "$QA_PY" init --task t --out "$T/qa-out" | sed 's/^RUN_DIR=//')
+printf '[{"id":"R1","statement":"s","check":"c","surface":"cli","source":"x"}]' | python3 "$QA_PY" reqs "$QA_RUN" >/dev/null
+python3 "$QA_PY" run "$QA_RUN" --req R1 --action a --observed o -- echo hi >/dev/null
+python3 "$QA_PY" verdict "$QA_RUN" --req R1 --verdict PASS >/dev/null
+python3 "$QA_PY" report "$QA_RUN" >/dev/null
+has 'qa-acceptance: validate accepts a fresh report' "$(python3 "$QA_PY" validate "$QA_RUN" 2>&1)" 'OK verdict=ACCEPTED'
+sleep 1
+python3 "$QA_PY" verdict "$QA_RUN" --req R1 --verdict BLOCKED --reason r >/dev/null
+has 'qa-acceptance: validate rejects a report older than the verdict' "$(python3 "$QA_PY" validate "$QA_RUN" 2>&1 || true)" "report.md is older than verdict.json"
+
 finish

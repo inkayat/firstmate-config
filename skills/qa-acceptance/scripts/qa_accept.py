@@ -494,8 +494,11 @@ def cmd_validate(a):
     recompute(v)
     if stated != v["verdict"]:
         errs.append(f"overall verdict {stated!r} does not match requirements (should be {v['verdict']!r}); run 'report' to recompute")
-    if not os.path.exists(os.path.join(a.run_dir, "report.md")):
+    rpath = os.path.join(a.run_dir, "report.md")
+    if not os.path.exists(rpath):
         errs.append("report.md missing; run 'report'")
+    elif os.path.getmtime(rpath) < max(os.path.getmtime(vpath), os.path.getmtime(os.path.join(a.run_dir, "steps.jsonl"))):
+        errs.append("report.md is older than verdict.json or steps.jsonl; run 'report' again")
     for w in warns:
         print("WARN:", w)
     for e in errs:

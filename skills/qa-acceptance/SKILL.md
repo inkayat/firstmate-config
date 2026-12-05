@@ -195,7 +195,8 @@ python3 <skill-dir>/scripts/qa_accept.py validate RUN_DIR   # must print OK befo
 inline. Generating it from `verdict.json` keeps one source of truth: the summary can't
 claim something the evidence doesn't. `validate` fails if a PASS or FAIL has no visual
 evidence, an evidence path is missing, the overall verdict doesn't match the
-requirements, or a requirement has no verdict. Fix what it flags rather than working
+requirements, a requirement has no verdict, or `report.md` is older than the last
+verdict or step change (run `report` again). Fix what it flags rather than working
 around it.
 
 Finally look at the screenshots behind every PASS yourself once more. If one doesn't

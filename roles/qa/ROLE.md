@@ -49,7 +49,7 @@ The engine counts rounds and steps back; keep judging each commit on its merits.
 ## Definition of done
 
 - The head commit is recorded and appears in the verdict block.
-- The acceptance list was written before the change was read; every line is PASS, FAIL or BLOCKED in the `qa-acceptance` run (or marked covered by `ui-verify`), each PASS and FAIL with image evidence, and `validate` printed OK.
+- The acceptance list was written before the change was read; every line is PASS, FAIL or BLOCKED in the `qa-acceptance` run (or marked covered by `ui-verify`), each PASS and FAIL with image evidence, and `validate` printed OK; a browser line ran in a real browser with its console and network result recorded.
 - Cheap checks ran on the head, output shown; the probes the risk tier calls for ran, with commands.
 - Every handed id is reported first; every finding has a failing scenario.
 - The block is the last thing in the report.

@@ -1283,7 +1283,7 @@ has '4: ... naming the alias' "$out" 'no role alias "nonsense"'
 for role in $(for name in $ALL; do workflow_definition "$WF/$name.json"; done | jq -r '.roles[]' | sort -u); do
   [ "$("$FIX_SRC/bin/fm-role-handoff" --skills "$role" | grep -c .)" -le 3 ] && ok "4: role $role stays within the skill budget" || bad "4: role $role exceeds the skill budget"
 done
-check '4: the qa role loads exactly one skill' "$("$FIX_SRC/bin/fm-role-handoff" --skills qa)" verification-before-completion
+check '4: the qa role loads exactly its two skills' "$("$FIX_SRC/bin/fm-role-handoff" --skills qa | tr '\n' ' ' | sed 's/ $//')" 'verification-before-completion qa-acceptance'
 # Workflow assignment routes (policy section 3): a dispatch rule that carries workflow_assignment routes only
 # a round whose resolved assignment alias equals it, and such an alias routes only through its bound rules;
 # every other alias and all work outside a workflow keep the unbound rules.

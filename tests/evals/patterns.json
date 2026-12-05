@@ -289,7 +289,7 @@
         {
           "kind": "role",
           "role": "qa",
-          "regex": "None exists: end BLOCKED"
+          "regex": "None: BLOCKED naming what is missing, never a pass from reading code"
         }
       ]
     },
