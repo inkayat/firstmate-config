@@ -31,7 +31,8 @@ which has neither. Six workflows exist;
 - Workflow `ui-build-verify-review`: a browser-visible change gets QA and then a
   real-browser verification with screenshot evidence before the review.
 - Workflow `research-decide`: research from primary sources, options with one
-  recommendation, a challenge, a recorded decision; changes no code.
+  recommendation, a challenge, a recorded decision; changes no code. For a
+  hard-to-reverse or cross-project choice the human makes the final decision.
 
 ### Forcing
 
@@ -48,8 +49,10 @@ that applies. The exceptions are a closed list; nothing else exempts a task:
 1. `trivial-chore`: a trivial or mechanical change fully specified in the
    brief (the `chore` role, or the narrowest fitting role, one worker).
 2. `question-or-diagnosis`: a pure question, research or diagnosis that changes
-   no code and records no decision (the researcher, scout, debugger or
-   architecture role alone).
+   no code, records no decision and settles no hard-to-reverse or
+   cross-project choice (one role alone: the researcher for external
+   evidence, the architecture role for this repository's structure, the
+   debugger for a diagnosis, or the scout for facts only).
 3. `captain-none`: the captain explicitly chose no workflow for this task
    (`bin/fm-workflow select <kind> --none "<the stated choice>"`).
 
@@ -84,8 +87,17 @@ Pick the kind by what the task is: new or changed behavior with a clear
 requirement (`feature`), with an ambiguous or oversized one
 (`feature-unclear`), a reported defect (`bugfix`), a restructuring that must not
 change behavior (`refactor`), a browser-visible change (`ui`), research that
-must end in a recorded decision (`decision`). A pure question or diagnosis
-(`question`) and trivial work (`trivial`) run no workflow. An explicit captain
+must end in a recorded decision, and every hard-to-reverse or cross-project
+choice even when nobody asked for a record (`decision`). Hard to reverse: a
+migration, a public contract, a dependency or vendor commitment; cross-project:
+a choice that binds more than one project. Its final decision is the human's,
+never the Captain's: `research-decide` records only the captain's stated
+choice. When the task also needs code, split it in sequence: the choice runs
+`research-decide` first, and the code that carries it out is a separate, later
+task under its own code kind, launched only after the captain's decision is
+recorded and handed to its brief; a code workflow never makes the choice
+itself. A pure question or diagnosis (`question`) and trivial work
+(`trivial`) run no workflow. An explicit captain
 choice of workflow, or of none, always wins. Section 7's no-reviewer default
 applies to everything that runs no workflow.
 

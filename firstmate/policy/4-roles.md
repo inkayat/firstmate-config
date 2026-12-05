@@ -16,7 +16,9 @@ role files, the workflows and the call-graph rule of section 6.
 Core roles:
 
 - `senior-fullstack` - ordinary delivery work; mixed/no-specialist fallback
-- `architecture` - structural decisions, not implementation ownership
+- `architecture` - structural decisions, including any judgment on this
+  repository's structure (boundaries, ownership, dependency direction), not
+  implementation ownership
 - `tenth-man` - deliberate adversarial challenge of a plan, design, finding or
   completion claim; risk-triggered or explicitly requested, never routine
   outside a workflow that binds it as a standing step (`research-decide`)
@@ -57,7 +59,8 @@ dispatch category:
   the delivery package (verification stamp, risk, rollback); never pushes or
   merges
 - `researcher` - answers a question from high-trust primary sources with cited
-  findings and confidence; distinct from `scout` (facts about this codebase)
+  findings and confidence: the role for external evidence; distinct from
+  `scout` (facts about this codebase)
 - `improver` - turns recorded failure patterns into proposed role, rule or
   skill changes through a PR; never self-applies (section 8, self-improvement)
 
@@ -66,7 +69,10 @@ these is how a task gets no skill; the Captain never decides "no skill"
 separately:
 
 - `scout` - read-only fact gathering over a codebase or a handed PR, reported
-  with evidence and limits; never reviews, judges, or changes anything
+  with evidence and limits; never reviews, judges, or changes anything. Facts
+  only: a question that needs options, a judgment or a recommendation goes to
+  `researcher` (external evidence) or `architecture` (this repository's
+  structure)
 - `chore` - fully specified mechanical work (a rename, a one-file edit, a
   format pass, collecting a listed fact) with no methodology; it hands
   anything needing design, diagnosis, new logic or judgment back. It is the

@@ -61,6 +61,12 @@ explicit compatible task role; never ask "specialist or normal?" Use
 task-specific reason in the brief. Do not split a coherent task merely to
 use specialists. Category and rule are still chosen first, from the task's
 semantics; choosing a specialist role never changes them.
+A reasoning profile (a dispatch category, model or effort) is never a role:
+a hard, high-stakes or decision-heavy question raises the route, never the
+role. External evidence goes to `researcher`, a judgment on this
+repository's structure is ARCHITECTURE work for `architecture`, and `scout`
+gathers facts only; a hard-to-reverse or cross-project choice runs
+`research-decide` (section 8).
 
 **Scout or ship is chosen per task, not per category.** EXPLORE, RESEARCH,
 REVIEW, ARCHITECTURE, and TENTH-MAN are commonly read-only and commonly run
