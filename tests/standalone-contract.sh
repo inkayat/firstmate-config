@@ -46,6 +46,7 @@ check 'bot receipt preserved' "$(cat "$FMHOME/data/bots/receipt")" 'private rece
 check 'existing hook is not administered' "$(cat "$FMHOME/state/bots.check.sh")" 'private hook'
 check 'Pi package settings are no longer managed' "$(cat "$HOME/.pi/agent/settings.json")" '{"packages":["private-package"]}'
 check 'retired launcher link is not removed' "$(readlink "$HOME/.local/bin/ponytail-update")" "$T/foreign-bots"
+has 'a broken launcher link it cannot prove it made is reported' "$(cat "$T/reinstall.out")" 'ponytail-update is a broken link'
 out=$("$HOME/.local/bin/fm" tlw 2>&1); status=$?
 check 'retired tlw command refused' "$status" 1
 

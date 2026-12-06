@@ -47,8 +47,9 @@
 # FM_FORK_ORIGIN_IS_PROJECT (true only when that directory is itself a Git
 # project) so the captain can use it as a default-project HINT for one task
 # instead of guessing or re-deriving Git-ness itself - never as a binding.
-# firstmate/primary-policy.md "Which project" owns the full precedence this
-# hint sits inside; nothing here resolves a project on the captain's behalf.
+# Official FirstMate's own AGENTS.md owns project resolution and the full
+# precedence this hint sits inside; nothing here resolves a project on the
+# captain's behalf.
 #
 # Usage:
 #   fm                    launch the Captain on Pi
@@ -82,8 +83,14 @@
 set -u
 
 ENV_FILE="${FM_CONFIG_ENV:-$HOME/.config/firstmate-config/env}"
+# Choices made on the command line (FM_RETRO_SCAN=off fm update) win over the
+# recorded ones, as they do for install.sh, which records them.
+caller_alter=${ALTER_ROOT-} caller_scan=${FM_RETRO_SCAN-} caller_model=${FM_RETRO_MODEL-}
 # shellcheck source=/dev/null
 [ ! -f "$ENV_FILE" ] || . "$ENV_FILE"
+[ -z "$caller_alter" ] || export ALTER_ROOT="$caller_alter"
+[ -z "$caller_scan" ] || export FM_RETRO_SCAN="$caller_scan"
+[ -z "$caller_model" ] || export FM_RETRO_MODEL="$caller_model"
 
 self=${BASH_SOURCE[0]}
 while [ -L "$self" ]; do
@@ -100,8 +107,8 @@ FM_HOME="${FM_HOME:-$HOME/.firstmate}"
 PI_BIN="${FM_PI_BIN:-pi}"
 EXT_MODE="${FM_PI_EXTENSIONS:-auto}"
 ORIGIN_CWD=$PWD
-# The launch directory is only ever a default-project HINT (primary-policy.md
-# "Which project"), and only when it is itself a Git project. Computed once,
+# The launch directory is only ever a default-project HINT (FirstMate's own
+# project resolution), and only when it is itself a Git project. Computed once,
 # cheaply, with the one tool this launcher already requires, so the captain
 # never has to shell out to re-derive it per task.
 ORIGIN_IS_PROJECT=false
