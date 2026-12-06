@@ -172,6 +172,7 @@ make_alter() {
 root=$(cd "$(dirname "$0")" && pwd -P)
 printf 'alter-install %s\n' "${1:-reconcile}" >> "$HOME/alter-calls.log"
 link="$HOME/.agents/skills/alter"
+if [ "${1:-}" = --uninstall ]; then rm -f "$link"; printf 'uninstall: done\n'; exit 0; fi
 if [ "${1:-}" = --verify ]; then
   [ -L "$link" ] && { printf 'verify: 0 drift item(s), 0 failure(s)\n'; exit 0; }
   printf '  DRIFT   link %s\nverify: 1 drift item(s), 0 failure(s)\n' "$link"; exit 1

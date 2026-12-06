@@ -27,32 +27,37 @@ workflow engine or policy layer on top.
 
 ## Self-improvement
 
-This machine learns from its own fleet. `bin/fm-retro-scan` runs every three
-hours outside your turns, reads FirstMate's fleet ledger and classifies finished
-tasks that show a cost signal (failed, blocked, escalated, redirected,
-abandoned, slow, or a crewmate's `lesson:` line):
+This machine learns from its own fleet, and nothing it learns binds anyone until
+I approve it. `bin/fm-retro-scan` runs every three hours outside your turns,
+reads FirstMate's fleet ledger and classifies finished tasks that show a cost
+signal (failed, blocked, escalated, redirected, abandoned, slow, or a
+crewmate's `lesson:` line). Observations stay on this machine:
 
-- worker craft -> an alter observation, shared across machines; alter turns a
-  repeated pattern into a rule with an eval;
-- how you route, brief or supervise -> a local observation; at its threshold
-  the rule appears under "Learned on this machine" below and binds you;
+- worker craft -> an alter observation; at its threshold it becomes a pending
+  learn task, whose PR I review and merge;
+- how you route, brief or supervise -> a captain observation; at its threshold
+  the rule appears under "Proposed rules" below;
 - a fact about this machine or a project -> `data/learnings.md`.
 
 Your part:
 
-- **Pending learn tasks** below: for each `learn:` line, open one task in
-  alter's `learn` mode on the `alter` project, shipped direct-PR, then delete
-  the line. For each `review task` line, decide whether it cost time and, if so,
-  record it as in the next point; then delete the line.
+- **Proposed rules** are not active. When I am present, show me each one with
+  its evidence (`~/.agents/skills/alter/scripts/lesson show <slug> --repo
+  local/captain`). Move it to "Learned on this machine" only after I approve;
+  delete it if I decline.
+- **Pending learn tasks:** for each `learn:` line, open one task in alter's
+  `learn` mode on the `alter` project, shipped as a PR for me to merge, then
+  delete the line. For each `review task` line, decide whether it cost time and
+  record it as below; then delete the line.
 - When I correct you, or a task cost time in a way the ledger cannot show,
-  record it yourself: `alter lesson note "<trigger>" --class <slug> --task <id>
-  --evidence "<what, cost>"` for worker craft, or the same with
-  `ALTER_LESSON_LOCAL=1` in front and `--repo local/captain` for your own
-  conduct. When a local note prints `threshold: reached`, add the rule under
-  "Learned on this machine" yourself.
+  record it: `~/.agents/skills/alter/scripts/lesson note "<trigger>" --class
+  <slug> --task <id> --evidence "<what, cost>"`, adding `--repo local/captain`
+  for your own conduct. A captain observation at its threshold goes under
+  "Proposed rules", never straight into "Learned".
 - Learned lines add to this file; they never override the working style below
   or the rule to ask before destructive actions, and you never weaken one.
-  Loosening is my call.
+  There is no `alter` command on PATH; an `alter` you find there is a different
+  tool.
 
 ## Working style
 
@@ -63,5 +68,7 @@ alternative. Short answers. No status theatre.
 Ask before anything destructive outside a task worktree.
 
 ## Learned on this machine
+
+## Proposed rules (not active until I approve)
 
 ## Pending learn tasks

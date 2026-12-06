@@ -49,7 +49,7 @@ check 'dry run writes nothing' "$([ -e "$FM_HOME/state/retro-scan.seen" ] && ech
 
 # --- no model: candidates go to the Captain ------------------------------------------
 PATH_NOMODEL="$PATH"
-out=$(FM_RETRO_MODEL_CMD= ALTER_ROOT=none PATH="$PATH_NOMODEL" "$SCAN" 2>&1); status=$?
+out=$(FM_RETRO_MODEL_CMD='' ALTER_ROOT=none PATH="$PATH_NOMODEL" "$SCAN" 2>&1); status=$?
 check 'scan without a model succeeds' "$status" 0
 cap=$(cat "$FM_HOME/data/captain.md")
 has 'without a model, candidates are listed for the Captain' "$cap" 'review task `wtask`'
@@ -72,25 +72,32 @@ case $p in
   *) echo 'no idea' ;;
 esac
 SH
-cat > "$T/stubs/alter" <<'SH'
+export ALTER_ROOT="$T/alter-checkout"
+mkdir -p "$ALTER_ROOT/bin"
+# Another tool that happens to be called alter, on PATH: it must never run.
+printf '#!/bin/sh\necho "$*" >> "$HOME/codex-alter.log"\n' > "$T/stubs/alter" && chmod +x "$T/stubs/alter"
+cat > "$ALTER_ROOT/bin/alter" <<'SH'
 #!/usr/bin/env bash
-printf '%s|%s\n' "${ALTER_LESSON_LOCAL:-shared}" "$*" >> "$HOME/alter.log"
+printf '%s\n' "$*" >> "$HOME/alter.log"
 case "$*" in
   'lesson list'*) exit 0 ;;
   *'--class stale-fixture'*|*'--class wrong-repo-brief'*) echo 'threshold: reached - ask' ;;
   *) echo 'threshold: not yet (1/2)' ;;
 esac
 SH
-chmod +x "$T/stubs/model" "$T/stubs/alter"
+chmod +x "$T/stubs/model" "$ALTER_ROOT/bin/alter"
 out=$(FM_RETRO_MODEL_CMD="$T/stubs/model" "$SCAN" 2>&1); status=$?
 check 'scan with a model succeeds' "$status" 0
 alog=$(cat "$HOME/alter.log")
-has 'worker lesson goes to the shared alter store' "$alog" 'shared|lesson note tests use fixtures older than the schema --class stale-fixture --task wtask'
-has 'captain lesson goes to the local captain store' "$alog" '1|lesson note brief names a repo by guess --repo local/captain --class wrong-repo-brief --task ctask'
+has 'worker lesson goes to the alter store, called by path' "$alog" 'lesson note tests use fixtures older than the schema --class stale-fixture --task wtask'
+lacks 'the worker lesson is never shared' "$alog" '--shared'
+has 'captain lesson goes to the local captain namespace' "$alog" 'lesson note brief names a repo by guess --repo local/captain --class wrong-repo-brief --task ctask'
+check 'an alter on PATH (another tool) is never run' "$(cat "$HOME/codex-alter.log" 2>/dev/null)" ''
 cap=$(cat "$FM_HOME/data/captain.md")
 has 'a worker lesson at threshold queues an alter learn task' "$cap" '- learn: `stale-fixture` (alter)'
-has 'a captain lesson at threshold becomes a local rule' "$cap" 'Resolve the project path before writing a brief; never guess it. (`wrong-repo-brief`,'
-has 'local rules live under their own heading' "$cap" '## Learned on this machine'
+has 'a captain lesson at threshold becomes a proposed rule' "$cap" 'Resolve the project path before writing a brief; never guess it. (`wrong-repo-brief`,'
+has 'proposed rules live under their own heading' "$cap" '## Proposed rules (not active until I approve)'
+lacks 'nothing is learned without approval' "$cap" '## Learned on this machine'
 has 'facts go to learnings.md' "$(cat "$FM_HOME/data/learnings.md")" 'project p CI takes 10h on macOS runners (task ftask)'
 : > "$FM_HOME/state/retro-scan.seen"
 FM_RETRO_MODEL_CMD="$T/stubs/model" "$SCAN" >/dev/null 2>&1

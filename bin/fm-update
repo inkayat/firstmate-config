@@ -188,7 +188,11 @@ fi
 # --- 1c. alter, only when installed; the same guards as firstmate-config --------
 
 alter_present=no
-if [ -x "$ALTER_ROOT/install.sh" ]; then
+if [ "$ALTER_ROOT" != none ] && [ ! -x "$ALTER_ROOT/install.sh" ] && { [ -e "$ALTER_ROOT" ] || [ -L "$ALTER_ROOT" ]; }; then
+  # install.sh would refuse it after FirstMate and firstmate-config already moved.
+  alter_refuse 'exists but is not an alter checkout; move it, point ALTER_ROOT elsewhere, or set ALTER_ROOT=none'
+fi
+if [ "$ALTER_ROOT" != none ] && [ -x "$ALTER_ROOT/install.sh" ]; then
   alter_present=yes
   top=$(git_a rev-parse --show-toplevel 2>/dev/null) || alter_refuse 'not a Git checkout'
   [ "$(cd "$top" && pwd -P)" = "$(cd "$ALTER_ROOT" && pwd -P)" ] || alter_refuse "inside $top, not the root of a checkout"

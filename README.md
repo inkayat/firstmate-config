@@ -37,7 +37,7 @@ cd firstmate-config
 [`install.sh`](install.sh) creates the operational home, records the backend
 in `~/.config/firstmate-config/env` and `$FM_HOME/config/backend`, links the
 routing profile, clones alter into `ALTER_ROOT` if it is missing and runs its
-installer (`ALTER_ROOT=none` opts a machine out), and installs the `fm` link
+installer, and installs the `fm` link
 under `~/.local/bin`. Add that directory to `PATH`. Installation requires this
 directory to be the Git root; a nested dotfiles copy is refused before machine
 state is touched.
@@ -173,9 +173,13 @@ cleaned up without a merge, slower than `FM_RETRO_SLOW_HOURS`, or a crewmate's
 
 | Lesson | Recorded as | Becomes |
 | --- | --- | --- |
-| worker craft | an alter observation (GitHub issue, shared) | an alter rule with an eval, auto-merged |
-| Captain routing, briefing, supervision | a local observation (`local/captain`) | a line under "Learned on this machine" in `data/captain.md` |
+| worker craft | a local alter observation | a learn task whose PR (one rule with its eval) you merge |
+| Captain routing, briefing, supervision | a local observation (`local/captain`) | a line under "Proposed rules" in `data/captain.md`; it binds only after you approve it |
 | machine or project fact | a line in `data/learnings.md` | context at the next session start |
+
+Observations never leave the machine (alter's GitHub-backed store is opt-in and
+off here), nothing learned binds until you approve it, and alter is always
+called by path: an `alter` on PATH may be another tool.
 
 Thresholds that need a learn task appear under "Pending learn tasks" in
 `data/captain.md`, which FirstMate prints in every session-start digest. Without
@@ -194,6 +198,25 @@ the reset:
 2. Run `./install.sh --reseed-captain` (the old file is kept as
    `data/captain.md.bak-<timestamp>`), re-add any personal lines, end the old
    Captain session and start `fm` again.
+
+### Where alter lives, and opting out
+
+`ALTER_ROOT` defaults to `~/Developer/tools/alter`. To use another path, or to
+keep alter off a machine, run the installer once with it set
+(`ALTER_ROOT=~/tools/alter-agent ./install.sh` or `ALTER_ROOT=none ./install.sh`).
+The choice is recorded in `~/.config/firstmate-config/env`, so `fm update` and
+the scheduled scan follow it. A directory at `ALTER_ROOT` that is not an alter
+checkout (an older tool with the same name, say) is never touched: install
+fails and `fm update` refuses before moving any repository.
+
+### Rolling back
+
+`./install.sh --rollback` undoes what this layout added to the machine: it
+unloads the retro scan job, turns the fleet ledger back off if this installer
+turned it on, removes alter's links (`alter/install.sh --uninstall`; the alter
+checkout and its observations stay), and restores the newest
+`data/captain.md.bak-*`. Then check out the older firstmate-config commit, run
+its `./install.sh`, and restart `fm`.
 
 ## Updating
 

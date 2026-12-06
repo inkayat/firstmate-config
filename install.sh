@@ -30,6 +30,11 @@
 #   ./install.sh --reseed-captain  reconcile, and replace data/captain.md with
 #                                  the current template (the old file is kept
 #                                  as data/captain.md.bak-<UTC timestamp>)
+#   ./install.sh --rollback        undo what this layout added to the machine
+#                                  (retro scan job, a fleet ledger flag it
+#                                  turned on, alter's links, the reseeded
+#                                  captain file) before checking out an older
+#                                  firstmate-config; touches nothing else
 set -u
 
 CONFIG_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -52,6 +57,11 @@ AGENTS_ROOT="${FM_OMP_AGENTS_ROOT:-$HOME/.omp/agent/agents}"
 # Where earlier versions of this installer cloned pinned skill packs. Links into
 # it are retired here once alter, which owns those packs now, is installed.
 OLD_SKILL_CACHE="${FM_SKILL_CACHE:-$HOME/.local/share/firstmate-config/skills-src}"
+# ALTER_ROOT: the caller's value, else the one this installer recorded in the
+# env file (a literal line it writes itself), else the default. Recording it
+# there is what lets fm update and the scheduled scan see a non-default path or
+# the ALTER_ROOT=none opt-out.
+[ -n "${ALTER_ROOT:-}" ] || ALTER_ROOT=$(sed -n 's/^ALTER_ROOT="\(.*\)"$/\1/p' "$ENV_FILE" 2>/dev/null | tail -1)
 ALTER_ROOT="${ALTER_ROOT:-$HOME/Developer/tools/alter}"
 ALTER_REPO_URL="${ALTER_REPO_URL:-https://github.com/inkayat/alter.git}"
 BIN_DIR="${FM_BIN_DIR:-$HOME/.local/bin}"
@@ -62,12 +72,21 @@ export GIT_OPTIONAL_LOCKS=0
 
 VERIFY=0
 RESEED_CAPTAIN=0
+ROLLBACK=0
 case ${1:-} in
   '') ;;
   --verify) VERIFY=1 ;;
   --reseed-captain) RESEED_CAPTAIN=1 ;;
-  *) printf 'install: unknown argument %s (expected --verify or --reseed-captain)\n' "$1" >&2; exit 2 ;;
+  --rollback) ROLLBACK=1 ;;
+  *) printf 'install: unknown argument %s (expected --verify, --reseed-captain or --rollback)\n' "$1" >&2; exit 2 ;;
 esac
+RETRO_LABEL=com.firstmate-config.retro-scan
+RETRO_PLIST="$HOME/Library/LaunchAgents/$RETRO_LABEL.plist"
+LAUNCHCTL="${FM_LAUNCHCTL:-launchctl}"
+LEDGER_FLAG="$FM_HOME/config/fleet-ledger"
+# Present only when this installer turned the ledger on, so a rollback never
+# switches off a ledger the user enabled.
+LEDGER_MARKER="$FM_HOME/config/.fleet-ledger-by-firstmate-config"
 
 changed=0
 failed=0
@@ -83,6 +102,57 @@ would() { # <description>
   if [ "$VERIFY" -eq 1 ]; then driftf "$1"; return 1; fi
   return 0
 }
+
+# --- rollback: undo this layout's machine changes, then stop ------------------
+if [ "$ROLLBACK" -eq 1 ]; then
+  step 'rollback: undo what this layout added to the machine'
+  if [ -f "$RETRO_PLIST" ] && grep -q 'Written by firstmate-config/install.sh' "$RETRO_PLIST"; then
+    "$LAUNCHCTL" bootout "gui/$(id -u)/$RETRO_LABEL" >/dev/null 2>&1 || true
+    if rm -f "$RETRO_PLIST"; then changedf "unloaded and removed the retro scan job $RETRO_LABEL"; else failf "cannot remove $RETRO_PLIST"; fi
+  else
+    ok 'no retro scan job of ours'
+  fi
+  if [ -f "$LEDGER_MARKER" ]; then
+    if rm -f "$LEDGER_FLAG" "$LEDGER_MARKER"; then changedf 'turned the fleet ledger back off (this installer had turned it on)'; else failf "cannot remove $LEDGER_FLAG"; fi
+  elif [ -e "$LEDGER_FLAG" ]; then
+    ok 'fleet ledger was on before this layout; left on'
+  fi
+  if [ "$ALTER_ROOT" != none ] && [ -x "$ALTER_ROOT/install.sh" ]; then
+    alter_out=$("$ALTER_ROOT/install.sh" --uninstall 2>&1); alter_status=$?
+    printf '%s\n' "$alter_out" | sed 's/^/  alter | /'
+    case $alter_status in
+      0) ok "alter's links removed (the checkout at $ALTER_ROOT and its observations stay)" ;;
+      2) failf "this alter has no --uninstall; update alter (git -C $ALTER_ROOT pull --ff-only) and re-run" ;;
+      *) failf "alter's uninstall failed" ;;
+    esac
+  fi
+  # Older installers accept only the env fields they wrote; drop ALTER_ROOT.
+  if [ -f "$ENV_FILE" ] && grep -q '^ALTER_ROOT=' "$ENV_FILE"; then
+    if sed -e '/^ALTER_ROOT=/d' -e 's/^\(export .*\) ALTER_ROOT\(.*\)$/\1\2/' "$ENV_FILE" > "$ENV_FILE.tmp" && mv "$ENV_FILE.tmp" "$ENV_FILE"; then
+      changedf "removed ALTER_ROOT from $ENV_FILE for older installers"
+    else
+      failf "cannot rewrite $ENV_FILE"
+    fi
+  fi
+  captain="$FM_HOME/data/captain.md"
+  latest=$(ls -1 "$FM_HOME"/data/captain.md.bak-* 2>/dev/null | sort | tail -1)
+  if [ -n "$latest" ]; then
+    kept="$captain.reset-$(date -u +%Y%m%dT%H%M%SZ)"
+    if { [ ! -e "$captain" ] || mv "$captain" "$kept"; } && cp "$latest" "$captain"; then
+      changedf "restored data/captain.md from $(basename "$latest") (the reset version is kept as $(basename "$kept"))"
+    else
+      failf "cannot restore $captain from $latest"
+    fi
+  else
+    ok 'no captain backup to restore; data/captain.md left as is'
+  fi
+  printf '\nrollback: %s change(s), %s failure(s)\n' "$changed" "$failed"
+  if [ "$failed" -eq 0 ]; then
+    printf 'Next: check out the firstmate-config commit you want (git -C %s log --oneline), run its ./install.sh, then restart fm.\n' "$CONFIG_ROOT"
+  fi
+  [ "$failed" -eq 0 ]
+  exit
+fi
 
 # --- 1. toolchain -----------------------------------------------------------
 step '1. toolchain'
@@ -149,7 +219,7 @@ read_env_backend() {
   local line pin= line_number=0
   # Retired vault fields were generated by older installers and are read only
   # as syntax; reconciliation omits them from the new env file.
-  local fields='FIRSTMATE_ROOT|FM_CONFIG_ROOT|FM_HOME|FM_BACKEND|FM_VAULT_ROOT|FM_SKILL_VAULT_ROOT'
+  local fields='FIRSTMATE_ROOT|FM_CONFIG_ROOT|FM_HOME|FM_BACKEND|ALTER_ROOT|FM_VAULT_ROOT|FM_SKILL_VAULT_ROOT'
   local comment='^[[:blank:]]*(#.*)?$'
   local export_line="^[[:blank:]]*export([[:blank:]]+($fields))+([[:blank:]]+#.*)?[[:blank:]]*$"
   local assignment="^[[:blank:]]*(export[[:blank:]]+)?($fields)=(\"([^\"]*)\"|'([^']*)'|([[:alnum:]_./-]*))([[:blank:]]+#.*)?[[:blank:]]*$"
@@ -218,7 +288,8 @@ FIRSTMATE_ROOT="$FIRSTMATE_ROOT"
 FM_CONFIG_ROOT="$CONFIG_ROOT"
 FM_HOME="$FM_HOME"
 FM_BACKEND="$FM_BACKEND"
-export FIRSTMATE_ROOT FM_CONFIG_ROOT FM_HOME FM_BACKEND
+ALTER_ROOT="$ALTER_ROOT"
+export FIRSTMATE_ROOT FM_CONFIG_ROOT FM_HOME FM_BACKEND ALTER_ROOT
 EOF
   )
   if [ -f "$ENV_FILE" ] && [ "$(cat "$ENV_FILE")" = "$env_body" ]; then printf ok; return; fi
@@ -366,21 +437,18 @@ fi
 step '6b. fleet ledger and retro scan'
 # FirstMate's opt-in ledger is the data bin/fm-retro-scan learns from; the scan
 # itself runs on a schedule, outside any Captain turn.
-ledger_flag="$FM_HOME/config/fleet-ledger"
-if [ -e "$ledger_flag" ]; then
+if [ -e "$LEDGER_FLAG" ]; then
   ok 'fleet ledger is on (config/fleet-ledger)'
 elif would 'turn on the fleet ledger (config/fleet-ledger)'; then
-  if : > "$ledger_flag"; then changedf 'turned on the fleet ledger (config/fleet-ledger)'; else failf "cannot write $ledger_flag"; fi
+  if : > "$LEDGER_FLAG" && : > "$LEDGER_MARKER"; then changedf 'turned on the fleet ledger (config/fleet-ledger)'; else failf "cannot write $LEDGER_FLAG"; fi
 fi
-RETRO_LABEL=com.firstmate-config.retro-scan
-LAUNCHCTL="${FM_LAUNCHCTL:-launchctl}"
 retro_platform="${FM_RETRO_PLATFORM:-$(uname -s)}"
 if [ "${FM_RETRO_SCAN:-on}" = off ]; then
   ok 'retro scan schedule disabled on this machine (FM_RETRO_SCAN=off)'
 elif [ "$retro_platform" != Darwin ]; then
   warn "no launchd here: schedule $CONFIG_ROOT/bin/fm-retro-scan every few hours (cron or a systemd timer)"
 else
-  plist="$HOME/Library/LaunchAgents/$RETRO_LABEL.plist"
+  plist=$RETRO_PLIST
   plist_body=$(cat <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -456,7 +524,9 @@ if [ "$ALTER_ROOT" = none ]; then
 elif [ -x "$ALTER_ROOT/install.sh" ]; then
   alter_present=1
 elif [ -e "$ALTER_ROOT" ] || [ -L "$ALTER_ROOT" ]; then
-  warn "$ALTER_ROOT exists but has no alter install.sh; leaving it alone"
+  # Never a quiet success: crewmates would run without alter while verify says
+  # nothing is wrong.
+  failf "$ALTER_ROOT exists but is not an alter checkout; leaving it alone. Move it, point ALTER_ROOT elsewhere, or set ALTER_ROOT=none"
 elif would "clone $ALTER_REPO_URL into $ALTER_ROOT"; then
   mkdir -p "$(dirname "$ALTER_ROOT")" || failf "cannot create $(dirname "$ALTER_ROOT")"
   if git clone -q "$ALTER_REPO_URL" "$ALTER_ROOT" && [ -x "$ALTER_ROOT/install.sh" ]; then

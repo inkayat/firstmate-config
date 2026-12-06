@@ -105,8 +105,10 @@ check 'a valid link into this checkout is never touched' "$([ -L "$HOME/.agents/
 rm "$HOME/.agents/skills/still-valid"
 
 # --- alter present: its installer owns the worker skills ---------------------------
+has 'the opt-out is recorded for fm update and the scan' "$(cat "$env_file")" 'ALTER_ROOT="none"'
 : > "$HOME/alter-calls.log"
-"$FMC/install.sh" > "$T/alter.out" 2>&1; status=$?
+ALTER_ROOT="$ALTER" "$FMC/install.sh" > "$T/alter.out" 2>&1; status=$?
+has 'choosing a path again records it' "$(cat "$env_file")" "ALTER_ROOT=\"$ALTER\""
 check 'reconcile with alter succeeds' "$status" 0
 has 'alter installer ran' "$(cat "$HOME/alter-calls.log")" 'alter-install reconcile'
 check 'alter linked its own skill' "$(target "$HOME/.agents/skills/alter")" "$ALTER/skills/alter"
@@ -121,12 +123,38 @@ rm -f "$HOME/.agents/skills/foreign"
 
 # --- a directory at ALTER_ROOT that is not alter is never touched ------------------
 mkdir -p "$T/not-alter" && printf 'mine\n' > "$T/not-alter/file"
-out=$(ALTER_ROOT="$T/not-alter" "$FMC/install.sh" 2>&1)
-has 'a foreign ALTER_ROOT is reported' "$out" 'has no alter install.sh; leaving it alone'
+out=$(ALTER_ROOT="$T/not-alter" "$FMC/install.sh" 2>&1); status=$?
+check 'a foreign ALTER_ROOT fails the install' "$status" 1
+has 'a foreign ALTER_ROOT is named' "$out" 'is not an alter checkout; leaving it alone'
+out=$(ALTER_ROOT="$T/not-alter" "$FMC/install.sh" --verify 2>&1); status=$?
+check 'a foreign ALTER_ROOT fails verify' "$status" 1
 check 'a foreign ALTER_ROOT is left alone' "$(cat "$T/not-alter/file")" mine
 out=$(ALTER_ROOT="$T/fresh-alter" ALTER_REPO_URL="$T/remotes/missing.git" "$FMC/install.sh" 2>&1); status=$?
 check 'an alter clone failure fails the install' "$status" 1
 check 'a failed alter clone leaves nothing behind' "$([ -e "$T/fresh-alter" ] && printf present || printf absent)" absent
+ALTER_ROOT="$ALTER" "$FMC/install.sh" > /dev/null 2>&1 || bad 'restoring the alter path failed'
+
+# --- rollback undoes only what this layout added ----------------------------------------
+FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" > /dev/null 2>&1
+backup=$(ls -1 "$FMHOME"/data/captain.md.bak-* | sort | tail -1)
+: > "$LAUNCHCTL_LOG"
+"$FMC/install.sh" --rollback > "$T/rollback.out" 2>&1; status=$?
+check 'rollback succeeds' "$status" 0
+check 'rollback removes the retro scan job' "$([ -e "$plist" ] && printf kept || printf removed)" removed
+has 'rollback unloads the job' "$(cat "$LAUNCHCTL_LOG")" 'bootout'
+check 'rollback turns off the ledger it turned on' "$([ -e "$FMHOME/config/fleet-ledger" ] && printf on || printf off)" off
+check 'rollback removes alter links' "$([ -L "$HOME/.agents/skills/alter" ] && printf kept || printf removed)" removed
+check 'rollback keeps the alter checkout' "$([ -d "$ALTER/.git" ] && printf kept)" kept
+check 'rollback restores the latest captain backup' "$(cat "$FMHOME/data/captain.md")" "$(cat "$backup")"
+check 'rollback keeps the reset captain file' "$(cat "$FMHOME"/data/captain.md.reset-*)" "$(cat "$FMC/firstmate/captain.md")"
+has 'rollback says what to do next' "$(cat "$T/rollback.out")" 'run its ./install.sh'
+lacks 'rollback leaves an env file older installers accept' "$(cat "$env_file")" 'ALTER_ROOT'
+has 'rollback keeps the backend pin' "$(cat "$env_file")" 'FM_BACKEND="hc"'
+check 'the fm launcher and dispatch link survive a rollback' "$(target "$FMHOME/config/crew-dispatch.json")" "$FMC/firstmate/crew-dispatch.json"
+: > "$FMHOME/config/fleet-ledger"
+"$FMC/install.sh" --rollback > /dev/null 2>&1
+check 'a ledger the user turned on is left on' "$([ -e "$FMHOME/config/fleet-ledger" ] && printf on)" on
+"$FMC/install.sh" > /dev/null 2>&1 || bad 'reinstall after rollback failed'
 
 # --- launch from an unrelated project directory ---------------------------------
 project="$T/some-project"

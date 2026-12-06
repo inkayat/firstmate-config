@@ -7,7 +7,7 @@ set -u
 
 if [ "${1:-}" != --scenario ]; then
   failed=0
-  for s in happy classic_pin dirty_config dirty_official diverged_config fork_origin missing_tip unlanded_official partial alter_happy alter_fresh alter_disabled alter_dirty alter_unlanded; do
+  for s in happy classic_pin dirty_config dirty_official diverged_config fork_origin missing_tip unlanded_official partial alter_happy alter_fresh alter_disabled alter_foreign alter_dirty alter_unlanded; do
     printf '# %s\n' "$s"
     bash "${BASH_SOURCE[0]}" --scenario "$s" || failed=1
   done
@@ -82,8 +82,8 @@ case $2 in
     ;;
   classic_pin)
     printf 'herdr\n' > "$backend_file"
-    printf '# Written by firstmate-config/install.sh. Machine-local: never commit this.\nFIRSTMATE_ROOT="%s"\nFM_CONFIG_ROOT="%s"\nFM_HOME="%s"\nFM_BACKEND="herdr"\nexport FIRSTMATE_ROOT FM_CONFIG_ROOT FM_HOME FM_BACKEND\n' \
-      "$OFFICIAL" "$CONFIG" "$FMHOME" > "$env_file"
+    printf '# Written by firstmate-config/install.sh. Machine-local: never commit this.\nFIRSTMATE_ROOT="%s"\nFM_CONFIG_ROOT="%s"\nFM_HOME="%s"\nFM_BACKEND="herdr"\nALTER_ROOT="%s"\nexport FIRSTMATE_ROOT FM_CONFIG_ROOT FM_HOME FM_BACKEND ALTER_ROOT\n' \
+      "$OFFICIAL" "$CONFIG" "$FMHOME" "$ALTER" > "$env_file"
     snapshot_pins || exit 1
     # Older installs exported the vault path alongside the classic backend.
     {
@@ -209,11 +209,21 @@ case $2 in
     ;;
   alter_disabled)
     push_change "$OFFICIAL_REMOTE" AGENTS.md 'official firstmate v2'
-    export ALTER_ROOT=none
+    ALTER_ROOT=none "$FMC/install.sh" > /dev/null 2>&1
+    has 'the opt-out is recorded in the env file' "$(cat "$env_file")" 'ALTER_ROOT="none"'
     run_update; status=$?
     check 'update with alter disabled succeeds' "$status" 0
     has 'update says alter is disabled' "$(cat "$T/update.out")" 'alter is disabled on this machine'
     has 'summary says alter is disabled' "$(cat "$T/update.out")" 'alter disabled;'
+    ;;
+  alter_foreign)
+    rm -rf "$ALTER" && mkdir -p "$ALTER" && printf 'codex chat\n' > "$ALTER/notes"
+    push_change "$OFFICIAL_REMOTE" AGENTS.md 'official firstmate v2'
+    run_update; status=$?
+    check 'a foreign ALTER_ROOT is refused' "$status" 1
+    has 'the refusal names it' "$(cat "$T/update.out")" 'is not an alter checkout'
+    official_unchanged 'foreign alter'
+    check 'the foreign directory is kept' "$(cat "$ALTER/notes")" 'codex chat'
     ;;
   alter_dirty)
     make_alter_repo && "$FMC/install.sh" > /dev/null 2>&1
