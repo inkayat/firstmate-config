@@ -8,7 +8,7 @@ permissions:
 jobs:
   offline:
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 50
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -32,7 +32,7 @@ jobs:
           timeout_dir=$(mktemp -d "${RUNNER_TEMP:?}/firstmate-timeout.XXXXXX")
           ln -s "$timeout_bin" "$timeout_dir/timeout"
           printf '%s\n' "$timeout_dir" >> "$GITHUB_PATH"
-      - name: Run offline suites and selftests
+      - name: Run offline suites
         shell: bash
         run: |
           status=0
@@ -44,33 +44,8 @@ jobs:
             if [ "$rc" -ne 0 ]; then status=1; fi
           }
 
-          run_frozen_core() {
-            local git_bin jq_bin
-            if ! git_bin=$(type -P git) || ! jq_bin=$(type -P jq) ||
-              [[ $git_bin != /* || $jq_bin != /* ]]; then
-              printf 'Frozen-core tests require absolute Git and jq executable paths\n' >&2
-              return 1
-            fi
-            printf 'Frozen-core Git (%s): ' "$git_bin"
-            "$git_bin" --version || return 1
-            FM_FROZEN_GIT="$git_bin" FM_FROZEN_JQ="$jq_bin" /bin/bash -p tests/frozen-core.sh
-          }
-
           check /bin/bash tests/install-launch.sh
           check /bin/bash tests/update.sh
           check /bin/bash tests/standalone-contract.sh
-          check /bin/bash tests/policy.sh
-          check /bin/bash tests/roles.sh
-          check /bin/bash tests/workflows.sh
-          check /bin/bash tests/retro.sh
-          check /bin/bash tests/evals.sh
-          check run_frozen_core
-          check python3 -B tests/evals/live/live_replay_test.py
-          check python3 -B tests/evals/live/variant_replay_test.py
-          check /bin/bash tests/workflows-live.sh selftest
-          check /bin/bash tests/roles-live.sh selftest
-          check /bin/bash tests/roles-contract-live.sh selftest
-          check /bin/bash tests/captain-live.sh selftest
-          check /bin/bash tests/retro-live.sh selftest
 
           exit "$status"

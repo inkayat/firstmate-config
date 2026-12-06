@@ -75,33 +75,6 @@ has() { case $2 in *"$3"*) ok "$1" ;; *) bad "$1 (missing '$3' in: $2)" ;; esac;
 lacks() { case $2 in *"$3"*) bad "$1 (unexpected '$3' in: $2)" ;; *) ok "$1" ;; esac; }
 finish() { [ "$FAILED" -eq 0 ] && printf 'PASS\n'; exit "$FAILED"; }
 
-# Drive the real claim/record contract for scripted outcomes, without a runtime.
-fixture_work_result() { # <engine> <workflow> <state> <result flags...>; an open fork records its first unheld member
-  local w=$1 wf=$2 st=$3 role round previous worker session
-  shift 3
-  if [ -f "$st" ]; then
-    read -r role round previous < <(jq -r '
-      select((.engine == 3 or .engine == 4 or .engine == 5 or .engine == 6) and .status == "running")
-      | . as $st
-      | (if .fork != null then [(.fork.members // .definition.parallel.steps)[] | select($st.fork.held[.] == null)] | first
-         else .current end) as $cur
-      | .definition.steps[$cur].role as $role | select($role != null)
-      | "\($role) \($cur)#\(.runs[$cur]) \(.slots[$role].round // "-")"
-    ' "$st") || role=''
-    if [ -n "$role" ]; then
-      worker="fixture-$role"; session="fixture-session-$role"
-      if [ "$previous" = - ]; then
-        "$w" next "$wf" "$st" --worker "$worker" --round "$round" >/dev/null || return
-      fi
-      if [ "$previous" != "$round" ]; then
-        "$w" next "$wf" "$st" --worker "$worker" --round "$round" --session "$session" >/dev/null || return
-      fi
-      set -- --worker "$worker" --round "$round" --session "$session" "$@"
-    fi
-  fi
-  "$w" next "$wf" "$st" "$@"
-}
-
 OFFICIAL_REMOTE="$T/remotes/official.git"
 PACK_REMOTE="$T/remotes/agent-skills.git"
 CONFIG_REMOTE="$T/remotes/firstmate-config.git"
@@ -138,10 +111,9 @@ push_change() { # <bare> <file> <content>: land a new upstream commit
 remote_tip() { git -C "$1" rev-parse refs/heads/main; }
 
 # Official FirstMate with the four primary extensions the launcher requires;
-# an external skill pack shaped like addyosmani/agent-skills, whose skill
-# reads an ancestor-relative reference; and this standalone repository with its
-# manifest and lock pointed at those private remotes. The pack is pre-cloned
-# at its pin, as an earlier install would leave it, so no network is needed.
+# an external skill pack pre-cloned into the cache older installers used (so
+# retired links into it can be exercised); and this standalone repository with
+# its manifest pointed at those private remotes. No network is needed.
 make_world() {
   local s="$T/seed-official" p="$T/seed-pack" d="$T/seed-firstmate-config" official_sha pack_sha
   mkdir -p "$s/bin" "$s/.pi/extensions" "$s/.omp/extensions" "$p/skills/demo-method" "$p/references" "$d"
@@ -183,12 +155,29 @@ SH
   awk -F '\t' -v OFS='\t' -v url="$OFFICIAL_REMOTE" -v sha="$official_sha" '
     $1 == "firstmate_repo" { $2 = url } $1 == "firstmate_validated_commit" { $2 = sha } { print }' \
     "$FIX_SRC/firstmate/stack-manifest.tsv" > "$d/firstmate/stack-manifest.tsv"
-  printf 'fixture:demo\taddyosmani/agent-skills\t%s\tskills/demo-method\tdemo-method\n' "$pack_sha" \
-    > "$d/skills/external.lock"
-  mkdir -p "$d/skills/demo-local"
-  printf -- '---\nname: demo-local\ndescription: fixture\n---\n' > "$d/skills/demo-local/SKILL.md"
   seed_remote "$CONFIG_REMOTE" "$d"
   git clone -q "$CONFIG_REMOTE" "$CONFIG"
+}
+
+ALTER="$HOME/Developer/tools/alter"
+# A stand-in for alter's own installer: links one skill and records each call.
+make_alter() {
+  mkdir -p "$ALTER/skills/alter"
+  printf -- '---\nname: alter\ndescription: fixture\n---\n' > "$ALTER/skills/alter/SKILL.md"
+  cat > "$ALTER/install.sh" <<'SH'
+#!/usr/bin/env bash
+root=$(cd "$(dirname "$0")" && pwd -P)
+printf 'alter-install %s\n' "${1:-reconcile}" >> "$HOME/alter-calls.log"
+link="$HOME/.agents/skills/alter"
+if [ "${1:-}" = --verify ]; then
+  [ -L "$link" ] && { printf 'verify: 0 drift item(s), 0 failure(s)\n'; exit 0; }
+  printf '  DRIFT   link %s\nverify: 1 drift item(s), 0 failure(s)\n' "$link"; exit 1
+fi
+[ ! -e "$link" ] || [ -L "$link" ] || exit 1
+mkdir -p "$(dirname "$link")" && ln -sfn "$root/skills/alter" "$link"
+printf 'install: done\n'
+SH
+  chmod +x "$ALTER/install.sh"
 }
 
 install_world() { make_world && "$FMC/install.sh" > "$T/install.out" 2>&1; }

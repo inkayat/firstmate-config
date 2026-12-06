@@ -47,29 +47,28 @@ case $2 in
     printf '\nRequire explicit approval before committing.\n' >> "$FMHOME/data/captain.md"
     cp "$FMHOME/data/captain.md" "$T/old-preferences"
     push_change "$OFFICIAL_REMOTE" AGENTS.md 'official firstmate v2'
-    push_change "$CONFIG_REMOTE" roles/new-role/ROLE.md $'---\nname: fm-new-role\ndescription: fixture\n---'
-    policy_path=firstmate/primary-policy.md
-    { cat "$FMC/$policy_path"; printf '\nFixture policy revision.\n'; } > "$T/expected-policy"
+    policy_path=firstmate/crew-dispatch.json
+    jq '.default[0].effort = "medium"' "$FMC/$policy_path" > "$T/expected-policy"
     push_change "$CONFIG_REMOTE" "$policy_path" "$(cat "$T/expected-policy")"
     run_update; status=$?
     check 'update succeeds' "$status" 0
     check 'official is fast-forwarded before config' "$(tr '\n' ' ' < "$T/order.log")" 'firstmate firstmate-config '
     check 'official reaches its remote tip' "$(git -C "$OFFICIAL" rev-parse HEAD)" "$(remote_tip "$OFFICIAL_REMOTE")"
     check 'config reaches its remote tip' "$(git -C "$CONFIG" rev-parse HEAD)" "$(remote_tip "$CONFIG_REMOTE")"
-    check 'pulled config is reconciled in the same run' \
-      "$(cd "$HOME/.omp/agent/agents" && cd -P "$(dirname "$(readlink fm-new-role.md)")" && pwd -P)" "$FMC/roles/new-role"
+    check 'pulled dispatch profile is live through the home link' \
+      "$(jq -r '.default[0].effort' "$FMHOME/config/crew-dispatch.json")" medium
     has 'update reports completion' "$(cat "$T/update.out")" 'fm update complete'
     check_pins hc 'fast-forward and verify'
     check 'update preserves the existing pre-commit preference file' \
       "$(cmp -s "$FMHOME/data/captain.md" "$T/old-preferences" && printf unchanged)" unchanged
     upstream_policy=$(git -C "$CONFIG_REMOTE" rev-parse "main:$policy_path")
-    check 'fixture upstream has a new policy revision' "$upstream_policy" "$(git hash-object "$T/expected-policy")"
+    check 'fixture upstream has a new dispatch revision' "$upstream_policy" "$(git hash-object "$T/expected-policy")"
     for harness in pi omp; do
       (cd "$T" && "$HOME/.local/bin/fm" --harness "$harness" > "$T/launch.out" 2>&1)
       check "updated $harness Captain launches in the existing home" "$?" 0
       has "$harness received the updated Captain launch" "$(cat "$HARNESS_LOG")" "bin=$harness"
       launch_root=$(sed -n 's/^FM_CONFIG_ROOT=//p' "$HARNESS_LOG")
-      check "updated $harness Captain can read the upstream policy from its launch root" \
+      check "updated $harness Captain can read the upstream dispatch profile from its launch root" \
         "$(git hash-object -- "$launch_root/$policy_path")" "$upstream_policy"
     done
     check 'update never drives herdr (no root Herdr installer)' "$(cat "$HERDR_LOG" 2>/dev/null)" ''
@@ -165,13 +164,13 @@ case $2 in
     ;;
   partial)
     push_change "$OFFICIAL_REMOTE" AGENTS.md 'official firstmate v2'
-    rm "$HOME/.agents/skills/demo-local"
-    ln -s "$T/elsewhere" "$HOME/.agents/skills/demo-local"
+    rm "$FMHOME/config/crew-dispatch.json"
+    ln -s "$T/elsewhere" "$FMHOME/config/crew-dispatch.json"
     run_update; status=$?
     check 'a failed reconcile fails the update' "$status" 1
     has 'failure after the official move is a partial update' "$(cat "$T/update.out")" 'PARTIAL UPDATE'
     check 'official move is kept, not rolled back' "$(git -C "$OFFICIAL" rev-parse HEAD)" "$(remote_tip "$OFFICIAL_REMOTE")"
-    check 'foreign skill link is left untouched' "$(readlink "$HOME/.agents/skills/demo-local")" "$T/elsewhere"
+    check 'foreign dispatch link is left untouched' "$(readlink "$FMHOME/config/crew-dispatch.json")" "$T/elsewhere"
     ;;
 esac
 finish

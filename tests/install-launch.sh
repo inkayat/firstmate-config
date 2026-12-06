@@ -27,14 +27,13 @@ check 'official main tracks origin/main' "$(git -C "$OFFICIAL" rev-parse --abbre
 has 'env file points the config root at standalone config' "$(cat "$HOME/.config/firstmate-config/env")" "FM_CONFIG_ROOT=\"$FMC\""
 check 'fm launcher links into standalone config' "$(target "$HOME/.local/bin/fm")" "$FMC/bin/fm"
 check 'routing profile links into standalone config' "$(target "$FMHOME/config/crew-dispatch.json")" "$FMC/firstmate/crew-dispatch.json"
-check 'role agent links into standalone config' "$(target "$HOME/.omp/agent/agents/fm-senior-fullstack.md")" "$FMC/roles/senior-fullstack/ROLE.md"
-check 'config-owned shared skill links into standalone config' "$(target "$HOME/.agents/skills/demo-local")" "$FMC/skills/demo-local"
-check 'pinned external skill is linked' "$(cat "$HOME/.agents/skills/demo-method/SKILL.md" | tail -1)" 'Read ../../references/checklist.md'
-check 'external skill ancestor reference resolves from the shared root' \
-  "$(cat "$HOME/.agents/skills/demo-method/../../references/checklist.md" 2>&1)" checklist
+has 'missing alter is a warning with the install command' "$(cat "$T/install.out")" 'alter is not installed at'
+check 'no role agents are installed any more' "$([ -e "$HOME/.omp/agent/agents" ] && printf present || printf absent)" absent
+check 'no shared skills are installed by this repository' "$([ -e "$HOME/.agents/skills" ] && printf present || printf absent)" absent
 check 'fresh install records hc in the home' "$(cat "$backend_file")" hc
 has 'fresh install records hc in the launcher env' "$(cat "$env_file")" 'FM_BACKEND="hc"'
-has 'captain file seeded with the policy pointer' "$(cat "$FMHOME/data/captain.md")" '$FM_CONFIG_ROOT/firstmate/primary-policy.md'
+has 'captain file seeded with the alter worker pointer' "$(cat "$FMHOME/data/captain.md")" '~/.agents/skills/alter/SKILL.md'
+lacks 'captain file no longer names the retired policy layer' "$(cat "$FMHOME/data/captain.md")" 'primary-policy.md'
 check 'install never drives herdr (no root Herdr installer)' "$(cat "$HERDR_LOG" 2>/dev/null)" ''
 
 # --- removed personal additions ----------------------------------------------
@@ -56,6 +55,52 @@ printf 'my own preferences\n' > "$FMHOME/data/captain.md"
 "$FMC/install.sh" > /dev/null 2>&1
 check 'existing captain file is never overwritten' "$(cat "$FMHOME/data/captain.md")" 'my own preferences'
 
+# --- pre-reset captain file: warned, reseeded only on request --------------------
+printf 'Read $FM_CONFIG_ROOT/firstmate/primary-policy.md\n' > "$FMHOME/data/captain.md"
+out=$("$FMC/install.sh" 2>&1)
+has 'a pre-reset captain file is named with the reseed command' "$out" 'install.sh --reseed-captain'
+check 'the warning alone changes nothing' "$(cat "$FMHOME/data/captain.md")" 'Read $FM_CONFIG_ROOT/firstmate/primary-policy.md'
+check 'verify stays clean with only that warning' "$("$FMC/install.sh" --verify 2>&1 | tail -1)" 'verify: 0 drift item(s), 0 failure(s)'
+"$FMC/install.sh" --reseed-captain > "$T/reseed.out" 2>&1; status=$?
+check 'reseed succeeds' "$status" 0
+check 'reseed installs the current template' "$(cat "$FMHOME/data/captain.md")" "$(cat "$FMC/firstmate/captain.md")"
+check 'reseed keeps the old file as a backup' "$(cat "$FMHOME"/data/captain.md.bak-*)" 'Read $FM_CONFIG_ROOT/firstmate/primary-policy.md'
+check 'unknown installer argument is refused' "$("$FMC/install.sh" --bogus >/dev/null 2>&1; printf '%s' "$?")" 2
+
+# --- retired links from the pre-reset layout --------------------------------------
+mkdir -p "$HOME/.omp/agent/agents" "$HOME/.agents/skills"
+ln -s "$FMC/roles/qa/ROLE.md" "$HOME/.omp/agent/agents/fm-qa.md"
+ln -s "../../../firstmate-config/skills/qa-acceptance" "$HOME/.agents/skills/qa-acceptance"
+ln -s "$SKILL_CACHE/addyosmani-agent-skills/skills/demo-method" "$HOME/.agents/skills/demo-method"
+ln -s "$T/elsewhere" "$HOME/.agents/skills/foreign"
+ln -s "$FMC/firstmate/captain.md" "$HOME/.agents/skills/still-valid"
+out=$("$FMC/install.sh" --verify 2>&1)
+has 'verify reports a retired role link as drift' "$out" 'remove retired link'
+check 'verify removes nothing' "$([ -L "$HOME/.omp/agent/agents/fm-qa.md" ] && printf kept)" kept
+"$FMC/install.sh" > "$T/retire.out" 2>&1; status=$?
+check 'reconcile with retired links succeeds' "$status" 0
+check 'broken role agent link into this checkout is removed' "$([ -L "$HOME/.omp/agent/agents/fm-qa.md" ] && printf kept || printf removed)" removed
+check 'broken relative skill link into this checkout is removed' "$([ -L "$HOME/.agents/skills/qa-acceptance" ] && printf kept || printf removed)" removed
+check 'old pack link stays while alter is absent' "$([ -L "$HOME/.agents/skills/demo-method" ] && printf kept)" kept
+check 'foreign link is never touched' "$(readlink "$HOME/.agents/skills/foreign")" "$T/elsewhere"
+check 'a valid link into this checkout is never touched' "$([ -L "$HOME/.agents/skills/still-valid" ] && printf kept)" kept
+rm "$HOME/.agents/skills/still-valid"
+
+# --- alter present: its installer owns the worker skills ---------------------------
+make_alter
+"$FMC/install.sh" > "$T/alter.out" 2>&1; status=$?
+check 'reconcile with alter succeeds' "$status" 0
+has 'alter installer ran' "$(cat "$HOME/alter-calls.log")" 'alter-install reconcile'
+check 'alter linked its own skill' "$(target "$HOME/.agents/skills/alter")" "$ALTER/skills/alter"
+check 'old pack link is retired once alter owns packs' "$([ -L "$HOME/.agents/skills/demo-method" ] && printf kept || printf removed)" removed
+check 'verify with alter is clean' "$("$FMC/install.sh" --verify 2>&1 | tail -1)" 'verify: 0 drift item(s), 0 failure(s)'
+has 'verify delegates to alter --verify' "$(cat "$HOME/alter-calls.log")" 'alter-install --verify'
+rm "$HOME/.agents/skills/alter"
+out=$("$FMC/install.sh" --verify 2>&1); status=$?
+check 'alter drift is install drift' "$(printf '%s' "$out" | tail -1)" 'verify: 1 drift item(s), 0 failure(s)'
+"$FMC/install.sh" > /dev/null 2>&1
+rm -f "$HOME/.agents/skills/foreign"
+
 # --- launch from an unrelated project directory ---------------------------------
 project="$T/some-project"
 git init -q "$project/repo" && mkdir -p "$project/repo/sub"
@@ -72,9 +117,8 @@ has 'Captain gets the selected hc backend' "$log" 'FM_BACKEND=hc'
 has 'launch receipt records hc' "$(cat "$FMHOME/state/.fm-launch")" 'fm_backend=hc'
 has 'startup model chain is applied' "$log" 'args=--model openai-codex/gpt-6.2-sol --thinking medium'
 has 'parent harness markers are scrubbed' "$log" 'CLAUDECODE=unset'
-policy=$(sed -n 's/^FM_CONFIG_ROOT=//p' "$HARNESS_LOG")
-check 'captain policy pointer resolves for the launched Captain' "$([ -f "$policy/firstmate/primary-policy.md" ] && printf yes)" yes
-check 'captain role pointer resolves for the launched Captain' "$([ -f "$policy/roles/senior-fullstack/ROLE.md" ] && printf yes)" yes
+root=$(sed -n 's/^FM_CONFIG_ROOT=//p' "$HARNESS_LOG")
+check 'dispatch profile resolves from the launched Captain config root' "$([ -f "$root/firstmate/crew-dispatch.json" ] && printf yes)" yes
 
 (cd "$T" && "$HOME/.local/bin/fm" --harness omp > /dev/null 2>&1)
 log=$(cat "$HARNESS_LOG")

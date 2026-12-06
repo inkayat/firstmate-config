@@ -12,18 +12,21 @@
 #   3. creates the machine-local operational home
 #   4. writes ~/.config/firstmate-config/env, the machine-local resolution
 #   5. seeds the selected runtime backend only when config/backend has no pin
-#   6. links the dispatch profiles and seeds the captain file
-#   7. links our skills and the pinned external packs into ~/.agents/skills,
-#      and each role file (roles/<name>/ROLE.md) as OMP agent fm-<name> into
-#      ~/.omp/agent/agents
+#   6. links the dispatch profile and seeds the captain file
+#   7. reconciles the alter worker agent through alter's own install.sh, and
+#      removes retired links this repository used to own (role agents, shared
+#      skills and pinned packs that alter now installs)
 #   8. links the fm launcher onto PATH
 #
 # What it never does: store a credential, touch a project repository, or modify
 # anything tracked in the official FirstMate checkout.
 #
 # Usage:
-#   ./install.sh            reconcile
-#   ./install.sh --verify   report drift without changing anything
+#   ./install.sh                   reconcile
+#   ./install.sh --verify          report drift without changing anything
+#   ./install.sh --reseed-captain  reconcile, and replace data/captain.md with
+#                                  the current template (the old file is kept
+#                                  as data/captain.md.bak-<UTC timestamp>)
 set -u
 
 CONFIG_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -43,7 +46,11 @@ FM_HOME="${FM_HOME:-$HOME/.firstmate}"
 ENV_FILE="${FM_CONFIG_ENV:-$HOME/.config/firstmate-config/env}"
 SKILLS_ROOT="${FM_SKILLS_ROOT:-$HOME/.agents/skills}"
 AGENTS_ROOT="${FM_OMP_AGENTS_ROOT:-$HOME/.omp/agent/agents}"
-SKILL_CACHE="${FM_SKILL_CACHE:-$HOME/.local/share/firstmate-config/skills-src}"
+# Where earlier versions of this installer cloned pinned skill packs. Links into
+# it are retired here once alter, which owns those packs now, is installed.
+OLD_SKILL_CACHE="${FM_SKILL_CACHE:-$HOME/.local/share/firstmate-config/skills-src}"
+ALTER_ROOT="${ALTER_ROOT:-$HOME/Developer/tools/alter}"
+ALTER_REPO_URL=https://github.com/inkayat/alter.git
 BIN_DIR="${FM_BIN_DIR:-$HOME/.local/bin}"
 # Every git probe below inspects a repository it must not silently write to
 # (an existing official checkout it never updates); a clone still needs a
@@ -51,7 +58,13 @@ BIN_DIR="${FM_BIN_DIR:-$HOME/.local/bin}"
 export GIT_OPTIONAL_LOCKS=0
 
 VERIFY=0
-[ "${1:-}" != --verify ] || VERIFY=1
+RESEED_CAPTAIN=0
+case ${1:-} in
+  '') ;;
+  --verify) VERIFY=1 ;;
+  --reseed-captain) RESEED_CAPTAIN=1 ;;
+  *) printf 'install: unknown argument %s (expected --verify or --reseed-captain)\n' "$1" >&2; exit 2 ;;
+esac
 
 changed=0
 failed=0
@@ -245,7 +258,7 @@ step '6. dispatch profiles and captain file'
 # another machine's HOME spelling keeps them valid. A source is linkable only
 # when it exists and its physical path (parent directories resolved, its own
 # final component never followed) stays inside the tree it was named under:
-# this checkout or the external skill cache. An existing link is current when
+# this checkout. An existing link is current when
 # its link chain reaches that physical path without any hop leaving that tree,
 # however it is spelled - absolute, relative, or through an alias inside the
 # tree - and is then left untouched. Any other existing link - wrong, broken,
@@ -264,7 +277,6 @@ owned_source() { # <target> ; sets OWNED_ROOT and OWNED, fails when missing or o
   OWNED_ROOT='' OWNED=''
   case $1 in
     "$CONFIG_ROOT"/*) OWNED_ROOT=$CONFIG_ROOT ;;
-    "$SKILL_CACHE"/*) OWNED_ROOT=$SKILL_CACHE ;;
     *) return 1 ;;
   esac
   [ -e "$1" ] || return 1
@@ -325,8 +337,20 @@ link_to() { # <target> <link> ; creates a missing link, never rewrites an existi
 link_to "$CONFIG_ROOT/firstmate/crew-dispatch.json" "$FM_HOME/config/crew-dispatch.json"
 
 captain="$FM_HOME/data/captain.md"
-if [ -e "$captain" ]; then
+if [ "$RESEED_CAPTAIN" -eq 1 ] && [ -e "$captain" ]; then
+  backup="$captain.bak-$(date -u +%Y%m%dT%H%M%SZ)"
+  if mv "$captain" "$backup" && cp "$CONFIG_ROOT/firstmate/captain.md" "$captain"; then
+    changedf "reseeded data/captain.md from the template (previous copy: $backup)"
+  else
+    failf "cannot reseed $captain"
+  fi
+elif [ -e "$captain" ]; then
   ok 'data/captain.md exists; leaving this machine'"'"'s copy alone'
+  # The pre-reset template pointed the Captain at a policy layer and workflow
+  # engine that no longer exist. Never rewrite it silently: say how to.
+  if grep -q 'primary-policy.md\|fm-workflow' "$captain" 2>/dev/null; then
+    warn 'data/captain.md still points at the retired policy/workflow layer; run ./install.sh --reseed-captain (keeps a backup), then re-add any personal lines'
+  fi
 elif would 'seed data/captain.md from the template'; then
   if cp "$CONFIG_ROOT/firstmate/captain.md" "$captain"; then
     changedf 'seeded data/captain.md'
@@ -335,74 +359,74 @@ elif would 'seed data/captain.md from the template'; then
   fi
 fi
 
-# --- 7. global skills and role agents ----------------------------------------
-step '7. global skills and role agents'
+# --- 7. alter worker agent and retired links ---------------------------------
+step '7. alter worker agent and retired links'
 
-for skill_dir in "$CONFIG_ROOT"/skills/*/; do
-  [ -f "$skill_dir/SKILL.md" ] || continue
-  name=$(basename "$skill_dir")
-  link_to "${skill_dir%/}" "$SKILLS_ROOT/$name"
-done
-
-# Each role file opens with OMP task-agent frontmatter (name: fm-<role>), so
-# linking it into OMP's user agent root makes fm-<role> spawnable from every
-# OMP session. A symlink already there is ours only when it points at a
-# roles/<role>/ROLE.md (this or another firstmate-config checkout); any other
-# entry under that name belongs to the user and is left alone.
-for role_file in "$CONFIG_ROOT"/roles/*/ROLE.md; do
-  [ -f "$role_file" ] || continue
-  agent_link="$AGENTS_ROOT/fm-$(basename "$(dirname "$role_file")").md"
-  if [ -L "$agent_link" ]; then
-    case $(readlink "$agent_link") in
-      */roles/*/ROLE.md) ;;
-      *) warn "$agent_link exists and is not one of ours; leaving it alone"; continue ;;
+# normalize <absolute path>: resolve . and .. textually, following nothing, so
+# a broken link's target can still be classified.
+normalize() {
+  local IFS=/ part out=''
+  local -a parts
+  read -r -a parts <<< "${1#/}"
+  for part in ${parts[@]+"${parts[@]}"}; do
+    case $part in
+      ''|.) ;;
+      ..) out=${out%/*} ;;
+      *) out="$out/$part" ;;
     esac
-  fi
-  link_to "$role_file" "$agent_link"
-done
-
-lock="$CONFIG_ROOT/skills/external.lock"
-if [ ! -f "$lock" ]; then
-  warn 'no skills/external.lock; skipping external packs'
-else
-  # One checkout per repository, at the pinned commit.
-  repos=$(awk -F'\t' '/^[^#]/ && NF >= 5 {print $2 "\t" $3}' "$lock" | sort -u)
-  printf '%s\n' "$repos" | while IFS="$(printf '\t')" read -r repo sha; do
-    [ -n "${repo:-}" ] || continue
-    dest="$SKILL_CACHE/$(printf '%s' "$repo" | tr '/' '-')"
-    if [ -d "$dest/.git" ] && [ "$(git -C "$dest" rev-parse HEAD 2>/dev/null)" = "$sha" ]; then
-      printf '  ok      %s at %s\n' "$repo" "${sha%"${sha#???????}"}"
-      continue
-    fi
-    if [ "$VERIFY" -eq 1 ]; then printf '  DRIFT   %s is not at %s\n' "$repo" "$sha"; continue; fi
-    mkdir -p "$SKILL_CACHE"
-    if [ ! -d "$dest/.git" ]; then
-      git clone -q "https://github.com/$repo.git" "$dest" || { printf '  FAIL    cannot clone %s\n' "$repo" >&2; continue; }
-    fi
-    git -C "$dest" fetch -q --all 2>/dev/null
-    if git -C "$dest" checkout -q "$sha" 2>/dev/null; then
-      printf '  changed %s pinned to %s\n' "$repo" "${sha%"${sha#???????}"}"
-    else
-      printf '  FAIL    %s has no commit %s\n' "$repo" "$sha" >&2
-    fi
   done
+  printf '%s\n' "${out:-/}"
+}
+link_target() { # <link> -> the absolute, normalized path its text names
+  local text dir
+  text=$(readlink "$1") || return 1
+  case $text in
+    /*) normalize "$text" ;;
+    *) dir=$(CDPATH='' cd -P "$(dirname "$1")" 2>/dev/null && pwd -P) || return 1
+       normalize "$dir/$text" ;;
+  esac
+}
 
-  while IFS="$(printf '\t')" read -r id repo sha path name; do
-    case ${id:-} in ''|\#*) continue ;; esac
-    [ -n "${name:-}" ] || continue
-    src="$SKILL_CACHE/$(printf '%s' "$repo" | tr '/' '-')/$path"
-    if [ ! -f "$src/SKILL.md" ]; then
-      failf "$id: no SKILL.md at $src"
-      continue
+alter_present=0
+[ ! -x "$ALTER_ROOT/install.sh" ] || alter_present=1
+
+# A link is retired, and removed, only when it is provably ours: it points into
+# this checkout and no longer resolves (deleted roles, the moved qa-acceptance
+# skill), or it points into the old pinned-pack cache and alter is present to
+# relink those packs from its own pins. Anything else is left alone.
+config_phys=$(CDPATH='' cd -P "$CONFIG_ROOT" && pwd -P)
+old_cache=$(normalize "$OLD_SKILL_CACHE")
+for link in "$SKILLS_ROOT"/* "$AGENTS_ROOT"/fm-*.md "$(dirname "$SKILLS_ROOT")/references"; do
+  [ -L "$link" ] || continue
+  dest=$(link_target "$link") || continue
+  retire=''
+  case $dest in
+    "$config_phys"/*|"$CONFIG_ROOT"/*) [ -e "$link" ] || retire="its target in this checkout was removed" ;;
+    "$old_cache"/*) [ "$alter_present" -eq 0 ] || retire="alter now owns pinned skill packs" ;;
+  esac
+  [ -n "$retire" ] || continue
+  would "remove retired link $link ($retire)" || continue
+  if rm -f "$link"; then changedf "removed retired link $link ($retire)"; else failf "cannot remove $link"; fi
+done
+# alter reconciles its own skills, packs and launcher; its pins are its own.
+if [ "$alter_present" -eq 1 ]; then
+  if [ "$VERIFY" -eq 1 ]; then alter_out=$("$ALTER_ROOT/install.sh" --verify 2>&1); alter_status=$?
+  else alter_out=$("$ALTER_ROOT/install.sh" 2>&1); alter_status=$?
+  fi
+  printf '%s\n' "$alter_out" | sed 's/^/  alter | /'
+  if [ "$alter_status" -ne 0 ]; then
+    if [ "$VERIFY" -eq 1 ]; then driftf "alter at $ALTER_ROOT reports drift or failure"
+    else failf "alter install failed at $ALTER_ROOT"
     fi
-    link_to "$src" "$SKILLS_ROOT/$name"
-  done < "$lock"
+  else
+    ok "alter at $ALTER_ROOT"
+  fi
+else
+  warn "alter is not installed at $ALTER_ROOT; crewmates run without it. Install: git clone $ALTER_REPO_URL \"$ALTER_ROOT\" && \"$ALTER_ROOT/install.sh\""
+fi
 
-  # addyosmani skills link to ../../references/*.md at their repository root.
-  # From ~/.agents/skills/<name>/SKILL.md that path resolves to
-  # ~/.agents/references, so that is where the repository's references belong.
-  addy_refs="$SKILL_CACHE/addyosmani-agent-skills/references"
-  [ ! -d "$addy_refs" ] || link_to "$addy_refs" "$(dirname "$SKILLS_ROOT")/references"
+if [ "$alter_present" -eq 1 ] && [ -d "$OLD_SKILL_CACHE" ]; then
+  warn "$OLD_SKILL_CACHE is no longer used; delete it when convenient"
 fi
 
 # --- 8. command launchers ---------------------------------------------------
