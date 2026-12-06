@@ -14,8 +14,8 @@
 #   3b. Fast-forward the alter checkout, when one is installed at ALTER_ROOT
 #      (default ~/Developer/tools/alter). Its preconditions (Git root, a branch
 #      with an upstream, clean, no unfinished operation, no local-only or
-#      diverged commits) are checked in step 1 with the other two; an absent
-#      alter is reported and skipped.
+#      diverged commits) are checked in step 1 with the other two. An absent
+#      alter is cloned by install.sh in step 4; ALTER_ROOT=none skips it.
 #   4. Run its install.sh, then install.sh --verify.
 # A refusal in step 1 changes neither working tree. A failure after step 2
 # moved the distribution checkout is reported as a PARTIAL update, never as
@@ -250,8 +250,10 @@ printf '\n'
 # --- 3. firstmate-config -----------------------------------------------------
 
 update_alter() { # step 3b: after firstmate-config settled, before reconciling
-  if [ "$alter_present" = no ]; then
-    printf '\nalter is not installed at %s; skipped\n' "$ALTER_ROOT"
+  if [ "$ALTER_ROOT" = none ]; then
+    printf '\nalter is disabled on this machine (ALTER_ROOT=none); skipped\n'
+  elif [ "$alter_present" = no ]; then
+    printf '\nalter is not installed at %s; install.sh will clone it\n' "$ALTER_ROOT"
   elif [ "$a_current" = yes ]; then
     printf '\nalter already up to date: %s at %s (%s)\n' "$a_branch" "$a_old" "$a_upstream"
   else
@@ -296,10 +298,15 @@ fi
 
 # --- 4. summary -------------------------------------------------------------
 
-case $alter_present in
-  yes) alter_summary=${ALTER_UPDATED:-already up to date} ;;
-  *) alter_summary='not installed' ;;
-esac
+if [ "$alter_present" = yes ]; then
+  alter_summary=${ALTER_UPDATED:-already up to date}
+elif [ "$ALTER_ROOT" = none ]; then
+  alter_summary='disabled'
+elif [ -x "$ALTER_ROOT/install.sh" ]; then
+  alter_summary="newly installed at $(git_a rev-parse --short HEAD 2>/dev/null || printf unknown)"
+else
+  alter_summary='not installed'
+fi
 printf '\nfm update complete: FirstMate distribution %s; firstmate-config %s; alter %s; machine reconciled and verified.\n' \
   "${OFFICIAL_UPDATED:-already up to date}" "$([ "$current" = yes ] && printf 'already up to date' || printf '%s -> %s' "$old" "$new")" "$alter_summary"
 [ -z "$OFFICIAL_UPDATED" ] || restart_note

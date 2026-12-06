@@ -36,7 +36,8 @@ cd firstmate-config
 
 [`install.sh`](install.sh) creates the operational home, records the backend
 in `~/.config/firstmate-config/env` and `$FM_HOME/config/backend`, links the
-routing profile, runs alter's installer when alter is present, and installs the `fm` link
+routing profile, clones alter into `ALTER_ROOT` if it is missing and runs its
+installer (`ALTER_ROOT=none` opts a machine out), and installs the `fm` link
 under `~/.local/bin`. Add that directory to `PATH`. Installation requires this
 directory to be the Git root; a nested dotfiles copy is refused before machine
 state is touched.
@@ -74,7 +75,7 @@ create missing operational-home directories.
 | `fm --harness omp` | Use OMP explicitly; harness fallback is not automatic |
 | `fm --model claude` | Choose a model preset for this launch only; also accepts `codex` or `grok` |
 | `fm --check` / `fm --print-command` | Inspect startup resolution / the resolved command without launching |
-| `fm update` | Fast-forward official FirstMate, then firstmate-config, then alter (if installed), then reconcile and verify this machine |
+| `fm update` | Fast-forward official FirstMate, then firstmate-config, then alter, then reconcile (cloning alter if it is missing) and verify this machine |
 
 Startup `--model` and `--harness` flags work in either order; `--model` is not
 an `update` option.
@@ -174,12 +175,11 @@ The previous layout (workflow engine, policy sections, seventeen roles, frozen
 core) is in this repository's history before the reset commit. After pulling
 the reset:
 
-1. Install alter (`git clone https://github.com/inkayat/alter ~/Developer/tools/alter && ~/Developer/tools/alter/install.sh`).
-2. Run `./install.sh`. It removes the role-agent and skill links it used to own
+1. Run `fm update` (or `./install.sh`). It clones alter if it is missing, removes the role-agent and skill links it used to own
    that no longer resolve, retires links into its old pinned-pack cache once
    alter is present, and warns when `data/captain.md` still names the retired
    policy layer.
-3. Run `./install.sh --reseed-captain` (the old file is kept as
+2. Run `./install.sh --reseed-captain` (the old file is kept as
    `data/captain.md.bak-<timestamp>`), re-add any personal lines, end the old
    Captain session and start `fm` again.
 
@@ -221,7 +221,7 @@ same guards (Git root, a branch with an upstream, clean, no unfinished operation
 no local-only or diverged commits), so a problem there also refuses the update
 before anything moves. After firstmate-config it fast-forwards alter; the
 `install.sh` run that follows invokes alter's own installer. An absent alter is
-reported and skipped. Running crewmates keep the alter skill they loaded; new
+cloned by that `install.sh` run; `ALTER_ROOT=none` skips alter entirely. Running crewmates keep the alter skill they loaded; new
 tasks get the updated one. `alter update` does the same for alter alone, and
 alter's shared skill pins live in alter.
 
@@ -259,7 +259,7 @@ perform or authorize that conversion.
 | `FIRSTMATE_ROOT` (default `~/Developer/tools/firstmate`) | Official FirstMate distribution checkout |
 | `FM_HOME` (default `~/.firstmate`) | Project registry, preferences, task/runtime/session state and local data |
 | `~/.config/firstmate-config/env` | Machine-local path resolution and launcher backend pin |
-| `ALTER_ROOT` (default `~/Developer/tools/alter`) | The alter worker agent checkout, installed by its own `install.sh` |
+| `ALTER_ROOT` (default `~/Developer/tools/alter`) | The alter worker agent checkout: cloned by `install.sh` when missing, linked by its own `install.sh` (`none` opts out) |
 
 Do not commit credentials, host paths, project knowledge or runtime data here.
 Project instructions outrank global defaults.

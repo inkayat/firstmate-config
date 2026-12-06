@@ -13,7 +13,8 @@
 #   4. writes ~/.config/firstmate-config/env, the machine-local resolution
 #   5. seeds the selected runtime backend only when config/backend has no pin
 #   6. links the dispatch profile and seeds the captain file
-#   7. reconciles the alter worker agent through alter's own install.sh, and
+#   7. clones the alter worker agent if missing (ALTER_ROOT=none opts out),
+#      reconciles it through alter's own install.sh, and
 #      removes retired links this repository used to own (role agents, shared
 #      skills and pinned packs that alter now installs)
 #   8. links the fm launcher onto PATH
@@ -50,7 +51,7 @@ AGENTS_ROOT="${FM_OMP_AGENTS_ROOT:-$HOME/.omp/agent/agents}"
 # it are retired here once alter, which owns those packs now, is installed.
 OLD_SKILL_CACHE="${FM_SKILL_CACHE:-$HOME/.local/share/firstmate-config/skills-src}"
 ALTER_ROOT="${ALTER_ROOT:-$HOME/Developer/tools/alter}"
-ALTER_REPO_URL=https://github.com/inkayat/alter.git
+ALTER_REPO_URL="${ALTER_REPO_URL:-https://github.com/inkayat/alter.git}"
 BIN_DIR="${FM_BIN_DIR:-$HOME/.local/bin}"
 # Every git probe below inspects a repository it must not silently write to
 # (an existing official checkout it never updates); a clone still needs a
@@ -387,8 +388,28 @@ link_target() { # <link> -> the absolute, normalized path its text names
   esac
 }
 
+# alter is part of the fleet: a missing checkout is cloned (like FirstMate
+# above) and tracks its default branch, so fm update fast-forwards it from then
+# on. ALTER_ROOT=none opts this machine out. An existing directory that is not
+# an alter checkout is reported and never touched.
 alter_present=0
-[ ! -x "$ALTER_ROOT/install.sh" ] || alter_present=1
+if [ "$ALTER_ROOT" = none ]; then
+  ok 'alter disabled on this machine (ALTER_ROOT=none)'
+elif [ -x "$ALTER_ROOT/install.sh" ]; then
+  alter_present=1
+elif [ -e "$ALTER_ROOT" ] || [ -L "$ALTER_ROOT" ]; then
+  warn "$ALTER_ROOT exists but has no alter install.sh; leaving it alone"
+elif would "clone $ALTER_REPO_URL into $ALTER_ROOT"; then
+  mkdir -p "$(dirname "$ALTER_ROOT")" || failf "cannot create $(dirname "$ALTER_ROOT")"
+  if git clone -q "$ALTER_REPO_URL" "$ALTER_ROOT" && [ -x "$ALTER_ROOT/install.sh" ]; then
+    changedf "cloned alter into $ALTER_ROOT"
+    alter_present=1
+  else
+    failf "could not clone alter from $ALTER_REPO_URL into $ALTER_ROOT"
+    # Never leave a half clone for the next run to mistake for an install.
+    rm -rf "$ALTER_ROOT"
+  fi
+fi
 
 # A link is retired, and removed, only when it is provably ours: it points into
 # this checkout and no longer resolves (deleted roles, the moved qa-acceptance
@@ -421,8 +442,6 @@ if [ "$alter_present" -eq 1 ]; then
   else
     ok "alter at $ALTER_ROOT"
   fi
-else
-  warn "alter is not installed at $ALTER_ROOT; crewmates run without it. Install: git clone $ALTER_REPO_URL \"$ALTER_ROOT\" && \"$ALTER_ROOT/install.sh\""
 fi
 
 if [ "$alter_present" -eq 1 ] && [ -d "$OLD_SKILL_CACHE" ]; then

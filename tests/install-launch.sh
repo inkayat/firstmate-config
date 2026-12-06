@@ -27,9 +27,11 @@ check 'official main tracks origin/main' "$(git -C "$OFFICIAL" rev-parse --abbre
 has 'env file points the config root at standalone config' "$(cat "$HOME/.config/firstmate-config/env")" "FM_CONFIG_ROOT=\"$FMC\""
 check 'fm launcher links into standalone config' "$(target "$HOME/.local/bin/fm")" "$FMC/bin/fm"
 check 'routing profile links into standalone config' "$(target "$FMHOME/config/crew-dispatch.json")" "$FMC/firstmate/crew-dispatch.json"
-has 'missing alter is a warning with the install command' "$(cat "$T/install.out")" 'alter is not installed at'
+check 'fresh install clones alter from its remote' "$(git -C "$ALTER" remote get-url origin)" "$ALTER_REMOTE"
+check 'cloned alter tracks its default branch' "$(git -C "$ALTER" rev-parse --abbrev-ref '@{upstream}')" origin/main
+has 'fresh install runs the cloned alter installer' "$(cat "$HOME/alter-calls.log")" 'alter-install reconcile'
 check 'no role agents are installed any more' "$([ -e "$HOME/.omp/agent/agents" ] && printf present || printf absent)" absent
-check 'no shared skills are installed by this repository' "$([ -e "$HOME/.agents/skills" ] && printf present || printf absent)" absent
+check 'the only shared skill installed is the alter one' "$(ls "$HOME/.agents/skills")" alter
 check 'fresh install records hc in the home' "$(cat "$backend_file")" hc
 has 'fresh install records hc in the launcher env' "$(cat "$env_file")" 'FM_BACKEND="hc"'
 has 'captain file seeded with the alter worker pointer' "$(cat "$FMHOME/data/captain.md")" '~/.agents/skills/alter/SKILL.md'
@@ -74,10 +76,11 @@ ln -s "../../../firstmate-config/skills/qa-acceptance" "$HOME/.agents/skills/qa-
 ln -s "$SKILL_CACHE/addyosmani-agent-skills/skills/demo-method" "$HOME/.agents/skills/demo-method"
 ln -s "$T/elsewhere" "$HOME/.agents/skills/foreign"
 ln -s "$FMC/firstmate/captain.md" "$HOME/.agents/skills/still-valid"
-out=$("$FMC/install.sh" --verify 2>&1)
+out=$(ALTER_ROOT=none "$FMC/install.sh" --verify 2>&1)
 has 'verify reports a retired role link as drift' "$out" 'remove retired link'
 check 'verify removes nothing' "$([ -L "$HOME/.omp/agent/agents/fm-qa.md" ] && printf kept)" kept
-"$FMC/install.sh" > "$T/retire.out" 2>&1; status=$?
+ALTER_ROOT=none "$FMC/install.sh" > "$T/retire.out" 2>&1; status=$?
+has 'ALTER_ROOT=none opts the machine out of alter' "$(cat "$T/retire.out")" 'alter disabled on this machine'
 check 'reconcile with retired links succeeds' "$status" 0
 check 'broken role agent link into this checkout is removed' "$([ -L "$HOME/.omp/agent/agents/fm-qa.md" ] && printf kept || printf removed)" removed
 check 'broken relative skill link into this checkout is removed' "$([ -L "$HOME/.agents/skills/qa-acceptance" ] && printf kept || printf removed)" removed
@@ -87,7 +90,7 @@ check 'a valid link into this checkout is never touched' "$([ -L "$HOME/.agents/
 rm "$HOME/.agents/skills/still-valid"
 
 # --- alter present: its installer owns the worker skills ---------------------------
-make_alter
+: > "$HOME/alter-calls.log"
 "$FMC/install.sh" > "$T/alter.out" 2>&1; status=$?
 check 'reconcile with alter succeeds' "$status" 0
 has 'alter installer ran' "$(cat "$HOME/alter-calls.log")" 'alter-install reconcile'
@@ -100,6 +103,15 @@ out=$("$FMC/install.sh" --verify 2>&1); status=$?
 check 'alter drift is install drift' "$(printf '%s' "$out" | tail -1)" 'verify: 1 drift item(s), 0 failure(s)'
 "$FMC/install.sh" > /dev/null 2>&1
 rm -f "$HOME/.agents/skills/foreign"
+
+# --- a directory at ALTER_ROOT that is not alter is never touched ------------------
+mkdir -p "$T/not-alter" && printf 'mine\n' > "$T/not-alter/file"
+out=$(ALTER_ROOT="$T/not-alter" "$FMC/install.sh" 2>&1)
+has 'a foreign ALTER_ROOT is reported' "$out" 'has no alter install.sh; leaving it alone'
+check 'a foreign ALTER_ROOT is left alone' "$(cat "$T/not-alter/file")" mine
+out=$(ALTER_ROOT="$T/fresh-alter" ALTER_REPO_URL="$T/remotes/missing.git" "$FMC/install.sh" 2>&1); status=$?
+check 'an alter clone failure fails the install' "$status" 1
+check 'a failed alter clone leaves nothing behind' "$([ -e "$T/fresh-alter" ] && printf present || printf absent)" absent
 
 # --- launch from an unrelated project directory ---------------------------------
 project="$T/some-project"

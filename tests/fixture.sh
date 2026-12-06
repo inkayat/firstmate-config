@@ -15,7 +15,7 @@ T=$(cd "$T" && pwd -P)
 trap 'rm -rf -- "$T"' EXIT
 
 export HOME="$T/home" TMPDIR="$T/tmp" XDG_CONFIG_HOME="$T/home/.config"
-unset XDG_DATA_HOME FIRSTMATE_ROOT FIRSTMATE_ORIGIN FM_HOME FM_BACKEND FM_CONFIG_ENV FM_CONFIG_ROOT \
+unset XDG_DATA_HOME ALTER_ROOT FIRSTMATE_ROOT FIRSTMATE_ORIGIN FM_HOME FM_BACKEND FM_CONFIG_ENV FM_CONFIG_ROOT \
   FM_SKILLS_ROOT FM_COMMANDS_ROOT FM_OMP_AGENTS_ROOT FM_SKILL_CACHE FM_BIN_DIR FM_PI_BIN FM_OMP_BIN \
   FM_PI_EXTENSIONS FM_FORK_ORIGIN_CWD FM_FORK_ORIGIN_IS_PROJECT PI_CODING_AGENT_DIR \
   FM_ROOT_OVERRIDE FM_DATA_OVERRIDE FM_STATE_OVERRIDE FM_CONFIG_OVERRIDE \
@@ -157,6 +157,7 @@ SH
     "$FIX_SRC/firstmate/stack-manifest.tsv" > "$d/firstmate/stack-manifest.tsv"
   seed_remote "$CONFIG_REMOTE" "$d"
   git clone -q "$CONFIG_REMOTE" "$CONFIG"
+  make_alter_remote
 }
 
 ALTER="$HOME/Developer/tools/alter"
@@ -180,14 +181,18 @@ SH
   chmod +x "$ALTER/install.sh"
 }
 
-# make_alter_repo: the stand-in alter as a Git checkout tracking a private remote.
+# The stand-in alter's private remote, which install.sh clones on a fresh machine.
 ALTER_REMOTE="$T/remotes/alter.git"
+export ALTER_REPO_URL="$ALTER_REMOTE"
+make_alter_remote() {
+  local real=$ALTER
+  ALTER="$T/seed-alter" make_alter
+  ALTER="$T/seed-alter"; seed_remote "$ALTER_REMOTE" "$ALTER"; ALTER=$real
+}
+# make_alter_repo: an installed alter checkout tracking that remote (install.sh
+# normally clones it; this keeps the cases that need one explicit).
 make_alter_repo() {
-  make_alter
-  git init -q -b main "$ALTER" && git -C "$ALTER" add -A && git -C "$ALTER" commit -qm seed
-  git clone -q --bare "$ALTER" "$ALTER_REMOTE"
-  git -C "$ALTER" remote add origin "$ALTER_REMOTE"
-  git -C "$ALTER" fetch -q origin && git -C "$ALTER" branch -q -u origin/main
+  [ -d "$ALTER/.git" ] || git clone -q "$ALTER_REMOTE" "$ALTER"
 }
 
 install_world() { make_world && "$FMC/install.sh" > "$T/install.out" 2>&1; }

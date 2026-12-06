@@ -7,7 +7,7 @@ set -u
 
 if [ "${1:-}" != --scenario ]; then
   failed=0
-  for s in happy classic_pin dirty_config dirty_official diverged_config fork_origin missing_tip unlanded_official partial alter_happy alter_dirty alter_unlanded; do
+  for s in happy classic_pin dirty_config dirty_official diverged_config fork_origin missing_tip unlanded_official partial alter_happy alter_fresh alter_disabled alter_dirty alter_unlanded; do
     printf '# %s\n' "$s"
     bash "${BASH_SOURCE[0]}" --scenario "$s" || failed=1
   done
@@ -58,8 +58,8 @@ case $2 in
     check 'pulled dispatch profile is live through the home link' \
       "$(jq -r '.default[0].effort' "$FMHOME/config/crew-dispatch.json")" medium
     has 'update reports completion' "$(cat "$T/update.out")" 'fm update complete'
-    has 'an absent alter is skipped, not refused' "$(cat "$T/update.out")" 'alter is not installed at'
-    has 'summary says alter is not installed' "$(cat "$T/update.out")" 'alter not installed'
+    has 'an installed, current alter is reported' "$(cat "$T/update.out")" 'alter already up to date'
+    has 'summary says alter is current' "$(cat "$T/update.out")" 'alter already up to date;'
     check_pins hc 'fast-forward and verify'
     check 'update preserves the existing pre-commit preference file' \
       "$(cmp -s "$FMHOME/data/captain.md" "$T/old-preferences" && printf unchanged)" unchanged
@@ -196,6 +196,24 @@ case $2 in
     run_update; status=$?
     check 'a repeated alter update is a clean no-op' "$status" 0
     has 'repeated update reports alter current' "$(cat "$T/update.out")" 'alter already up to date'
+    ;;
+  alter_fresh)
+    rm -rf "$ALTER" "$HOME/.agents/skills/alter"
+    push_change "$OFFICIAL_REMOTE" AGENTS.md 'official firstmate v2'
+    run_update; status=$?
+    check 'update on a machine without alter succeeds' "$status" 0
+    has 'update says install.sh will clone alter' "$(cat "$T/update.out")" 'install.sh will clone it'
+    check 'update leaves alter cloned' "$(git -C "$ALTER" rev-parse HEAD)" "$(remote_tip "$ALTER_REMOTE")"
+    has 'summary says alter was newly installed' "$(cat "$T/update.out")" 'alter newly installed at'
+    has 'update verifies without drift' "$(cat "$T/update.out")" 'verify: 0 drift item(s), 0 failure(s)'
+    ;;
+  alter_disabled)
+    push_change "$OFFICIAL_REMOTE" AGENTS.md 'official firstmate v2'
+    export ALTER_ROOT=none
+    run_update; status=$?
+    check 'update with alter disabled succeeds' "$status" 0
+    has 'update says alter is disabled' "$(cat "$T/update.out")" 'alter is disabled on this machine'
+    has 'summary says alter is disabled' "$(cat "$T/update.out")" 'alter disabled;'
     ;;
   alter_dirty)
     make_alter_repo && "$FMC/install.sh" > /dev/null 2>&1
