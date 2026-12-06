@@ -74,7 +74,7 @@ create missing operational-home directories.
 | `fm --harness omp` | Use OMP explicitly; harness fallback is not automatic |
 | `fm --model claude` | Choose a model preset for this launch only; also accepts `codex` or `grok` |
 | `fm --check` / `fm --print-command` | Inspect startup resolution / the resolved command without launching |
-| `fm update` | Fast-forward official FirstMate, then firstmate-config, then reconcile and verify this machine |
+| `fm update` | Fast-forward official FirstMate, then firstmate-config, then alter (if installed), then reconcile and verify this machine |
 
 Startup `--model` and `--harness` flags work in either order; `--model` is not
 an `update` option.
@@ -215,8 +215,15 @@ A running Captain is not restarted or notified. Instructions and skills it has
 already loaded stay as they are; end that session and run `fm` again to adopt
 updates.
 
-`fm update` does not pull alter; alter updates itself with `alter update`
-(fast-forward, then its own install), and its shared skill pins live in alter.
+**alter.** When alter is installed at `ALTER_ROOT` (default
+`~/Developer/tools/alter`), `fm update` checks it in the same first step with the
+same guards (Git root, a branch with an upstream, clean, no unfinished operation,
+no local-only or diverged commits), so a problem there also refuses the update
+before anything moves. After firstmate-config it fast-forwards alter; the
+`install.sh` run that follows invokes alter's own installer. An absent alter is
+reported and skipped. Running crewmates keep the alter skill they loaded; new
+tasks get the updated one. `alter update` does the same for alter alone, and
+alter's shared skill pins live in alter.
 
 ### Switching an existing home (separate maintenance)
 

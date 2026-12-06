@@ -7,7 +7,7 @@ set -u
 
 if [ "${1:-}" != --scenario ]; then
   failed=0
-  for s in happy classic_pin dirty_config dirty_official diverged_config fork_origin missing_tip unlanded_official partial; do
+  for s in happy classic_pin dirty_config dirty_official diverged_config fork_origin missing_tip unlanded_official partial alter_happy alter_dirty alter_unlanded; do
     printf '# %s\n' "$s"
     bash "${BASH_SOURCE[0]}" --scenario "$s" || failed=1
   done
@@ -58,6 +58,8 @@ case $2 in
     check 'pulled dispatch profile is live through the home link' \
       "$(jq -r '.default[0].effort' "$FMHOME/config/crew-dispatch.json")" medium
     has 'update reports completion' "$(cat "$T/update.out")" 'fm update complete'
+    has 'an absent alter is skipped, not refused' "$(cat "$T/update.out")" 'alter is not installed at'
+    has 'summary says alter is not installed' "$(cat "$T/update.out")" 'alter not installed'
     check_pins hc 'fast-forward and verify'
     check 'update preserves the existing pre-commit preference file' \
       "$(cmp -s "$FMHOME/data/captain.md" "$T/old-preferences" && printf unchanged)" unchanged
@@ -171,6 +173,52 @@ case $2 in
     has 'failure after the official move is a partial update' "$(cat "$T/update.out")" 'PARTIAL UPDATE'
     check 'official move is kept, not rolled back' "$(git -C "$OFFICIAL" rev-parse HEAD)" "$(remote_tip "$OFFICIAL_REMOTE")"
     check 'foreign dispatch link is left untouched' "$(readlink "$FMHOME/config/crew-dispatch.json")" "$T/elsewhere"
+    ;;
+  alter_happy)
+    make_alter_repo && "$FMC/install.sh" > /dev/null 2>&1
+    snapshot_pins || exit 1
+    printf '#!/bin/sh\nprintf "%%s\\n" alter >> "%s"\n' "$T/order.log" > "$ALTER/.git/hooks/post-merge"
+    chmod +x "$ALTER/.git/hooks/post-merge"
+    alter_old=$(git -C "$ALTER" rev-parse --short HEAD)
+    out=$("$HOME/.local/bin/fm" update --check 2>&1)
+    has 'update --check names the alter target' "$out" 'ALTER_TARGET: origin/main'
+    push_change "$OFFICIAL_REMOTE" AGENTS.md 'official firstmate v2'
+    push_change "$CONFIG_REMOTE" note 'new config'
+    push_change "$ALTER_REMOTE" skills/alter/NOTE.md 'learned something'
+    : > "$HOME/alter-calls.log"
+    run_update; status=$?
+    check 'update with alter succeeds' "$status" 0
+    check 'official, then config, then alter are fast-forwarded' "$(tr '\n' ' ' < "$T/order.log")" 'firstmate firstmate-config alter '
+    check 'alter reaches its remote tip' "$(git -C "$ALTER" rev-parse HEAD)" "$(remote_tip "$ALTER_REMOTE")"
+    has 'the updated alter is reconciled by its installer' "$(cat "$HOME/alter-calls.log")" 'alter-install reconcile'
+    has 'summary names the alter move' "$(cat "$T/update.out")" "alter $alter_old -> $(git -C "$ALTER" rev-parse --short HEAD)"
+    check_pins hc 'an alter update'
+    run_update; status=$?
+    check 'a repeated alter update is a clean no-op' "$status" 0
+    has 'repeated update reports alter current' "$(cat "$T/update.out")" 'alter already up to date'
+    ;;
+  alter_dirty)
+    make_alter_repo && "$FMC/install.sh" > /dev/null 2>&1
+    push_change "$OFFICIAL_REMOTE" AGENTS.md 'official firstmate v2'
+    push_change "$CONFIG_REMOTE" note 'upstream'
+    printf 'scratch\n' > "$ALTER/scratch"
+    run_update; status=$?
+    check 'a dirty alter is refused' "$status" 1
+    has 'refusal names the alter checkout' "$(cat "$T/update.out")" "alter checkout $ALTER"
+    official_unchanged 'dirty alter'
+    config_unchanged 'dirty alter'
+    check 'the dirty alter file is kept' "$(cat "$ALTER/scratch")" scratch
+    ;;
+  alter_unlanded)
+    make_alter_repo && "$FMC/install.sh" > /dev/null 2>&1
+    push_change "$OFFICIAL_REMOTE" AGENTS.md 'official firstmate v2'
+    printf 'mine\n' > "$ALTER/local" && git -C "$ALTER" add -A && git -C "$ALTER" commit -qm local
+    alter_head=$(git -C "$ALTER" rev-parse HEAD)
+    run_update; status=$?
+    check 'unlanded alter work is refused' "$status" 1
+    has 'refusal names unlanded alter work' "$(cat "$T/update.out")" 'unlanded work'
+    official_unchanged 'unlanded alter'
+    check 'the local alter commit is kept' "$(git -C "$ALTER" rev-parse HEAD)" "$alter_head"
     ;;
 esac
 finish

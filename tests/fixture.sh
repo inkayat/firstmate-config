@@ -180,4 +180,14 @@ SH
   chmod +x "$ALTER/install.sh"
 }
 
+# make_alter_repo: the stand-in alter as a Git checkout tracking a private remote.
+ALTER_REMOTE="$T/remotes/alter.git"
+make_alter_repo() {
+  make_alter
+  git init -q -b main "$ALTER" && git -C "$ALTER" add -A && git -C "$ALTER" commit -qm seed
+  git clone -q --bare "$ALTER" "$ALTER_REMOTE"
+  git -C "$ALTER" remote add origin "$ALTER_REMOTE"
+  git -C "$ALTER" fetch -q origin && git -C "$ALTER" branch -q -u origin/main
+}
+
 install_world() { make_world && "$FMC/install.sh" > "$T/install.out" 2>&1; }

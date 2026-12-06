@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# fm-update - bring the selected FirstMate distribution (FIRSTMATE_ROOT) and
-# this standalone firstmate-config checkout to their remote tips,
-# then reconcile this machine via its install.sh.
+# fm-update - bring the selected FirstMate distribution (FIRSTMATE_ROOT),
+# this standalone firstmate-config checkout and, when installed, the alter
+# worker agent checkout (ALTER_ROOT) to their remote tips, then reconcile this
+# machine via its install.sh (which also runs alter's installer).
 #
 # Order:
 #   1. Preconditions for BOTH repositories, before either is changed. Local
@@ -10,6 +11,11 @@
 #      checkout must be a plain fast-forward of (or equal to) its upstream.
 #   2. Fast-forward the FirstMate distribution checkout.
 #   3. Fast-forward this standalone firstmate-config checkout.
+#   3b. Fast-forward the alter checkout, when one is installed at ALTER_ROOT
+#      (default ~/Developer/tools/alter). Its preconditions (Git root, a branch
+#      with an upstream, clean, no unfinished operation, no local-only or
+#      diverged commits) are checked in step 1 with the other two; an absent
+#      alter is reported and skipped.
 #   4. Run its install.sh, then install.sh --verify.
 # A refusal in step 1 changes neither working tree. A failure after step 2
 # moved the distribution checkout is reported as a PARTIAL update, never as
@@ -43,9 +49,11 @@ while [ -L "$self" ]; do
 done
 CONFIG_ROOT="$(cd "$(dirname "$self")/.." && pwd -P)"
 FIRSTMATE_ROOT="${FIRSTMATE_ROOT:-$HOME/Developer/tools/firstmate}"
+ALTER_ROOT="${ALTER_ROOT:-$HOME/Developer/tools/alter}"
 export GIT_OPTIONAL_LOCKS=0
 
 OFFICIAL_UPDATED= # "<old> -> <new>" once the official fast-forward has landed
+ALTER_UPDATED=    # "<old> -> <new>" once the alter fast-forward has landed
 
 restart_note() {
   printf 'A running Captain keeps the instructions it loaded at startup and was not restarted or notified.\n'
@@ -57,11 +65,14 @@ die() {
     printf 'fm-update: PARTIAL UPDATE: FirstMate distribution was fast-forwarded (%s), but the firstmate-config update did not complete; fix the error above and re-run fm update\n' "$OFFICIAL_UPDATED" >&2
     restart_note >&2
   fi
+  [ -z "$ALTER_UPDATED" ] || printf 'fm-update: alter was fast-forwarded (%s) before the failure\n' "$ALTER_UPDATED" >&2
   exit 1
 }
+alter_refuse() { die "alter checkout $ALTER_ROOT: $1; nothing was changed"; }
 official_refuse() { die "FirstMate distribution checkout: $1; nothing was changed"; }
 git_c() { git -C "$CONFIG_ROOT" "$@"; }
 git_f() { git -C "$FIRSTMATE_ROOT" "$@"; }
+git_a() { git -C "$ALTER_ROOT" "$@"; }
 
 CHECK_ONLY=0
 case ${1:-} in
@@ -174,9 +185,50 @@ elif ! git_c merge-base --is-ancestor HEAD "$upstream"; then
   die "branch '$branch' has diverged from '$upstream' ($old vs $new); resolve it manually; nothing was changed"
 fi
 
+# --- 1c. alter, only when installed; the same guards as firstmate-config --------
+
+alter_present=no
+if [ -x "$ALTER_ROOT/install.sh" ]; then
+  alter_present=yes
+  top=$(git_a rev-parse --show-toplevel 2>/dev/null) || alter_refuse 'not a Git checkout'
+  [ "$(cd "$top" && pwd -P)" = "$(cd "$ALTER_ROOT" && pwd -P)" ] || alter_refuse "inside $top, not the root of a checkout"
+  a_branch=$(git_a symbolic-ref --quiet --short HEAD) || alter_refuse 'detached HEAD; check out a branch first'
+  a_git_dir=$(git_a rev-parse --absolute-git-dir) || alter_refuse 'cannot resolve its Git directory'
+  for op in MERGE_HEAD rebase-merge rebase-apply CHERRY_PICK_HEAD REVERT_HEAD BISECT_LOG; do
+    [ ! -e "$a_git_dir/$op" ] || alter_refuse "unfinished Git operation ($op)"
+  done
+  if [ -n "$(git_a status --porcelain)" ]; then
+    printf 'fm-update: uncommitted local changes in %s\n' "$ALTER_ROOT" >&2
+    git_a status --short >&2
+    alter_refuse 'commit or stash them yourself, then re-run'
+  fi
+  a_remote=$(git_a config --get "branch.$a_branch.remote") || a_remote=origin
+  if [ "$CHECK_ONLY" -eq 0 ]; then
+    printf 'Fetching alter %s...\n' "$a_remote"
+    git_a fetch --quiet "$a_remote" || alter_refuse "cannot fetch from '$a_remote'"
+  fi
+  a_upstream=$(git_a rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null) \
+    || alter_refuse "branch '$a_branch' has no upstream; set one with 'git -C $ALTER_ROOT branch -u $a_remote/$a_branch'"
+  a_old=$(git_a rev-parse --short HEAD)
+  a_new=$(git_a rev-parse --short "$a_upstream")
+  a_current=no
+  if [ "$(git_a rev-parse HEAD)" = "$(git_a rev-parse "$a_upstream")" ]; then
+    a_current=yes
+  elif git_a merge-base --is-ancestor "$a_upstream" HEAD; then
+    alter_refuse "branch '$a_branch' has $(git_a rev-list --count "$a_upstream..HEAD") local commit(s) not on $a_upstream (unlanded work)"
+  elif ! git_a merge-base --is-ancestor HEAD "$a_upstream"; then
+    alter_refuse "branch '$a_branch' has diverged from $a_upstream ($a_old vs $a_new); resolve it manually"
+  fi
+fi
+
 if [ "$CHECK_ONLY" -eq 1 ]; then
   printf 'UPDATE_SOURCE: %s\nUPDATE_BRANCH: %s\nUPDATE_TARGET: %s\nVALIDATED_COMMIT: %s\n' \
     "$official" "$f_default" "$f_upstream" "$SM_FIRSTMATE_COMMIT"
+  if [ "$alter_present" = yes ]; then
+    printf 'ALTER_ROOT: %s\nALTER_TARGET: %s\n' "$ALTER_ROOT" "$a_upstream"
+  else
+    printf 'ALTER_ROOT: %s (not installed; skipped)\n' "$ALTER_ROOT"
+  fi
   printf 'CHECK_ONLY: local refs; no fetch, update or install\n'
   exit 0
 fi
@@ -197,7 +249,22 @@ printf '\n'
 
 # --- 3. firstmate-config -----------------------------------------------------
 
+update_alter() { # step 3b: after firstmate-config settled, before reconciling
+  if [ "$alter_present" = no ]; then
+    printf '\nalter is not installed at %s; skipped\n' "$ALTER_ROOT"
+  elif [ "$a_current" = yes ]; then
+    printf '\nalter already up to date: %s at %s (%s)\n' "$a_branch" "$a_old" "$a_upstream"
+  else
+    git_a merge --ff-only --quiet "$a_upstream" || die "fast-forward of alter to $a_upstream failed; alter was not changed"
+    ALTER_UPDATED="$a_old -> $a_new"
+    printf '\nUpdated alter %s: %s -> %s (%s commits from %s)\n' \
+      "$a_branch" "$a_old" "$a_new" "$(git_a rev-list --count "$a_old..HEAD")" "$a_upstream"
+    git_a --no-pager log --oneline "$a_old..HEAD"
+  fi
+}
+
 reconcile() { # <label> after the checkout is settled at its final commit
+  update_alter
   printf '\nReconciling machine state (%s)...\n' "$1"
   install_out=$("$CONFIG_ROOT/install.sh"); install_status=$?
   printf '%s\n' "$install_out"
@@ -229,7 +296,12 @@ fi
 
 # --- 4. summary -------------------------------------------------------------
 
-printf '\nfm update complete: FirstMate distribution %s; firstmate-config %s; machine reconciled and verified.\n' \
-  "${OFFICIAL_UPDATED:-already up to date}" "$([ "$current" = yes ] && printf 'already up to date' || printf '%s -> %s' "$old" "$new")"
+case $alter_present in
+  yes) alter_summary=${ALTER_UPDATED:-already up to date} ;;
+  *) alter_summary='not installed' ;;
+esac
+printf '\nfm update complete: FirstMate distribution %s; firstmate-config %s; alter %s; machine reconciled and verified.\n' \
+  "${OFFICIAL_UPDATED:-already up to date}" "$([ "$current" = yes ] && printf 'already up to date' || printf '%s -> %s' "$old" "$new")" "$alter_summary"
 [ -z "$OFFICIAL_UPDATED" ] || restart_note
+[ -z "$ALTER_UPDATED" ] || printf 'Running crewmates keep the alter skill they loaded; new tasks get the updated one.\n'
 printf 'Secondmates and projects were not updated.\n'
