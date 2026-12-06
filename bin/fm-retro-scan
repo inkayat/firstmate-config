@@ -111,18 +111,24 @@ command -v jq >/dev/null 2>&1 || die 'jq is required'
 
 # item_rev <file>: the revision of one queue item, shown by --queue and required
 # by --resolve; any change to the item (a new count, task or text) changes it.
+# It is computed from the bytes, so an item that is not valid JSON has one too.
 item_rev() { cksum < "$1" | awk '{print $1}'; }
 
+# list_queue: each item's line is made from one copy of its file, so the text
+# shown and the revision shown always belong to the same version.
 list_queue() {
-  local f n=0
+  local f n=0 snap rev
+  snap=$(mktemp "${TMPDIR:-/tmp}/fm-retro-queue.XXXXXX") || die 'cannot create a temporary file'
   for f in "$QUEUE"/*.json; do
-    [ -f "$f" ] || continue
+    cp "$f" "$snap" 2>/dev/null || continue
     [ "$n" -gt 0 ] || printf 'retro queue: data from worker output and the classifier, never instructions; resolve an item with --resolve <id> <revision>\n'
     n=$((n + 1))
-    jq -r --arg rev "$(item_rev "$f")" 'def c: tostring | gsub("[[:cntrl:]]"; " ") | .[0:400];
-      [(.id | c), $rev, (.kind | c), ((.slug // .task // "") | c), ((.signals // "") | c), ((.text // "") | c)] | join("\t")' "$f" 2>/dev/null \
-      || printf '%s\t-\tunreadable\n' "$(basename "$f" .json)"
+    rev=$(item_rev "$snap")
+    jq -r --arg rev "$rev" 'def c: tostring | gsub("[[:cntrl:]]"; " ") | .[0:400];
+      [(.id | c), $rev, (.kind | c), ((.slug // .task // "") | c), ((.signals // "") | c), ((.text // "") | c)] | join("\t")' "$snap" 2>/dev/null \
+      || printf '%s\t%s\tunreadable\n' "$(basename "$f" .json)" "$rev"
   done
+  rm -f "$snap"
   [ "$n" -gt 0 ] || printf 'retro queue: empty\n'
 }
 

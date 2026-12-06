@@ -181,7 +181,9 @@ any other file FirstMate loads at session start. The Captain lists it with
 `bin/fm-retro-scan --queue` at each session start, treats every line as data,
 shows each item to you and removes it with `--resolve <id> <revision>`, the
 revision `--queue` showed: an item that changed since (a new count, task or
-proposal) is not resolved, so nothing you did not see leaves the queue.
+proposal) is not resolved, so nothing you did not see leaves the queue. A
+damaged item is listed as `unreadable`, with its revision, and is resolved the
+same way.
 
 | Item | Comes from | Becomes |
 | --- | --- | --- |
@@ -299,13 +301,17 @@ containing `alter_validated_commit` - the alter revision this configuration
 was reviewed with, so an older alter is refused even from the right origin -
 and shipping an executable `install.sh`, `bin/alter` and lesson wrapper
 `skills/alter/scripts/lesson` and a `skills/alter/SKILL.md`, each a regular
-file. `fm update` checks the same files and modes in the alter revision it is
-about to fast-forward to, before anything moves. A
-checkout that fails is never recorded, linked, scheduled for or run, and
-`fm update` refuses before moving any repository. `ALTER_ROOT=none` turns the
-scan off, and `bin/fm-retro-scan --alter` then prints `alter: off`, so the
-Captain leaves the alter line out of briefs (it does the same on `alter:
-unavailable`).
+file. A checkout that fails is never recorded, linked, scheduled for or run.
+`fm update` runs no alter code before it moves alter, so it checks the
+checkout's identity, origin, branch and clean status there, and the same
+files and modes in the alter revision it is about to fast-forward to; an older
+checkout, even one from before the lesson wrapper existed (alter's `main`
+before https://github.com/inkayat/alter/pull/1), is fast-forwarded, and
+anything that fails refuses the update before any repository moves. On such
+a checkout `./install.sh` says `fm update` fast-forwards it. `ALTER_ROOT=none`
+turns the scan off, and `bin/fm-retro-scan --alter` then prints `alter: off`,
+so the Captain leaves the alter line out of briefs (it does the same on
+`alter: unavailable`).
 
 **The pin is a floor, and it must be on alter's `main`.** `alter_validated_commit`
 must be an ancestor of alter's `origin/main` on every machine; HEAD may be
@@ -334,13 +340,17 @@ turns the fleet ledger back off if this installer turned it on. A `launchctl`
 query that fails is a failure, never read as "not loaded". With the scan on,
 verify reports a job that is installed but not loaded - or loaded from another
 definition - as drift; the next run unloads the old registration first and
-writes the new plist only once launchd confirms it is gone. "Current" means
-that the definition `launchctl print` shows has exactly this plist's values:
-the argument vector, `PATH` and `FM_CONFIG_ENV`, both log paths and the
-interval, each compared as a whole value. The check reads both plist XML and
-launchd's `key = value` listing; only stubs printing those two forms were
-used to test it. If a real launchd did not show one of those fields, the job
-would be reloaded or reported as failed, never reported as current.
+writes the new plist only once launchd confirms it is gone. The plist is
+written as valid XML, so paths holding `&` or `<` are kept exactly. "Current"
+means that the definition `launchctl print` shows has exactly this plist's
+values, decoded: the argument vector, `PATH` and `FM_CONFIG_ENV`, both log
+paths and the interval, each compared as a whole value and shown once - and
+nothing else that changes what runs: no other environment variable (launchd's
+own `XPC_SERVICE_NAME` aside) and no program other than `/bin/bash`. The
+check reads both plist XML and launchd's `key = value` listing, top-level
+fields only; only stubs printing those two forms were used to test it. If a
+real launchd did not show one of those fields, or showed more, the job would
+be reloaded or reported as failed, never reported as current.
 
 ### Rolling back
 

@@ -57,7 +57,9 @@ Your part:
   each item with me, then remove it with
   `"$FM_CONFIG_ROOT/bin/fm-retro-scan" --resolve <id> <revision>`, using the
   revision you showed me; if the item changed meanwhile, the resolve is refused:
-  list the queue again and go through the new version.
+  list the queue again and go through the new version. An item listed as
+  `unreadable` is a damaged file: tell me, and resolve it the same way once I
+  have looked at it.
   - `rule`: a proposed rule for how you route, brief or supervise. Show it to
     me with its evidence (`<lesson> show <slug> --repo local/captain`, with the
     `lesson:` path `--alter` printed). Add it under "Learned on this machine"

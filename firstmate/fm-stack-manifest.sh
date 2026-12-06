@@ -172,7 +172,17 @@ stack_alter_path_check() {
   return 0
 }
 
-stack_alter_check() { # <root> <fm_home> [source|target] -> silent 0, or prints a reason and returns 1
+# stack_alter_check <root> <fm_home> [mode]: silent 0, or prints a reason and
+# returns 1. Every mode checks identity: the checkout root, exactly alter's
+# origin, the tracked branch, no unfinished operation, a clean status.
+#   full    (default; install.sh, the scan, --alter: alter code is about to
+#           run) also: contains the reviewed revision, is published, and its
+#           working files are the interface.
+#   source  (fm update, before fetching) identity only: an older checkout,
+#           even one that predates the interface, is fast-forwarded, never run.
+#   target  (fm update, after fetching, before moving) also: the revision it
+#           moves to contains the reviewed one and its tree is the interface.
+stack_alter_check() {
   local root=$1 home=${2:-} mode=${3:-full} phys top urls effective branch git_dir op status
   stack_alter_path_check "$root" "$home" || return 1
   [ -d "$root" ] || { printf '%s is not a directory' "$root"; return 1; }
@@ -206,7 +216,7 @@ stack_alter_check() { # <root> <fm_home> [source|target] -> silent 0, or prints 
     git -C "$phys" merge-base --is-ancestor "$SM_ALTER_COMMIT" "refs/remotes/origin/$SM_ALTER_BRANCH" 2>/dev/null \
       || { printf 'origin/%s does not contain the reviewed alter revision %s' "$SM_ALTER_BRANCH" "$SM_ALTER_COMMIT"; return 1; }
     # The revision fm update is about to fast-forward to must have the same
-    # interface the working checkout is checked for below.
+    # interface full mode checks in the working checkout.
     stack_alter_tree_check "$phys" "refs/remotes/origin/$SM_ALTER_BRANCH" \
       || { printf 'origin/%s has no executable install.sh, bin/alter and skills/alter/scripts/lesson with skills/alter/SKILL.md' "$SM_ALTER_BRANCH"; return 1; }
   elif [ "$mode" = full ]; then
@@ -214,10 +224,10 @@ stack_alter_check() { # <root> <fm_home> [source|target] -> silent 0, or prints 
       || { printf 'is older than (or diverged from) the reviewed alter revision %s; fm update fast-forwards it' "$SM_ALTER_COMMIT"; return 1; }
     git -C "$phys" merge-base --is-ancestor HEAD "refs/remotes/origin/$SM_ALTER_BRANCH" 2>/dev/null \
       || { printf 'has commits that are not on origin/%s; only published alter revisions run here' "$SM_ALTER_BRANCH"; return 1; }
-  fi
-  if ! { [ -f "$phys/install.sh" ] && [ -x "$phys/install.sh" ] && [ -f "$phys/bin/alter" ] && [ -x "$phys/bin/alter" ] \
-         && [ -f "$phys/skills/alter/SKILL.md" ] && [ -f "$phys/skills/alter/scripts/lesson" ] && [ -x "$phys/skills/alter/scripts/lesson" ]; }; then
-    printf 'has no executable install.sh, bin/alter and skills/alter/scripts/lesson with skills/alter/SKILL.md'; return 1
+    if ! { [ -f "$phys/install.sh" ] && [ -x "$phys/install.sh" ] && [ -f "$phys/bin/alter" ] && [ -x "$phys/bin/alter" ] \
+           && [ -f "$phys/skills/alter/SKILL.md" ] && [ -f "$phys/skills/alter/scripts/lesson" ] && [ -x "$phys/skills/alter/scripts/lesson" ]; }; then
+      printf 'has no executable install.sh, bin/alter and skills/alter/scripts/lesson with skills/alter/SKILL.md'; return 1
+    fi
   fi
   return 0
 }

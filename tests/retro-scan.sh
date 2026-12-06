@@ -28,7 +28,7 @@ case "$*" in
   "lesson show claimed-slug"*) printf "this task: not counted\ndistinct tasks: 1\nthreshold: not yet (1/2)\n" ;;
   "lesson show resolved-slug"*) printf "this task: counted\ndistinct tasks: %s\nthreshold: reached - ask\n" "$(cat "$HOME/resolved-count" 2>/dev/null || echo 2)" ;;
   "lesson show odd-slug"*) printf "this task: counted\ndistinct tasks: 2\nthreshold: maybe later\n" ;;
-  *"--class odd-class"*) echo "threshold: unclear" ;;
+  *"--class odd-class"*|*"--class odd-captain"*) echo "threshold: unclear" ;;
   *"--class broken-store"*) echo "alter: cannot write the observation" >&2; exit 1 ;;
   *"--class stale-fixture"*|*"--class wrong-repo-brief"*) echo "threshold: reached - ask" ;;
   *) echo "threshold: not yet (1/2)" ;;
@@ -134,6 +134,14 @@ check 'the revision shown now resolves it' "$("$SCAN" --resolve "$id" "$rev" 2>&
 check 'a resolved item is gone' "$([ -e "$Q/$id.json" ] && printf kept || printf gone)" gone
 out=$("$SCAN" --resolve ../retro-scan.seen 1 2>&1); check 'resolve refuses anything but a queue id' "$?" 1
 check 'a refused resolve removes nothing' "$([ -f "$FM_HOME/state/retro-scan.seen" ] && printf kept)" kept
+# A damaged item (outside damage or a hand edit) is listed with its revision
+# and resolved like any other, once looked at.
+printf '{"id": "review-damaged", "kind": "rev' > "$Q/review-damaged.json"
+line=$("$SCAN" --queue | grep '^review-damaged')
+rev=$(printf '%s' "$line" | cut -f2)
+check 'a damaged item is listed as unreadable with a revision' "$(printf '%s' "$line" | cut -f3):$(printf '%s\n' "$rev" | grep -cx '[0-9][0-9]*')" unreadable:1
+check 'the revision shown resolves it' "$("$SCAN" --resolve review-damaged "$rev" 2>&1)" 'resolved review-damaged'
+check 'the damaged item is gone' "$([ -e "$Q/review-damaged.json" ] && printf kept || printf gone)" gone
 
 # --- opted-in classifier ------------------------------------------------------------
 rm -rf "$Q" && : > "$FM_HOME/state/retro-scan.seen" && : > "$HOME/alter.log"
@@ -238,12 +246,22 @@ has 'show is asked about this very task' "$(cat "$HOME/alter.log")" 'lesson show
 has 'a threshold result alter does not define is a review item' "$(cat "$Q/review-$(key otask)-odd-slug.json" 2>/dev/null)" 'threshold result this scan does not know'
 check 'it queues no learn task' "$([ -e "$Q/learn-odd-slug.json" ] && printf queued || printf not-queued)" not-queued
 : > "$FM_HOME/state/retro-scan.seen" && rm -rf "$Q"
-printf '#!/bin/sh\ncat > /dev/null\necho %s\n' "'{\"target\":\"worker\",\"slug\":\"odd-class\",\"trigger\":\"odd\",\"evidence\":\"odd\",\"irreversible\":false}'" > "$T/stubs/model3"
+cat > "$T/stubs/model3" <<'SH'
+#!/bin/sh
+p=$(cat)
+case $p in
+  *'odd captain'*) echo '{"target":"captain","slug":"odd-captain","trigger":"odd","evidence":"odd","rule":"a rule"}' ;;
+  *) echo '{"target":"worker","slug":"odd-class","trigger":"odd","evidence":"odd","irreversible":false}' ;;
+esac
+SH
 chmod +x "$T/stubs/model3"
 disp onote; st onote failed ' odd note'; merged onote
+disp cnote; st cnote failed ' odd captain'; merged cnote
 FM_RETRO_MODEL="$T/stubs/model3" "$SCAN" > /dev/null 2>&1
 has 'an unknown threshold result after a classifier note is a review item' "$(cat "$Q/review-$(key onote)-odd-class.json" 2>/dev/null)" 'threshold result this scan does not know'
 check 'that task is marked seen with its review item stored' "$(grep -cx onote "$FM_HOME/state/retro-scan.seen")" 1
+has 'an unknown threshold result after a captain note is a review item' "$(cat "$Q/review-$(key cnote).json" 2>/dev/null)" 'captain observation odd-captain was recorded for task cnote, but alter gave a threshold result this scan does not know'
+check 'it proposes no rule' "$([ -e "$Q/rule-odd-captain.json" ] && printf queued || printf none)" none
 
 # --- a reported lesson needs this task's own note; handled items need new evidence -----
 : > "$FM_HOME/state/retro-scan.seen" && rm -rf "$Q"

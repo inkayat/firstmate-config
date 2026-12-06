@@ -179,42 +179,62 @@ job_state() { # -> loaded | absent | unknown
 RETRO_INTERVAL=10800
 RETRO_PATH_ENV="$BIN_DIR:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 RETRO_LOG="$FM_HOME/state/retro-scan.log"
+# xml_escape <text>: the text as plist (XML) character data.
+xml_escape() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g' -e "s/'/\&apos;/g"; }
 # job_fields: stdin is a job definition as `launchctl print` shows it, either
-# as plist XML or as launchd's own `key = value` listing; stdout is one
-# "<field>=<value>" line per field that decides what runs: arg= (in order),
-# env:<NAME>=, stdout=, stderr=, interval=.
+# as plist XML (values decoded) or as launchd's own `key = value` listing;
+# stdout is one "<field>=<value>" line per top-level field that decides what
+# runs: program=, arg= (in order), env:<NAME>=, stdout=, stderr=, interval=.
+# Keys inside other nested dictionaries or blocks are not top-level fields.
 job_fields() {
-  tr '<' '\n' | awk '
-    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
-    /^key>/ { k = substr($0, 5)
-              if (k == "ProgramArguments") inargs = 1; else if (k == "EnvironmentVariables") inenv = 1
-              else if (inenv) envkey = k; else last = k
-              next }
-    /^\/array>/ { inargs = 0; next }
-    /^\/dict>/ { inenv = 0; next }
-    /^string>/ { v = substr($0, 8)
-                 if (inargs) print "arg=" v
-                 else if (inenv && envkey != "") { print "env:" envkey "=" v; envkey = "" }
-                 else if (last == "StandardOutPath") print "stdout=" v
-                 else if (last == "StandardErrorPath") print "stderr=" v
-                 next }
-    /^integer>/ { if (last == "StartInterval") print "interval=" substr($0, 9); next }
-    /^[ \t]*arguments = \{/ { largs = 1; next }
-    largs && /^[ \t]*\}/ { largs = 0; next }
-    largs { print "arg=" trim($0); next }
-    /^[ \t]*environment = \{/ { lenv = 1; next }
-    lenv && /^[ \t]*\}/ { lenv = 0; next }
-    lenv && / => / { i = index($0, " => "); print "env:" trim(substr($0, 1, i - 1)) "=" trim(substr($0, i + 4)); next }
-    /^[ \t]*stdout path = / { print "stdout=" trim(substr($0, index($0, " = ") + 3)); next }
-    /^[ \t]*stderr path = / { print "stderr=" trim(substr($0, index($0, " = ") + 3)); next }
-    /^[ \t]*run interval = / { v = trim(substr($0, index($0, " = ") + 3)); sub(/ seconds$/, "", v); print "interval=" v; next }
-  '
+  local def
+  def=$(cat)
+  case $def in
+    *'<plist'*)
+      printf '%s\n' "$def" | tr '<' '\n' | awk '
+        function dec(s) { gsub(/&lt;/, "<", s); gsub(/&gt;/, ">", s); gsub(/&quot;/, "\"", s); gsub(/&apos;/, "\047", s); gsub(/&amp;/, "\\&", s); return s }
+        /^dict>/ { depth++; if (pending) { inenv = 1; pending = 0 }; next }
+        /^\/dict>/ { if (inenv && depth == 2) inenv = 0; depth--; next }
+        /^key>/ { k = dec(substr($0, 5)); last = ""; envkey = ""
+                  if (inenv && depth == 2) envkey = k
+                  else if (depth == 1) { last = k; pending = (k == "EnvironmentVariables") }
+                  next }
+        /^array>/ { if (depth == 1 && last == "ProgramArguments") inargs = 1; next }
+        /^\/array>/ { inargs = 0; next }
+        /^string>/ { v = dec(substr($0, 8))
+                     if (inargs) print "arg=" v
+                     else if (envkey != "") print "env:" envkey "=" v
+                     else if (last == "StandardOutPath") print "stdout=" v
+                     else if (last == "StandardErrorPath") print "stderr=" v
+                     else if (last == "Program") print "program=" v
+                     if (!inargs) { last = ""; envkey = "" }
+                     next }
+        /^integer>/ { if (last == "StartInterval") print "interval=" substr($0, 9); last = ""; next }' ;;
+    *)
+      printf '%s\n' "$def" | awk '
+        function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+        { line = trim($0) }
+        line ~ /= \{$/ { depth++
+                         block = ""
+                         if (depth == 2 && line == "arguments = {") block = "args"
+                         if (depth == 2 && line == "environment = {") block = "env"
+                         next }
+        line == "}" { if (depth == 2) block = ""; depth--; next }
+        depth == 2 && block == "args" { print "arg=" line; next }
+        depth == 2 && block == "env" { i = index(line, " => "); if (i) print "env:" substr(line, 1, i - 1) "=" substr(line, i + 4); next }
+        depth == 1 && line ~ /^program = / { print "program=" substr(line, 11); next }
+        depth == 1 && line ~ /^stdout path = / { print "stdout=" substr(line, 15); next }
+        depth == 1 && line ~ /^stderr path = / { print "stderr=" substr(line, 15); next }
+        depth == 1 && line ~ /^run interval = / { v = substr(line, 16); sub(/ seconds$/, "", v); print "interval=" v; next }' ;;
+  esac
 }
 # job_current: the definition launchd has loaded has exactly the values of the
-# current plist for every field that decides what runs: the argument vector,
-# PATH and FM_CONFIG_ENV, both log destinations and the interval. A field
-# launchd does not show, or shows twice, makes the job not current (it is
-# reloaded, or the run fails), never current.
+# current plist for each field this installer writes - the argument vector,
+# PATH and FM_CONFIG_ENV, both log destinations and the interval - and nothing
+# else that changes what runs: no other environment variable (launchd adds
+# XPC_SERVICE_NAME itself) and no program other than the first argument. A
+# field launchd does not show, or shows twice, makes the job not current (it
+# is reloaded, or the run fails), never current.
 job_current() {
   local out fields line k
   out=$("$LAUNCHCTL" print "gui/$(id -u)/$RETRO_LABEL" 2>/dev/null) || return 1
@@ -226,6 +246,12 @@ job_current() {
   for k in 'env:PATH' 'env:FM_CONFIG_ENV' stdout stderr interval; do
     [ "$(printf '%s\n' "$fields" | grep -c "^$k=")" -eq 1 ] || return 1
   done
+  if printf '%s\n' "$fields" | grep '^env:' | grep -qv -e '^env:PATH=' -e '^env:FM_CONFIG_ENV=' -e '^env:XPC_SERVICE_NAME='; then return 1; fi
+  case $(printf '%s\n' "$fields" | grep -c '^program=') in
+    0) ;;
+    1) printf '%s\n' "$fields" | grep -qxF 'program=/bin/bash' || return 1 ;;
+    *) return 1 ;;
+  esac
 }
 plist_ours() { [ -f "$RETRO_PLIST" ] && grep -q 'Written by firstmate-config/install.sh' "$RETRO_PLIST"; }
 # retire_retro_job: the job is unloaded and this installer's plist is gone;
@@ -719,23 +745,24 @@ case $retro_want in
     if [ "$retro_platform" != Darwin ]; then
       warn "no launchd here: schedule $CONFIG_ROOT/bin/fm-retro-scan every few hours (cron or a systemd timer)"
     else
+      # Every value is written as XML character data: a path may hold & or <.
       plist_body=$(cat <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!-- Written by firstmate-config/install.sh: bin/fm-retro-scan every three hours. -->
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>$RETRO_LABEL</string>
+  <key>Label</key><string>$(xml_escape "$RETRO_LABEL")</string>
   <key>ProgramArguments</key>
-  <array><string>/bin/bash</string><string>$CONFIG_ROOT/bin/fm-retro-scan</string></array>
+  <array><string>/bin/bash</string><string>$(xml_escape "$CONFIG_ROOT/bin/fm-retro-scan")</string></array>
   <key>EnvironmentVariables</key>
   <dict>
-    <key>PATH</key><string>$RETRO_PATH_ENV</string>
-    <key>FM_CONFIG_ENV</key><string>$ENV_FILE</string>
+    <key>PATH</key><string>$(xml_escape "$RETRO_PATH_ENV")</string>
+    <key>FM_CONFIG_ENV</key><string>$(xml_escape "$ENV_FILE")</string>
   </dict>
   <key>StartInterval</key><integer>$RETRO_INTERVAL</integer>
-  <key>StandardOutPath</key><string>$RETRO_LOG</string>
-  <key>StandardErrorPath</key><string>$RETRO_LOG</string>
+  <key>StandardOutPath</key><string>$(xml_escape "$RETRO_LOG")</string>
+  <key>StandardErrorPath</key><string>$(xml_escape "$RETRO_LOG")</string>
 </dict>
 </plist>
 EOF

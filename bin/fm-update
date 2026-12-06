@@ -226,7 +226,9 @@ alter_present=no
 if [ "$ALTER_ROOT" != none ] && { [ -e "$ALTER_ROOT" ] || [ -L "$ALTER_ROOT" ]; }; then
   alter_present=yes
   # Identity first, from local state only: nothing is fetched from a checkout
-  # whose source is not exactly alter's.
+  # whose source is not exactly alter's. Nothing of alter runs here, so an
+  # older checkout need not have today's interface: the revision it moves to
+  # is checked before anything moves, and install.sh checks the working files.
   problem=$(stack_alter_check "$ALTER_ROOT" "$FM_HOME" source) \
     || alter_refuse "$problem; move it, point ALTER_ROOT at a clean checkout of $SM_ALTER_REPO, or set ALTER_ROOT=none"
   a_branch=$SM_ALTER_BRANCH
@@ -236,16 +238,18 @@ if [ "$ALTER_ROOT" != none ] && { [ -e "$ALTER_ROOT" ] || [ -L "$ALTER_ROOT" ]; 
       || alter_refuse "cannot fetch '$a_branch' from $SM_ALTER_REPO"
     problem=$(stack_alter_check "$ALTER_ROOT" "$FM_HOME" target) || alter_refuse "$problem"
   fi
-  a_upstream="origin/$a_branch"
+  # Operations use the full ref the checks read, never a name a local branch
+  # or tag could shadow; messages use the short name.
+  a_upstream="origin/$a_branch" a_ref="refs/remotes/origin/$a_branch"
   a_old=$(git_a rev-parse --short HEAD)
-  a_new=$(git_a rev-parse --short --verify "$a_upstream^{commit}") \
+  a_new=$(git_a rev-parse --short --verify "$a_ref^{commit}") \
     || alter_refuse "missing local $a_upstream; fetch it explicitly"
   a_current=no
-  if [ "$(git_a rev-parse HEAD)" = "$(git_a rev-parse "$a_upstream")" ]; then
+  if [ "$(git_a rev-parse HEAD)" = "$(git_a rev-parse "$a_ref")" ]; then
     a_current=yes
-  elif git_a merge-base --is-ancestor "$a_upstream" HEAD; then
-    alter_refuse "branch '$a_branch' has $(git_a rev-list --count "$a_upstream..HEAD") local commit(s) not on $a_upstream (unlanded work)"
-  elif ! git_a merge-base --is-ancestor HEAD "$a_upstream"; then
+  elif git_a merge-base --is-ancestor "$a_ref" HEAD; then
+    alter_refuse "branch '$a_branch' has $(git_a rev-list --count "$a_ref..HEAD") local commit(s) not on $a_upstream (unlanded work)"
+  elif ! git_a merge-base --is-ancestor HEAD "$a_ref"; then
     alter_refuse "branch '$a_branch' has diverged from $a_upstream ($a_old vs $a_new); resolve it manually"
   fi
 elif [ "$ALTER_ROOT" != none ]; then
@@ -258,7 +262,7 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
     "$official" "$f_default" "$f_upstream" "$SM_FIRSTMATE_COMMIT"
   if [ "$alter_present" = yes ]; then
     printf 'ALTER_ROOT: %s\nALTER_TARGET: %s\n' "$ALTER_ROOT" "$a_upstream"
-    if git_a merge-base --is-ancestor "$SM_ALTER_COMMIT" "$a_upstream" 2>/dev/null; then
+    if git_a merge-base --is-ancestor "$SM_ALTER_COMMIT" "$a_ref" 2>/dev/null; then
       printf 'ALTER_VALIDATED_COMMIT: %s (contained in local %s)\n' "$SM_ALTER_COMMIT" "$a_upstream"
     else
       printf 'ALTER_VALIDATED_COMMIT: %s (NOT in local %s; fm update refuses until it is)\n' "$SM_ALTER_COMMIT" "$a_upstream"
@@ -294,7 +298,7 @@ update_alter() { # step 3b: after firstmate-config settled, before reconciling
   elif [ "$a_current" = yes ]; then
     printf '\nalter already up to date: %s at %s (%s)\n' "$a_branch" "$a_old" "$a_upstream"
   else
-    git_a merge --ff-only --quiet "$a_upstream" || die "fast-forward of alter to $a_upstream failed; alter was not changed"
+    git_a merge --ff-only --quiet "$a_ref" || die "fast-forward of alter to $a_upstream failed; alter was not changed"
     ALTER_UPDATED="$a_old -> $a_new"
     printf '\nUpdated alter %s: %s -> %s (%s commits from %s)\n' \
       "$a_branch" "$a_old" "$a_new" "$(git_a rev-list --count "$a_old..HEAD")" "$a_upstream"

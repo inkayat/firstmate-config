@@ -7,7 +7,7 @@ set -u
 
 if [ "${1:-}" != --scenario ]; then
   failed=0
-  for s in happy classic_pin dirty_config dirty_official diverged_config fork_origin missing_tip unlanded_official partial verify_drift alter_happy alter_fresh alter_disabled alter_foreign alter_wrong_origin alter_old_target alter_pin_bump unsupported_manifest alter_target_interface alter_dirty alter_unlanded scan_off_update; do
+  for s in happy classic_pin dirty_config dirty_official diverged_config fork_origin missing_tip unlanded_official partial verify_drift alter_happy alter_fresh alter_disabled alter_foreign alter_wrong_origin alter_old_target alter_pin_bump unsupported_manifest alter_target_interface alter_pre_wrapper alter_dirty alter_unlanded scan_off_update; do
     printf '# %s\n' "$s"
     bash "${BASH_SOURCE[0]}" --scenario "$s" || failed=1
   done
@@ -324,6 +324,49 @@ case $2 in
     check 'an alter target with a non-executable wrapper is refused' "$status:$(grep -c 'origin/main has no executable install.sh' "$T/update.out")" 1:1
     official_unchanged 'alter target with a non-executable wrapper'
     check 'alter target with a non-executable wrapper: alter checkout not moved' "$(git -C "$ALTER" rev-parse HEAD)" "$alter_before"
+    # Each other interface file, missing or not executable, is refused the same way.
+    for variant in 'bin/alter not executable' 'no skills/alter/SKILL.md' 'no install.sh'; do
+      git -C "$w" checkout -q "$alter_before" -- .
+      case $variant in
+        'bin/alter not executable') git -C "$w" update-index --chmod=-x bin/alter ;;
+        'no skills/alter/SKILL.md') git -C "$w" rm -q skills/alter/SKILL.md ;;
+        'no install.sh') git -C "$w" rm -q install.sh ;;
+      esac
+      git -C "$w" commit -qm "$variant" && git -C "$w" push -q origin HEAD:main
+      run_update; status=$?
+      check "an alter target with $variant is refused before anything moves" \
+        "$status:$(grep -c 'origin/main has no executable install.sh' "$T/update.out"):$(git -C "$OFFICIAL" rev-parse HEAD):$(git -C "$ALTER" rev-parse HEAD)" \
+        "1:1:$official_before:$alter_before"
+    done
+    ;;
+  alter_pre_wrapper)
+    # The installed alter checkout predates the lesson wrapper (as alter's main
+    # did before https://github.com/inkayat/alter/pull/1): clean, on main,
+    # tracking origin, behind the pinned revision that ships the wrapper. fm
+    # update fast-forwards it without running any of its old code; install.sh
+    # then checks the new working files.
+    make_alter_repo && "$FMC/install.sh" > /dev/null 2>&1
+    w="$T/alter-history"
+    git clone -q "$ALTER_REMOTE" "$w" && git -C "$w" rm -q skills/alter/scripts/lesson
+    for f in install.sh bin/alter; do
+      # shellcheck disable=SC2016 # $HOME belongs to the written script
+      printf '#!/bin/sh\ntouch "$HOME/legacy-alter-ran"\n' > "$w/$f"
+    done
+    git -C "$w" add -A && git -C "$w" commit -qm 'alter before the wrapper' && git -C "$w" push -q origin HEAD:main
+    old=$(git -C "$w" rev-parse HEAD)
+    git -C "$w" checkout -q HEAD~1 -- . && git -C "$w" commit -qm 'the lesson wrapper' && git -C "$w" push -q origin HEAD:main
+    new=$(git -C "$w" rev-parse HEAD)
+    git -C "$ALTER" fetch -q origin && git -C "$ALTER" merge -q --ff-only "$old"
+    check 'the installed checkout predates the wrapper and is clean' \
+      "$([ -e "$ALTER/skills/alter/scripts/lesson" ] && printf wrapper || printf none):$(git -C "$ALTER" status --porcelain)" 'none:'
+    push_change "$CONFIG_REMOTE" firstmate/stack-manifest.tsv "$(sed "s/^alter_validated_commit	.*/alter_validated_commit	$new/" "$FMC/firstmate/stack-manifest.tsv")"
+    installs_before=$(grep -c 'alter-install reconcile' "$HOME/alter-calls.log")
+    run_update; status=$?
+    check 'fm update fast-forwards an alter checkout from before the wrapper' "$status:$(git -C "$ALTER" rev-parse HEAD)" "0:$new"
+    has 'the update completes and verifies' "$(cat "$T/update.out")" 'machine reconciled and verified'
+    check 'none of the old checkout'"'"'s code ran' "$([ -e "$HOME/legacy-alter-ran" ] && printf ran || printf never)" never
+    check 'the alter install of the new revision ran once' "$(grep -c 'alter-install reconcile' "$HOME/alter-calls.log")" "$((installs_before + 1))"
+    check 'verify is clean afterwards' "$("$FMC/install.sh" --verify 2>&1 | tail -n 1)" 'verify: 0 drift item(s), 0 failure(s)'
     ;;
   scan_off_update)
     label=com.firstmate-config.retro-scan

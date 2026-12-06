@@ -81,14 +81,16 @@ case ${1:-} in
     grep -qxF "${2##*/}" "$LAUNCHCTL_STATE" || exit 113
     if [ ! -e "$LAUNCHCTL_LISTING" ]; then cat "$LAUNCHCTL_STATE.${2##*/}" 2>/dev/null; exit 0; fi
     tr '<' '\n' < "$LAUNCHCTL_STATE.${2##*/}" | awk -v name="$2" '
-      /^key>/ { k = substr($0, 5); if (k == "ProgramArguments") a = 1; else if (k == "EnvironmentVariables") e = 1; else if (e) ek = k; else last = k; next }
+      function dec(s) { gsub(/&lt;/, "<", s); gsub(/&gt;/, ">", s); gsub(/&quot;/, "\"", s); gsub(/&apos;/, "\047", s); gsub(/&amp;/, "\\&", s); return s }
+      /^key>/ { k = dec(substr($0, 5)); if (k == "ProgramArguments") a = 1; else if (k == "EnvironmentVariables") e = 1; else if (e) ek = k; else last = k; next }
       /^\/array>/ { a = 0; next }
       /^\/dict>/ { e = 0; next }
-      /^string>/ { v = substr($0, 8); if (a) args[++na] = v; else if (e) { env[++ne] = ek " => " v } else if (last == "StandardOutPath") so = v; else if (last == "StandardErrorPath") se = v; next }
+      /^string>/ { v = dec(substr($0, 8)); if (a) args[++na] = v; else if (e) { env[++ne] = ek " => " v } else if (last == "StandardOutPath") so = v; else if (last == "StandardErrorPath") se = v; else if (last == "Program") prog = v; next }
       /^integer>/ { if (last == "StartInterval") iv = substr($0, 9); next }
       END { print name " = {"; print "\tactive count = 0"; print "\ttype = LaunchAgent"
-            print "\tprogram = " args[1]; print "\targuments = {"; for (i = 1; i <= na; i++) print "\t\t" args[i]; print "\t}"
+            print "\tprogram = " (prog != "" ? prog : args[1]); print "\targuments = {"; for (i = 1; i <= na; i++) print "\t\t" args[i]; print "\t}"
             print "\tstdout path = " so; print "\tstderr path = " se
+            print "\tinherited environment = {"; print "\t\tFM_CONFIG_ENV => /inherited/env"; print "\t\tBASH_ENV => /inherited/bashrc"; print "\t}"
             print "\tdefault environment = {"; print "\t\tPATH => /usr/bin:/bin:/usr/sbin:/sbin"; print "\t}"
             print "\tenvironment = {"; for (i = 1; i <= ne; i++) print "\t\t" env[i]; print "\t\tXPC_SERVICE_NAME => label"; print "\t}"
             print "\trun interval = " iv " seconds"; print "}" }' ;;
