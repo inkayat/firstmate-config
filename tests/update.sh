@@ -7,7 +7,7 @@ set -u
 
 if [ "${1:-}" != --scenario ]; then
   failed=0
-  for s in happy classic_pin dirty_config dirty_official diverged_config fork_origin missing_tip unlanded_official partial verify_drift alter_happy alter_fresh alter_disabled alter_foreign alter_wrong_origin alter_old_target alter_dirty alter_unlanded; do
+  for s in happy classic_pin dirty_config dirty_official diverged_config fork_origin missing_tip unlanded_official partial verify_drift alter_happy alter_fresh alter_disabled alter_foreign alter_wrong_origin alter_old_target alter_pin_bump alter_dirty alter_unlanded scan_off_update; do
     printf '# %s\n' "$s"
     bash "${BASH_SOURCE[0]}" --scenario "$s" || failed=1
   done
@@ -263,6 +263,39 @@ case $2 in
     has 'the refusal names the reviewed revision' "$(cat "$T/update.out")" 'does not contain the reviewed alter revision'
     official_unchanged 'alter target without the reviewed commit'
     config_unchanged 'alter target without the reviewed commit'
+    ;;
+  alter_pin_bump)
+    # The incoming firstmate-config raises the alter pin to a commit alter's
+    # main does not carry yet (its PR is not merged): nothing may move.
+    make_alter_repo && "$FMC/install.sh" > /dev/null 2>&1
+    git clone -q "$ALTER_REMOTE" "$T/next-alter" && git -C "$T/next-alter" commit -q --allow-empty -m 'next alter'
+    next=$(git -C "$T/next-alter" rev-parse HEAD)
+    push_change "$OFFICIAL_REMOTE" AGENTS.md 'official firstmate v2'
+    push_change "$CONFIG_REMOTE" firstmate/stack-manifest.tsv "$(sed "s/^alter_validated_commit	.*/alter_validated_commit	$next/" "$FMC/firstmate/stack-manifest.tsv")"
+    git -C "$FMC" fetch -q origin
+    out=$("$HOME/.local/bin/fm" update --check 2>&1)
+    has 'update --check reports the incoming pin is not on alter main' "$out" "ALTER_VALIDATED_COMMIT: $next (NOT in local origin/main"
+    run_update; status=$?
+    check 'a raised pin that alter main lacks stops the update' "$status" 1
+    has 'the refusal names the incoming reviewed revision' "$(cat "$T/update.out")" "does not contain the reviewed alter revision $next"
+    official_unchanged 'raised alter pin not landed'
+    config_unchanged 'raised alter pin not landed'
+    git -C "$T/next-alter" push -q origin HEAD:main
+    run_update; status=$?
+    check 'once alter main carries it, the update proceeds' "$status" 0
+    check 'alter reaches the newly pinned commit' "$(git -C "$ALTER" rev-parse HEAD)" "$next"
+    ;;
+  scan_off_update)
+    label=com.firstmate-config.retro-scan
+    FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" > /dev/null 2>&1
+    check 'the scan job is loaded before the opt-out' "$(grep -cxF "$label" "$LAUNCHCTL_STATE")" 1
+    push_change "$CONFIG_REMOTE" note 'new config'
+    (cd "$T" && FM_RETRO_SCAN=off FM_RETRO_PLATFORM=Darwin "$HOME/.local/bin/fm" update > "$T/update.out" 2>&1); status=$?
+    check 'FM_RETRO_SCAN=off fm update succeeds' "$status" 0
+    has 'the opt-out given to fm update is recorded' "$(cat "$env_file")" 'FM_RETRO_SCAN="off"'
+    check 'the opt-out given to fm update unloads the job' "$(grep -cxF "$label" "$LAUNCHCTL_STATE")" 0
+    (cd "$T" && FM_RETRO_PLATFORM=Darwin "$HOME/.local/bin/fm" update > "$T/update.out" 2>&1); status=$?
+    check 'a later plain update keeps it off' "$status:$(grep -cxF "$label" "$LAUNCHCTL_STATE")" 0:0
     ;;
   alter_dirty)
     make_alter_repo && "$FMC/install.sh" > /dev/null 2>&1

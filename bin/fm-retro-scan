@@ -33,11 +33,14 @@
 # FM_RETRO_MODEL=claude, or an absolute path to a classifier that reads the
 # prompt on stdin, receives each flagged task's signals, kind, duration, harness,
 # model and at most 8 status excerpts of 200 characters - URLs, paths and e-mail
-# addresses masked, no project or task name. claude runs with no tools, no MCP
-# servers, no session persistence and in safe mode, from an empty directory;
-# every classifier runs under FM_RETRO_MODEL_TIMEOUT seconds (default 120). Its
-# answer is data: validated, stored as bounded single-line JSON fields, never
-# executed. A verdict becomes:
+# addresses masked, no project or task name - plus the slugs (class names) of up
+# to 40 worker and 40 captain observations already recorded on this machine.
+# claude runs with no tools, no MCP servers, no session persistence and in safe
+# mode, from an empty directory; every classifier is stopped (TERM, then KILL
+# 5 seconds later) after FM_RETRO_MODEL_TIMEOUT seconds (default 120), and only
+# an answer from a classifier that exited 0 is used. Its answer is data:
+# validated, stored as bounded single-line JSON fields, never executed. A
+# verdict becomes:
 #
 #   worker   -> a local alter observation (alter turns a repeated pattern into a
 #               proposed rule with an eval, merged by a person); skipped when the
@@ -51,17 +54,26 @@
 # in local mode (ALTER_LESSON_LOCAL=1), whatever the environment says.
 # FM_RETRO_SCAN=off or ALTER_ROOT=none stops the scan. A task is marked seen
 # only after its result is stored; a failed write is retried on the next run.
+# ALTER_ROOT, FM_RETRO_SCAN and FM_RETRO_MODEL set by the caller win over the
+# recorded env file.
 #
 # Usage:
 #   fm-retro-scan                scan, classify (when opted in) and queue
 #   fm-retro-scan --dry-run      print candidates; write nothing, call no model
 #   fm-retro-scan --queue        print the review queue, one item per line (data)
 #   fm-retro-scan --resolve <id> remove one handled queue item
+#   fm-retro-scan --alter        print whether briefs may point at alter: one line,
+#                                `alter: on <SKILL.md> <lesson wrapper>`,
+#                                `alter: off (...)` or `alter: unavailable (...)`
 set -u
 
 ENV_FILE="${FM_CONFIG_ENV:-$HOME/.config/firstmate-config/env}"
+caller_alter=${ALTER_ROOT-} caller_scan=${FM_RETRO_SCAN-} caller_model=${FM_RETRO_MODEL-}
 # shellcheck source=/dev/null
 [ ! -f "$ENV_FILE" ] || . "$ENV_FILE"
+[ -z "$caller_alter" ] || ALTER_ROOT=$caller_alter
+[ -z "$caller_scan" ] || FM_RETRO_SCAN=$caller_scan
+[ -z "$caller_model" ] || FM_RETRO_MODEL=$caller_model
 self=${BASH_SOURCE[0]}
 while [ -L "$self" ]; do
   target=$(readlink "$self")
@@ -105,6 +117,7 @@ DRY=0
 case ${1:-} in
   '') ;;
   --dry-run) DRY=1 ;;
+  --alter) DRY=alter ;;
   --queue) list_queue; exit 0 ;;
   --resolve)
     valid_id "${2:-}" || die 'usage: fm-retro-scan --resolve <queue item id>'
@@ -114,6 +127,24 @@ case ${1:-} in
   -h|--help) sed -n '2,/^set -u$/p' "$self" | sed -e 's/^# \{0,1\}//' -e '/^set -u$/d'; exit 0 ;;
   *) printf 'fm-retro-scan: unknown argument %s\n' "$1" >&2; exit 2 ;;
 esac
+
+# shellcheck source=firstmate/fm-stack-manifest.sh
+. "$CONFIG_ROOT/firstmate/fm-stack-manifest.sh"
+stack_manifest_load "$CONFIG_ROOT/firstmate/stack-manifest.tsv" || die "$SM_LOAD_ERROR"
+
+# --alter answers the Captain's one question before a brief: may it point a
+# crewmate at alter? Only an alter that passes the same identity check the
+# installer runs is named, by its checkout's own paths.
+if [ "$DRY" = alter ]; then
+  if [ "$ALTER_ROOT" = none ]; then
+    printf 'alter: off (ALTER_ROOT=none on this machine)\n'
+  elif problem=$(stack_alter_check "$ALTER_ROOT" "$FM_HOME"); then
+    printf 'alter: on %s %s\n' "$ALTER_ROOT/skills/alter/SKILL.md" "$ALTER_ROOT/skills/alter/scripts/lesson"
+  else
+    printf 'alter: unavailable (%s)\n' "$(printf '%s' "$problem" | tr '\n' ' ' | cut -c1-300)"
+  fi
+  exit 0
+fi
 
 [ "$SCAN_SETTING" != off ] || { log 'the retro scan is off on this machine (FM_RETRO_SCAN=off); nothing to do'; exit 0; }
 [ "$ALTER_ROOT" != none ] || { log 'alter is disabled on this machine (ALTER_ROOT=none); nothing to do'; exit 0; }
@@ -128,22 +159,25 @@ case $MODEL_TIMEOUT in ''|*[!0-9]*) die "FM_RETRO_MODEL_TIMEOUT must be a whole 
 
 if [ "$DRY" -eq 0 ]; then
   # One scan at a time. The lock is a symlink whose text is the holder's pid,
-  # created atomically; it is taken over only when that process is gone.
+  # created atomically. Taking over a dead holder's lock is itself serialized
+  # (the .reclaim directory), and removes only the stale lock that was read.
   [ ! -d "$LOCK" ] || [ -L "$LOCK" ] || rmdir "$LOCK" 2>/dev/null   # an earlier version's lock directory
   if ! ln -s "$$" "$LOCK" 2>/dev/null; then
     holder=$(readlink "$LOCK" 2>/dev/null)
     if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then log "another scan (pid $holder) is running"; exit 0; fi
-    rm -f "$LOCK"
-    ln -s "$$" "$LOCK" 2>/dev/null || { log 'another scan took the lock'; exit 0; }
+    # A reclaim interrupted long ago must not block every later scan.
+    [ -z "$(find "$LOCK.reclaim" -maxdepth 0 -mmin +10 2>/dev/null)" ] || rmdir "$LOCK.reclaim" 2>/dev/null
+    mkdir "$LOCK.reclaim" 2>/dev/null || { log 'another scan is taking over the lock'; exit 0; }
+    [ "$(readlink "$LOCK" 2>/dev/null)" != "$holder" ] || rm -f "$LOCK"
+    got=0; ln -s "$$" "$LOCK" 2>/dev/null || got=1
+    rmdir "$LOCK.reclaim" 2>/dev/null
+    [ "$got" -eq 0 ] || { log 'another scan took the lock'; exit 0; }
   fi
   trap 'rm -f "$LOCK"' EXIT
   touch "$SEEN" || die "cannot write $SEEN"
   mkdir -p "$QUEUE" || die "cannot create $QUEUE"
 fi
 
-# shellcheck source=firstmate/fm-stack-manifest.sh
-. "$CONFIG_ROOT/firstmate/fm-stack-manifest.sh"
-stack_manifest_load "$CONFIG_ROOT/firstmate/stack-manifest.tsv" || die "$SM_LOAD_ERROR"
 ALTER=''
 if problem=$(stack_alter_check "$ALTER_ROOT" "$FM_HOME"); then
   ALTER="$ALTER_ROOT/bin/alter"
@@ -152,6 +186,8 @@ elif [ "$DRY" -eq 0 ]; then
 fi
 # Every fleet-owned alter call is local, whatever the caller's environment says.
 alter_local() { env -u ALTER_LESSON_SHARED ALTER_LESSON_LOCAL=1 "$ALTER" lesson "$@"; }
+# reached <alter output>: its last line - and only that - says the threshold is reached.
+reached() { case $(printf '%s\n' "$1" | tail -n 1) in 'threshold: reached'*) return 0 ;; esac; return 1; }
 
 # Finished, unseen tasks with their signals and their last status lines.
 seen_file=$SEEN
@@ -218,7 +254,8 @@ model_input() {
 }
 
 # run_model <prompt file> <output file>: the opted-in classifier, from an empty
-# directory, under the time limit.
+# directory, under a hard deadline: TERM at the limit, KILL 5 seconds later.
+# Its exit status is returned; the caller uses the answer only on 0.
 run_model() {
   local dir pid watch st
   dir=$(mktemp -d "${TMPDIR:-/tmp}/fm-retro-model.XXXXXX") || return 1
@@ -228,10 +265,16 @@ run_model() {
     (cd "$dir" && exec "$MODEL") < "$1" > "$2" 2>/dev/null &
   fi
   pid=$!
-  (sleep "$MODEL_TIMEOUT"; kill -TERM "$pid" 2>/dev/null) >/dev/null 2>&1 &
+  (
+    trap 'kill "$s" 2>/dev/null; exit 0' TERM
+    sleep "$MODEL_TIMEOUT" & s=$!; wait "$s"
+    kill -TERM "$pid" 2>/dev/null || exit 0
+    sleep 5 & s=$!; wait "$s"
+    kill -KILL "$pid" 2>/dev/null
+  ) >/dev/null 2>&1 &
   watch=$!
   wait "$pid"; st=$?
-  kill "$watch" 2>/dev/null; wait "$watch" 2>/dev/null
+  kill -TERM "$watch" 2>/dev/null; wait "$watch" 2>/dev/null
   rm -rf "$dir"
   return "$st"
 }
@@ -263,7 +306,10 @@ Answer with exactly one JSON object on one line:
 $(model_input "$1")
 </task>
 EOF
-  run_model "$prompt_file" "$out_file"
+  if ! run_model "$prompt_file" "$out_file"; then
+    rm -f "$prompt_file" "$out_file"
+    return 0
+  fi
   tr '\n' ' ' < "$out_file" | grep -o '{.*}' | jq -c '
     def line(n): tostring | gsub("[[:cntrl:]]"; " ") | gsub("  +"; " ") | sub("^ "; "") | sub(" $"; "") | .[0:n];
     select(type == "object")
@@ -281,17 +327,22 @@ printf '%s\n' "$candidates" | while IFS= read -r c; do
   stored=yes
 
   # A worker that reported `lesson: <slug>` recorded the observation itself;
-  # queue its learn task once that observation reached the threshold.
+  # queue its learn task once that observation reached the threshold. When the
+  # threshold cannot be read here, the Captain gets a review item instead of
+  # the task silently counting as handled.
   worker_counted=no
   for slug in $(printf '%s' "$c" | jq -r '.signals[] | select(startswith("lesson:")) | ltrimstr("lesson:")'); do
     valid_slug "$slug" || continue
     worker_counted=yes
-    [ -n "$ALTER" ] || continue
-    if out=$(alter_local show "$slug" 2>/dev/null); then
-      case $out in
-        *'threshold: reached'*) queue_put "learn-$slug" learn "$slug" "$task" "$signals" \
-          "worker observation $slug reached its threshold: open an alter learn task" || stored=no ;;
-      esac
+    if [ -z "$ALTER" ]; then
+      queue_put "review-$(task_key "$task")-$slug" review "$slug" "$task" "$signals" \
+        "task $task recorded worker lesson $slug, but alter is unavailable here, so its threshold was not checked" || stored=no
+    elif ! out=$(alter_local show "$slug" 2>/dev/null); then
+      queue_put "review-$(task_key "$task")-$slug" review "$slug" "$task" "$signals" \
+        "task $task recorded worker lesson $slug, but alter could not read that observation on this machine" || stored=no
+    elif reached "$out"; then
+      queue_put "learn-$slug" learn "$slug" "$task" "$signals" \
+        "worker observation $slug reached its threshold: open an alter learn task" || stored=no
     fi
   done
   others=$(printf '%s' "$c" | jq -r '[.signals[] | select(startswith("lesson:") | not)] | join(",")')
@@ -321,8 +372,8 @@ printf '%s\n' "$candidates" | while IFS= read -r c; do
           irreversible=()
           [ "$(printf '%s' "$verdict" | jq -r .irreversible)" != true ] || irreversible=(--irreversible)
           if out=$(alter_local note "$trigger" --class "$slug" --task "$task" --evidence "$evidence ($signals)" ${irreversible[@]+"${irreversible[@]}"} 2>&1); then
-            case $out in *'threshold: reached'*) queue_put "learn-$slug" learn "$slug" "$task" "$signals" \
-              "worker observation $slug reached its threshold: open an alter learn task" || stored=no ;; esac
+            ! reached "$out" || queue_put "learn-$slug" learn "$slug" "$task" "$signals" \
+              "worker observation $slug reached its threshold: open an alter learn task" || stored=no
             log "task $task: worker observation $slug ($signals)"
           else
             stored=no
@@ -333,13 +384,13 @@ printf '%s\n' "$candidates" | while IFS= read -r c; do
           # irreversible claim never fast-paths a proposed rule.
           rule=$(printf '%s' "$verdict" | jq -r '.rule // ""')
           if out=$(alter_local note "$trigger" --repo local/captain --class "$slug" --task "$task" --evidence "$evidence ($signals)" 2>&1); then
-            case $out in
-              *'threshold: reached'*)
-                if [ -n "$rule" ]; then
-                  queue_put "rule-$slug" rule "$slug" "$task" "$signals" "$rule" || stored=no
-                  log "task $task: captain rule proposed in the queue ($slug)"
-                fi ;;
-            esac
+            if reached "$out" && [ -n "$rule" ]; then
+              queue_put "rule-$slug" rule "$slug" "$task" "$signals" "$rule" || stored=no
+              log "task $task: captain rule proposed in the queue ($slug)"
+            elif reached "$out"; then
+              queue_put "review-$(task_key "$task")" review "$slug" "$task" "$signals" \
+                "captain observation $slug reached its threshold, but the classifier proposed no rule: draft one with the user" || stored=no
+            fi
             log "task $task: captain observation $slug ($signals)"
           else
             stored=no
@@ -351,13 +402,17 @@ printf '%s\n' "$candidates" | while IFS= read -r c; do
         fact=$(printf '%s' "$verdict" | jq -r '.fact // ""')
         if [ -n "$fact" ]; then
           queue_put "fact-$(task_key "$task")" fact '' "$task" "$signals" "$fact" || stored=no
+          log "task $task: fact proposed in the queue"
+        else
+          queue_put "review-$(task_key "$task")" review '' "$task" "$signals" \
+            "look at task $task ($signals): the classifier named a fact but gave none" || stored=no
+          log "task $task: unusable classification (empty fact)"
         fi
-        log "task $task: fact proposed in the queue"
         ;;
       none) log "task $task: no lesson ($signals)" ;;
       *)
         queue_put "review-$(task_key "$task")" review '' "$task" "$signals" \
-          "look at task $task ($signals): the classifier gave no answer" || stored=no
+          "look at task $task ($signals): the classifier failed, timed out or gave no answer" || stored=no
         log "task $task: no classification" ;;
     esac
   fi

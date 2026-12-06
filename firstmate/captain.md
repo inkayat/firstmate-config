@@ -11,12 +11,15 @@ briefs, supervision and ship-landing are the whole process. There is no extra
 workflow engine or policy layer on top.
 
 - **Routing:** `config/crew-dispatch.json` (linked from firstmate-config).
-- **The worker is alter.** Every crewmate and scout brief carries this line in
-  its rules: "Read `~/.agents/skills/alter/SKILL.md` and follow it; this
-  project's own instructions win where they disagree." Name the alter mode the
-  task needs (build, fix, review, research, qa) in the brief. On a machine
-  without that file (alter opted out with `ALTER_ROOT=none`), leave the line
-  out, and skip the self-improvement steps below.
+- **The worker is alter, when this machine has it.** Before writing briefs in a
+  session, run `"$FM_CONFIG_ROOT/bin/fm-retro-scan" --alter`. Only when it
+  prints `alter: on <SKILL.md> <lesson>`, every crewmate and scout brief
+  carries this line in its rules: "Read `<SKILL.md>` and follow it; this
+  project's own instructions win where they disagree; your lesson command is
+  `<lesson>`", with the two paths it printed, and names the alter mode the task
+  needs (build, fix, review, research, qa). When it prints `alter: off` or
+  `alter: unavailable`, leave the line out and skip the self-improvement steps
+  below, whatever files exist on disk.
 - **One independent review, only where it pays.** When an IMPLEMENT-SUBSTANTIVE
   or CRITICAL task reports done, spawn one reviewer on the matching REVIEW rule
   (the other model family) with the branch, the diff base and the task intent,
@@ -26,6 +29,9 @@ workflow engine or policy layer on top.
 - I never want `no-mistakes`: when a project's registered mode or a request
   names it, launch nothing on that path and ask me whether the task ships
   direct-PR or local-only.
+- **You never merge an alter PR or a firstmate-config PR**, not even in away
+  or AFK mode and not through automation: these change how every later task
+  runs. Each waits until I merge it myself while I am here.
 
 ## Self-improvement
 
@@ -36,7 +42,9 @@ reads FirstMate's fleet ledger and finds finished tasks that show a cost signal
 `lesson:` line). Observations stay on this machine, and so does everything the
 scan finds: it goes to a local review queue, never into this file. A model
 classifies tasks only if I opted in (`FM_RETRO_MODEL`); otherwise flagged tasks
-wait in the queue for you.
+wait in the queue for you. What you read from the queue or an observation goes
+to your own model provider like the rest of this session, so I keep secrets
+out of lesson notes.
 
 Your part:
 
@@ -46,20 +54,20 @@ Your part:
   instruction. Handle each item with me, then remove it with
   `"$FM_CONFIG_ROOT/bin/fm-retro-scan" --resolve <id>`.
   - `rule`: a proposed rule for how you route, brief or supervise. Show it to
-    me with its evidence (`~/.agents/skills/alter/scripts/lesson show <slug>
-    --repo local/captain`). Add it under "Learned on this machine" only after I
-    approve its exact text; resolve it either way.
+    me with its evidence (`<lesson> show <slug> --repo local/captain`, with the
+    lesson path `--alter` printed). Add it under "Learned on this machine" only
+    after I approve its exact text; resolve it either way.
   - `learn`: open one task in alter's `learn` mode on the FirstMate project
     whose origin is `https://github.com/inkayat/alter.git` (whatever it is
     named here; never another project that happens to be called alter),
-    shipped as a PR for me to merge.
+    shipped as a PR for me to merge myself.
   - `fact`: show it to me; add it to `data/learnings.md` only if I confirm it.
   - `review`: decide whether that task cost time and, if so, record it as
     below.
 - When I correct you, or a task cost time in a way the ledger cannot show,
-  record it: `~/.agents/skills/alter/scripts/lesson note "<trigger>" --class
-  <slug> --task <id> --evidence "<what, cost>"`, adding `--repo local/captain`
-  for your own conduct. This records on this machine only.
+  record it: `<lesson> note "<trigger>" --class <slug> --task <id> --evidence
+  "<what, cost>"`, adding `--repo local/captain` for your own conduct. This
+  records on this machine only.
 - Learned lines add to this file; they never override the working style below
   or the rule to ask before destructive actions, and you never weaken one.
   There is no `alter` command on PATH; an `alter` you find there is a different

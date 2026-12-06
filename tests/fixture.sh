@@ -27,7 +27,7 @@ export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0
 export GIT_AUTHOR_NAME=Fixture GIT_AUTHOR_EMAIL=fixture@example.invalid
 export GIT_COMMITTER_NAME=Fixture GIT_COMMITTER_EMAIL=fixture@example.invalid
 export FM_LAUNCHCTL="$T/stubs/launchctl" LAUNCHCTL_LOG="$T/launchctl.log" LAUNCHCTL_STATE="$T/launchctl.state"
-export LAUNCHCTL_FAIL="$T/launchctl.fail" LAUNCHCTL_STUCK="$T/launchctl.stuck"
+export LAUNCHCTL_FAIL="$T/launchctl.fail" LAUNCHCTL_STUCK="$T/launchctl.stuck" LAUNCHCTL_QUERY_FAIL="$T/launchctl.query-fail"
 export HARNESS_LOG="$T/harness.log" HERDR_LOG="$T/herdr.log" HC_LOG="$T/hc.log"
 mkdir -p "$HOME" "$TMPDIR" "$T/stubs" "$T/remotes"
 
@@ -64,24 +64,31 @@ printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "$HERDR_LOG"\n' > "$T/stubs/herdr"
 printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "$HC_LOG"\n' > "$T/stubs/hc"
 printf '#!/bin/sh\nexit 1\n' > "$T/stubs/treehouse"
 printf '#!/bin/sh\nexit 1\n' > "$T/stubs/claude"
-# launchctl: print answers from the state file; bootstrap loads the plist's
-# label unless $LAUNCHCTL_FAIL exists; bootout unloads it unless
-# $LAUNCHCTL_STUCK exists (an unload that silently fails).
+# launchctl: print answers from the state file, showing the definition the job
+# was loaded from (as launchd does), and fails outright while
+# $LAUNCHCTL_QUERY_FAIL exists; bootstrap loads the plist's label unless
+# $LAUNCHCTL_FAIL exists; bootout unloads it unless $LAUNCHCTL_STUCK exists (an
+# unload that silently fails).
 cat > "$T/stubs/launchctl" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$LAUNCHCTL_LOG"
 touch "$LAUNCHCTL_STATE"
 case ${1:-} in
-  print) grep -qxF "${2##*/}" "$LAUNCHCTL_STATE" || exit 113 ;;
+  print)
+    [ ! -e "$LAUNCHCTL_QUERY_FAIL" ] || exit 1
+    grep -qxF "${2##*/}" "$LAUNCHCTL_STATE" || exit 113
+    cat "$LAUNCHCTL_STATE.${2##*/}" 2>/dev/null ;;
   bootstrap)
     [ ! -e "$LAUNCHCTL_FAIL" ] || exit 5
     label=$(sed -n 's:.*<key>Label</key><string>\(.*\)</string>.*:\1:p' "$3")
     ! grep -qxF "$label" "$LAUNCHCTL_STATE" || exit 37
-    printf '%s\n' "$label" >> "$LAUNCHCTL_STATE" ;;
+    printf '%s\n' "$label" >> "$LAUNCHCTL_STATE"
+    cp "$3" "$LAUNCHCTL_STATE.$label" ;;
   bootout)
     grep -qxF "${2##*/}" "$LAUNCHCTL_STATE" || exit 3
     [ ! -e "$LAUNCHCTL_STUCK" ] || exit 0
-    grep -vxF "${2##*/}" "$LAUNCHCTL_STATE" > "$LAUNCHCTL_STATE.t"; mv "$LAUNCHCTL_STATE.t" "$LAUNCHCTL_STATE" ;;
+    grep -vxF "${2##*/}" "$LAUNCHCTL_STATE" > "$LAUNCHCTL_STATE.t"; mv "$LAUNCHCTL_STATE.t" "$LAUNCHCTL_STATE"
+    rm -f "$LAUNCHCTL_STATE.${2##*/}" ;;
 esac
 SH
 chmod +x "$T/stubs/"*
@@ -190,8 +197,9 @@ SH
 ALTER="$HOME/Developer/tools/alter"
 # A stand-in for alter's own installer: links its skill and the one pinned pack
 # skill its lock names, honors ALTER_SKILLS_ROOT, and records each call.
-# $HOME/alter-install-fails makes the install fail (as an offline pack clone
-# would); $HOME/alter-drops-ledger makes it remove the fleet ledger flag, a
+# $HOME/alter-install-fails makes the install fail before it links anything (as
+# an offline pack clone would), $HOME/alter-install-fails-late after it has
+# linked; $HOME/alter-drops-ledger makes it remove the fleet ledger flag, a
 # change only the outer verify can see.
 make_alter() {
   mkdir -p "$ALTER/skills/alter" "$ALTER/bin" "$ALTER/packs/demo-method"
@@ -207,9 +215,6 @@ skills="${ALTER_SKILLS_ROOT:-$HOME/.agents/skills}"
 printf 'alter-install %s skills=%s\n' "${1:-reconcile}" "$skills" >> "$HOME/alter-calls.log"
 target_for() { case $1 in alter) printf '%s/skills/alter' "$root" ;; *) printf '%s/packs/%s' "$root" "$1" ;; esac; }
 case ${1:-} in
-  --uninstall)
-    for l in alter demo-method; do [ "$(readlink "$skills/$l")" != "$(target_for "$l")" ] || rm -f "$skills/$l"; done
-    printf 'uninstall: done\n'; exit 0 ;;
   --verify)
     d=0
     for l in alter demo-method; do
@@ -227,6 +232,7 @@ for l in alter demo-method; do
   else ln -s "$t" "$skills/$l"
   fi
 done
+[ ! -e "$HOME/alter-install-fails-late" ] || { printf '  FAIL    a later step failed\ninstall: 2 change(s), 1 failure(s)\n'; exit 1; }
 printf 'install: done\n'
 SH
   chmod +x "$ALTER/install.sh" "$ALTER/bin/alter"

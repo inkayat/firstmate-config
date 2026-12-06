@@ -83,8 +83,14 @@
 set -u
 
 ENV_FILE="${FM_CONFIG_ENV:-$HOME/.config/firstmate-config/env}"
+# Choices made on the command line (FM_RETRO_SCAN=off fm update) win over the
+# recorded ones, as they do for install.sh, which records them.
+caller_alter=${ALTER_ROOT-} caller_scan=${FM_RETRO_SCAN-} caller_model=${FM_RETRO_MODEL-}
 # shellcheck source=/dev/null
 [ ! -f "$ENV_FILE" ] || . "$ENV_FILE"
+[ -z "$caller_alter" ] || export ALTER_ROOT="$caller_alter"
+[ -z "$caller_scan" ] || export FM_RETRO_SCAN="$caller_scan"
+[ -z "$caller_model" ] || export FM_RETRO_MODEL="$caller_model"
 
 self=${BASH_SOURCE[0]}
 while [ -L "$self" ]; do

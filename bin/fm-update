@@ -17,9 +17,11 @@
 #      (firstmate/fm-stack-manifest.sh:stack_alter_check): an absolute path
 #      outside FM_HOME, exactly the manifest's alter origin and branch, clean,
 #      no unfinished operation. Only then is that one branch fetched, and
-#      origin/<branch> must contain the reviewed alter commit; local-only or
-#      diverged commits are refused. An absent alter is cloned by install.sh
-#      in step 4; ALTER_ROOT=none skips it.
+#      origin/<branch> must contain the reviewed alter commit - the one named
+#      by the manifest of the firstmate-config revision being updated to, so a
+#      raised pin that is not on alter's origin yet stops the update before
+#      anything moves. Local-only or diverged commits are refused. An absent
+#      alter is cloned by install.sh in step 4; ALTER_ROOT=none skips it.
 #   4. Run its install.sh, then install.sh --verify. The update is verified
 #      only when the last line of that report is exactly
 #      "verify: 0 drift item(s), 0 failure(s)": nested reports (alter's own)
@@ -43,11 +45,17 @@
 # fm-update never reimplements any of install.sh's reconciliation steps.
 #
 # Usage: fm update [--check] (--check reads local refs only; no fetch/install)
+# ALTER_ROOT, FM_RETRO_SCAN and FM_RETRO_MODEL set on the command line win over
+# the recorded env file, as they do for install.sh, which records them.
 set -u
 
 ENV_FILE="${FM_CONFIG_ENV:-$HOME/.config/firstmate-config/env}"
+caller_alter=${ALTER_ROOT-} caller_scan=${FM_RETRO_SCAN-} caller_model=${FM_RETRO_MODEL-}
 # shellcheck source=/dev/null
 [ ! -f "$ENV_FILE" ] || . "$ENV_FILE"
+[ -z "$caller_alter" ] || export ALTER_ROOT="$caller_alter"
+[ -z "$caller_scan" ] || export FM_RETRO_SCAN="$caller_scan"
+[ -z "$caller_model" ] || export FM_RETRO_MODEL="$caller_model"
 
 self=${BASH_SOURCE[0]}
 while [ -L "$self" ]; do
@@ -195,6 +203,18 @@ fi
 
 # --- 1c. alter, only when installed; the same guards as firstmate-config --------
 
+# alter is checked against the manifest of the revision this update moves to.
+if [ "$current" = no ]; then
+  incoming=$(mktemp "${TMPDIR:-/tmp}/fm-update-manifest.XXXXXX") || die 'cannot create a temporary file; nothing was changed'
+  if git_c show "$upstream:firstmate/stack-manifest.tsv" > "$incoming" 2>/dev/null && stack_manifest_load "$incoming"; then
+    printf 'alter is checked against the manifest of %s (%s)\n' "$upstream" "$new"
+  else
+    printf 'fm-update: warning: cannot read the manifest of %s; alter is checked against the current one now and again by install.sh after the update\n' "$upstream" >&2
+    stack_manifest_load "$CONFIG_ROOT/firstmate/stack-manifest.tsv" || die "$SM_LOAD_ERROR; nothing was changed"
+  fi
+  rm -f "$incoming"
+fi
+
 alter_present=no
 if [ "$ALTER_ROOT" != none ] && { [ -e "$ALTER_ROOT" ] || [ -L "$ALTER_ROOT" ]; }; then
   alter_present=yes
@@ -231,6 +251,11 @@ if [ "$CHECK_ONLY" -eq 1 ]; then
     "$official" "$f_default" "$f_upstream" "$SM_FIRSTMATE_COMMIT"
   if [ "$alter_present" = yes ]; then
     printf 'ALTER_ROOT: %s\nALTER_TARGET: %s\n' "$ALTER_ROOT" "$a_upstream"
+    if git_a merge-base --is-ancestor "$SM_ALTER_COMMIT" "$a_upstream" 2>/dev/null; then
+      printf 'ALTER_VALIDATED_COMMIT: %s (contained in local %s)\n' "$SM_ALTER_COMMIT" "$a_upstream"
+    else
+      printf 'ALTER_VALIDATED_COMMIT: %s (NOT in local %s; fm update refuses until it is)\n' "$SM_ALTER_COMMIT" "$a_upstream"
+    fi
   else
     printf 'ALTER_ROOT: %s (not installed; skipped)\n' "$ALTER_ROOT"
   fi

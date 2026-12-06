@@ -19,9 +19,13 @@
 # alter_validated_commit is a floor, not a suggestion: no entry point runs an
 # alter checkout that lacks it, comes from another origin, is not on
 # alter_branch, has local changes or carries commits missing from origin
-# (firstmate/fm-stack-manifest.sh:stack_alter_check). It must name the commit
-# that is on alter's main after the matching alter change merged; a squash or
-# rebase merge gives that change a new hash, so update it here before merging.
+# (firstmate/fm-stack-manifest.sh:stack_alter_check). It must name a commit
+# that is on alter's main: before the firstmate-config change that sets it
+# merges, check `git merge-base --is-ancestor <pin> origin/main` in an alter
+# checkout. A squash or rebase merge gives the alter change a new hash; then
+# re-point the pin here to the landed hash, as a new head that is classified,
+# reviewed and approved again. fm update checks the incoming pin before
+# moving anything (README "The pin is a floor").
 #
 # To move a pin: verify the new commit against a real installation, change
 # it below, and commit. This file is tracked; nothing here is machine-local
@@ -34,4 +38,4 @@ firstmate_branch	main
 firstmate_validated_commit	bb3b2d6951d021fcd085478b3c04f6ea16b22ba8
 alter_repo	https://github.com/inkayat/alter.git
 alter_branch	main
-alter_validated_commit	6e25e15d601037c76a9f0e50a35f5d17230b1318
+alter_validated_commit	00e19851cfc4234c2e619a33b1194ddea100abc6

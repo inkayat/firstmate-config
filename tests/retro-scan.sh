@@ -23,6 +23,8 @@ case "$*" in
   "lesson list --repo local/captain"*) printf "local\t[obs:wrong-repo-brief] brief names a repo by guess\t1 tasks\n" ;;
   "lesson list"*) printf "local\t[obs:stale-fixture] tests use stale fixtures\t1 tasks\n" ;;
   "lesson show reported-slug"*) echo "threshold: reached - ask" ;;
+  "lesson show unreadable-slug"*) echo "alter: cannot read the observation" >&2; exit 1 ;;
+  "lesson show mention-slug"*) printf "evidence: threshold: reached was quoted here\nthreshold: not yet (1/2)\n" ;;
   *"--class broken-store"*) echo "alter: cannot write the observation" >&2; exit 1 ;;
   *"--class stale-fixture"*|*"--class wrong-repo-brief"*) echo "threshold: reached - ask" ;;
   *) echo "threshold: not yet (1/2)" ;;
@@ -58,6 +60,14 @@ ev 'not json at all'
 captain_untouched() { check "$1: data/captain.md is never written" "$(cmp -s "$FM_HOME/data/captain.md" "$T/captain.before" && printf untouched)" untouched
   check "$1: data/learnings.md is never written" "$([ -e "$FM_HOME/data/learnings.md" ] && printf written || printf absent)" absent; }
 items() { (cd "$Q" 2>/dev/null && ls -1 *.json 2>/dev/null | tr '\n' ' '); }
+key() { printf '%s' "$1" | cksum | awk '{print $1}'; }
+
+# --- whether briefs may point at alter -------------------------------------------------
+printf 'ALTER_ROOT="none"\nFM_RETRO_SCAN="off"\nexport ALTER_ROOT FM_RETRO_SCAN\n' > "$T/scan-env"
+check 'a verified alter is named by its checkout paths' "$(FM_CONFIG_ENV="$T/scan-env" "$SCAN" --alter)" \
+  "alter: on $ALTER_ROOT/skills/alter/SKILL.md $ALTER_ROOT/skills/alter/scripts/lesson"
+has 'the recorded opt-out is honored when the caller sets nothing' "$(env -u ALTER_ROOT FM_CONFIG_ENV="$T/scan-env" "$SCAN" --alter)" 'alter: off'
+has 'an alter that fails its identity check is unavailable' "$(ALTER_ROOT="$T/nowhere" "$SCAN" --alter)" 'alter: unavailable ('
 
 # --- dry run ---------------------------------------------------------------------
 out=$("$SCAN" --dry-run 2>&1); status=$?
@@ -145,11 +155,38 @@ check 'a rescan never duplicates a queue item' "$(items)" "$before"
 
 # --- time limit, refusals and off switches -------------------------------------------
 rm -rf "$Q" && : > "$FM_HOME/state/retro-scan.seen"
-printf '#!/bin/sh\nexec sleep 30\n' > "$T/stubs/hang" && chmod +x "$T/stubs/hang"
+printf '#!/bin/sh\ntrap "" TERM\nexec sleep 30\n' > "$T/stubs/hang" && chmod +x "$T/stubs/hang"
 start=$(date +%s)
 out=$(FM_RETRO_MODEL="$T/stubs/hang" FM_RETRO_MODEL_TIMEOUT=1 "$SCAN" 2>&1); status=$?
-check 'a classifier that never answers is stopped' "$status:$(( $(date +%s) - start < 20 ))" 0:1
+# Five tasks are classified, each stopped at 1s + 5s grace; without the KILL each would run 30s.
+check 'a classifier that ignores TERM is killed at the deadline' "$status:$(( $(date +%s) - start < 60 ))" 0:1
 has 'its tasks are queued for review instead' "$out" 'no classification'
+rm -rf "$Q" && : > "$FM_HOME/state/retro-scan.seen" && : > "$HOME/alter.log"
+cat > "$T/stubs/crash" <<'SH'
+#!/bin/sh
+cat > /dev/null
+echo '{"target":"worker","slug":"from-a-crash","trigger":"t","evidence":"e"}'
+exit 3
+SH
+chmod +x "$T/stubs/crash"
+out=$(FM_RETRO_MODEL="$T/stubs/crash" "$SCAN" 2>&1)
+lacks 'an answer from a classifier that failed is never used' "$(cat "$HOME/alter.log")" 'from-a-crash'
+has 'the failed run is a review item' "$(cat "$Q/review-$(key wtask).json")" 'failed, timed out or gave no answer'
+rm -rf "$Q" && : > "$FM_HOME/state/retro-scan.seen"
+cat > "$T/stubs/model2" <<'SH'
+#!/usr/bin/env bash
+p=$(cat)
+case $p in
+  *'wrong repo'*) echo '{"target":"captain","slug":"wrong-repo-brief","trigger":"brief names a repo by guess","evidence":"blocked"}' ;;
+  *'"signals":["slow"]'*) echo '{"target":"fact","slug":"x","trigger":"x","evidence":"x","fact":""}' ;;
+  *) echo '{"target":"none"}' ;;
+esac
+SH
+chmod +x "$T/stubs/model2"
+FM_RETRO_MODEL="$T/stubs/model2" "$SCAN" > /dev/null 2>&1
+has 'a captain threshold without a proposed rule is a review item' "$(cat "$Q/review-$(key ctask).json")" 'proposed no rule'
+has 'an empty fact is a review item' "$(cat "$Q/review-$(key ftask).json")" 'named a fact but gave none'
+check 'neither becomes a rule or fact item' "$([ -e "$Q/rule-wrong-repo-brief.json" ] || [ -e "$Q/fact-$(key ftask).json" ] && printf queued || printf none)" none
 check 'an unknown classifier is refused' "$(FM_RETRO_MODEL=some-model "$SCAN" >/dev/null 2>&1; echo $?)" 1
 : > "$FM_HOME/state/retro-scan.seen" && rm -rf "$Q"
 mkdir -p "$T/look-alike/bin" && printf '#!/bin/sh\necho ran >> "$HOME/look-alike.log"\n' > "$T/look-alike/bin/alter" && chmod +x "$T/look-alike/bin/alter"
@@ -157,6 +194,15 @@ out=$(ALTER_ROOT="$T/look-alike" FM_RETRO_MODEL="$T/stubs/model" "$SCAN" 2>&1); 
 check 'a scan with an unverified alter still succeeds' "$status" 0
 check 'an unverified alter is never run' "$(cat "$HOME/look-alike.log" 2>/dev/null)" ''
 has 'its tasks are queued for review' "$out" 'alter is unavailable here'
+has 'a worker lesson with alter unavailable is a review item, not silently handled' "$(cat "$Q/review-$(key ltask)-reported-slug.json" 2>/dev/null)" 'threshold was not checked'
+
+# --- reported lessons: an unreadable one is reviewed; only the last line counts --------
+: > "$FM_HOME/state/retro-scan.seen" && rm -rf "$Q"
+disp utask; st utask 'done' ' finished; lesson: unreadable-slug'; merged utask
+disp mtask; st mtask 'done' ' finished; lesson: mention-slug'; merged mtask
+"$SCAN" > /dev/null 2>&1
+has 'an observation alter cannot read becomes a review item' "$(cat "$Q/review-$(key utask)-unreadable-slug.json" 2>/dev/null)" 'could not read that observation'
+check 'a quoted threshold before the last line is not a threshold' "$([ -e "$Q/learn-mention-slug.json" ] && printf queued || printf not-queued)" not-queued
 : > "$FM_HOME/state/retro-scan.seen" && rm -rf "$Q"
 out=$(FM_RETRO_SCAN=off "$SCAN" 2>&1)
 has 'FM_RETRO_SCAN=off stops the scan' "$out" 'the retro scan is off on this machine'
@@ -169,5 +215,11 @@ sleep 0 & dead=$!; wait "$dead"
 rm -f "$FM_HOME/state/retro-scan.lock" && ln -s "$dead" "$FM_HOME/state/retro-scan.lock"
 "$SCAN" > /dev/null 2>&1
 check 'a dead holder'"'"'s lock is taken over and released' "$([ -L "$FM_HOME/state/retro-scan.lock" ] && printf held || printf released):$([ -s "$FM_HOME/state/retro-scan.seen" ] && printf scanned)" released:scanned
+: > "$FM_HOME/state/retro-scan.seen"
+ln -s "$dead" "$FM_HOME/state/retro-scan.lock" && mkdir "$FM_HOME/state/retro-scan.lock.reclaim"
+has 'a takeover in progress is respected' "$("$SCAN" 2>&1)" 'another scan is taking over the lock'
+touch -t 202001010000 "$FM_HOME/state/retro-scan.lock.reclaim"
+"$SCAN" > /dev/null 2>&1
+check 'an abandoned takeover does not block later scans' "$([ -e "$FM_HOME/state/retro-scan.lock.reclaim" ] && printf blocked || printf clear):$([ -s "$FM_HOME/state/retro-scan.seen" ] && printf scanned)" clear:scanned
 check 'unknown argument is refused' "$("$SCAN" --bogus >/dev/null 2>&1; echo $?)" 2
 finish
