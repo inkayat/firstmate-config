@@ -3,10 +3,11 @@
 #
 # Everything lives under one mktemp directory removed on exit: a scrubbed HOME,
 # TMPDIR and Git config, private bare remotes standing in for official
-# FirstMate, a pinned external skill pack and this standalone repository, and
-# inert `pi`, `omp` and runtime stubs that only answer the launcher's
-# availability probes and record how they were called. No network, real
-# harness, real home or real Herdr is reached.
+# FirstMate, alter, a pinned external skill pack and this standalone
+# repository, and inert `pi`, `omp`, `launchctl` and runtime stubs that only
+# answer the launcher's probes and record how they were called (launchctl keeps
+# a loaded/unloaded state file and loads nothing). No network, real harness,
+# real scheduler, real home or real Herdr is reached.
 set -u
 
 FIX_SRC=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
@@ -15,7 +16,8 @@ T=$(cd "$T" && pwd -P)
 trap 'rm -rf -- "$T"' EXIT
 
 export HOME="$T/home" TMPDIR="$T/tmp" XDG_CONFIG_HOME="$T/home/.config"
-unset XDG_DATA_HOME FM_RETRO_SCAN FM_RETRO_PLATFORM FM_RETRO_MODEL_CMD ALTER_ROOT FIRSTMATE_ROOT FIRSTMATE_ORIGIN FM_HOME FM_BACKEND FM_CONFIG_ENV FM_CONFIG_ROOT \
+unset XDG_DATA_HOME FM_RETRO_SCAN FM_RETRO_PLATFORM FM_RETRO_MODEL FM_RETRO_MODEL_CMD FM_RETRO_MODEL_TIMEOUT ALTER_ROOT ALTER_REPO_URL \
+  ALTER_LESSON_SHARED ALTER_LESSON_LOCAL ALTER_SKILLS_ROOT ALTER_BIN_DIR FIRSTMATE_ROOT FIRSTMATE_ORIGIN FM_HOME FM_BACKEND FM_CONFIG_ENV FM_CONFIG_ROOT \
   FM_SKILLS_ROOT FM_COMMANDS_ROOT FM_OMP_AGENTS_ROOT FM_SKILL_CACHE FM_BIN_DIR FM_PI_BIN FM_OMP_BIN \
   FM_PI_EXTENSIONS FM_FORK_ORIGIN_CWD FM_FORK_ORIGIN_IS_PROJECT PI_CODING_AGENT_DIR \
   FM_ROOT_OVERRIDE FM_DATA_OVERRIDE FM_STATE_OVERRIDE FM_CONFIG_OVERRIDE \
@@ -24,7 +26,8 @@ export GIT_ALLOW_PROTOCOL=file GIT_CEILING_DIRECTORIES="$T"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0
 export GIT_AUTHOR_NAME=Fixture GIT_AUTHOR_EMAIL=fixture@example.invalid
 export GIT_COMMITTER_NAME=Fixture GIT_COMMITTER_EMAIL=fixture@example.invalid
-export FM_LAUNCHCTL="$T/stubs/launchctl" LAUNCHCTL_LOG="$T/launchctl.log"
+export FM_LAUNCHCTL="$T/stubs/launchctl" LAUNCHCTL_LOG="$T/launchctl.log" LAUNCHCTL_STATE="$T/launchctl.state"
+export LAUNCHCTL_FAIL="$T/launchctl.fail" LAUNCHCTL_STUCK="$T/launchctl.stuck"
 export HARNESS_LOG="$T/harness.log" HERDR_LOG="$T/herdr.log" HC_LOG="$T/hc.log"
 mkdir -p "$HOME" "$TMPDIR" "$T/stubs" "$T/remotes"
 
@@ -61,7 +64,26 @@ printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "$HERDR_LOG"\n' > "$T/stubs/herdr"
 printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "$HC_LOG"\n' > "$T/stubs/hc"
 printf '#!/bin/sh\nexit 1\n' > "$T/stubs/treehouse"
 printf '#!/bin/sh\nexit 1\n' > "$T/stubs/claude"
-printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "$LAUNCHCTL_LOG"\n' > "$T/stubs/launchctl"
+# launchctl: print answers from the state file; bootstrap loads the plist's
+# label unless $LAUNCHCTL_FAIL exists; bootout unloads it unless
+# $LAUNCHCTL_STUCK exists (an unload that silently fails).
+cat > "$T/stubs/launchctl" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$LAUNCHCTL_LOG"
+touch "$LAUNCHCTL_STATE"
+case ${1:-} in
+  print) grep -qxF "${2##*/}" "$LAUNCHCTL_STATE" || exit 113 ;;
+  bootstrap)
+    [ ! -e "$LAUNCHCTL_FAIL" ] || exit 5
+    label=$(sed -n 's:.*<key>Label</key><string>\(.*\)</string>.*:\1:p' "$3")
+    ! grep -qxF "$label" "$LAUNCHCTL_STATE" || exit 37
+    printf '%s\n' "$label" >> "$LAUNCHCTL_STATE" ;;
+  bootout)
+    grep -qxF "${2##*/}" "$LAUNCHCTL_STATE" || exit 3
+    [ ! -e "$LAUNCHCTL_STUCK" ] || exit 0
+    grep -vxF "${2##*/}" "$LAUNCHCTL_STATE" > "$LAUNCHCTL_STATE.t"; mv "$LAUNCHCTL_STATE.t" "$LAUNCHCTL_STATE" ;;
+esac
+SH
 chmod +x "$T/stubs/"*
 for binary in git jq python3; do
   executable=$(command -v "$binary") || continue
@@ -114,8 +136,9 @@ remote_tip() { git -C "$1" rev-parse refs/heads/main; }
 
 # Official FirstMate with the four primary extensions the launcher requires;
 # an external skill pack pre-cloned into the cache older installers used (so
-# retired links into it can be exercised); and this standalone repository with
-# its manifest pointed at those private remotes. No network is needed.
+# retired links into it can be exercised); the stand-in alter; and this
+# standalone repository with its manifest pointed at those private remotes and
+# their commits. No network is needed.
 make_world() {
   local s="$T/seed-official" p="$T/seed-pack" d="$T/seed-firstmate-config" official_sha pack_sha
   mkdir -p "$s/bin" "$s/.pi/extensions" "$s/.omp/extensions" "$p/skills/demo-method" "$p/references" "$d"
@@ -153,40 +176,65 @@ SH
   git clone -q "$PACK_REMOTE" "$SKILL_CACHE/addyosmani-agent-skills"
   git -C "$SKILL_CACHE/addyosmani-agent-skills" checkout -q "$pack_sha"
 
+  make_alter_remote
   (cd "$FIX_SRC" && tar cf - --exclude ./.git --exclude ./tests .) | (cd "$d" && tar xf -)
-  awk -F '\t' -v OFS='\t' -v url="$OFFICIAL_REMOTE" -v sha="$official_sha" '
-    $1 == "firstmate_repo" { $2 = url } $1 == "firstmate_validated_commit" { $2 = sha } { print }' \
+  awk -F '\t' -v OFS='\t' -v url="$OFFICIAL_REMOTE" -v sha="$official_sha" \
+      -v aurl="$ALTER_REMOTE" -v asha="$(remote_tip "$ALTER_REMOTE")" '
+    $1 == "firstmate_repo" { $2 = url } $1 == "firstmate_validated_commit" { $2 = sha }
+    $1 == "alter_repo" { $2 = aurl } $1 == "alter_validated_commit" { $2 = asha } { print }' \
     "$FIX_SRC/firstmate/stack-manifest.tsv" > "$d/firstmate/stack-manifest.tsv"
   seed_remote "$CONFIG_REMOTE" "$d"
   git clone -q "$CONFIG_REMOTE" "$CONFIG"
-  make_alter_remote
 }
 
 ALTER="$HOME/Developer/tools/alter"
-# A stand-in for alter's own installer: links one skill and records each call.
+# A stand-in for alter's own installer: links its skill and the one pinned pack
+# skill its lock names, honors ALTER_SKILLS_ROOT, and records each call.
+# $HOME/alter-install-fails makes the install fail (as an offline pack clone
+# would); $HOME/alter-drops-ledger makes it remove the fleet ledger flag, a
+# change only the outer verify can see.
 make_alter() {
-  mkdir -p "$ALTER/skills/alter"
+  mkdir -p "$ALTER/skills/alter" "$ALTER/bin" "$ALTER/packs/demo-method"
   printf -- '---\nname: alter\ndescription: fixture\n---\n' > "$ALTER/skills/alter/SKILL.md"
+  printf -- '---\nname: demo-method\ndescription: fixture\n---\n' > "$ALTER/packs/demo-method/SKILL.md"
+  printf 'fixture:demo\taddyosmani/agent-skills\t%s\tskills/demo-method\tdemo-method\n' \
+    0123456789abcdef0123456789abcdef01234567 > "$ALTER/skills/external.lock"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "$HOME/alter-bin.log"\n' > "$ALTER/bin/alter"
   cat > "$ALTER/install.sh" <<'SH'
 #!/usr/bin/env bash
 root=$(cd "$(dirname "$0")" && pwd -P)
-printf 'alter-install %s\n' "${1:-reconcile}" >> "$HOME/alter-calls.log"
-link="$HOME/.agents/skills/alter"
-if [ "${1:-}" = --uninstall ]; then rm -f "$link"; printf 'uninstall: done\n'; exit 0; fi
-if [ "${1:-}" = --verify ]; then
-  [ -L "$link" ] && { printf 'verify: 0 drift item(s), 0 failure(s)\n'; exit 0; }
-  printf '  DRIFT   link %s\nverify: 1 drift item(s), 0 failure(s)\n' "$link"; exit 1
-fi
-[ ! -e "$link" ] || [ -L "$link" ] || exit 1
-mkdir -p "$(dirname "$link")" && ln -sfn "$root/skills/alter" "$link"
+skills="${ALTER_SKILLS_ROOT:-$HOME/.agents/skills}"
+printf 'alter-install %s skills=%s\n' "${1:-reconcile}" "$skills" >> "$HOME/alter-calls.log"
+target_for() { case $1 in alter) printf '%s/skills/alter' "$root" ;; *) printf '%s/packs/%s' "$root" "$1" ;; esac; }
+case ${1:-} in
+  --uninstall)
+    for l in alter demo-method; do [ "$(readlink "$skills/$l")" != "$(target_for "$l")" ] || rm -f "$skills/$l"; done
+    printf 'uninstall: done\n'; exit 0 ;;
+  --verify)
+    d=0
+    for l in alter demo-method; do
+      [ "$(readlink "$skills/$l" 2>/dev/null)" = "$(target_for "$l")" ] || { printf '  DRIFT   link %s\n' "$skills/$l"; d=$((d + 1)); }
+    done
+    printf 'verify: %s drift item(s), 0 failure(s)\n' "$d"; [ "$d" -eq 0 ]; exit ;;
+esac
+[ ! -e "$HOME/alter-install-fails" ] || { printf '  FAIL    cannot clone a pack\ninstall: 0 change(s), 1 failure(s)\n'; exit 1; }
+[ ! -e "$HOME/alter-drops-ledger" ] || rm -f "$HOME/.firstmate/config/fleet-ledger"
+mkdir -p "$skills"
+for l in alter demo-method; do
+  t=$(target_for "$l")
+  if [ -L "$skills/$l" ]; then [ "$(readlink "$skills/$l")" = "$t" ] || { printf '  FAIL    %s is not ours\n' "$skills/$l"; exit 1; }
+  elif [ -e "$skills/$l" ]; then exit 1
+  else ln -s "$t" "$skills/$l"
+  fi
+done
 printf 'install: done\n'
 SH
-  chmod +x "$ALTER/install.sh"
+  chmod +x "$ALTER/install.sh" "$ALTER/bin/alter"
 }
 
-# The stand-in alter's private remote, which install.sh clones on a fresh machine.
+# The stand-in alter's private remote, which install.sh clones on a fresh
+# machine; the manifest pins its seed commit as the reviewed one.
 ALTER_REMOTE="$T/remotes/alter.git"
-export ALTER_REPO_URL="$ALTER_REMOTE"
 make_alter_remote() {
   local real=$ALTER
   ALTER="$T/seed-alter" make_alter

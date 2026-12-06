@@ -36,7 +36,8 @@ cd firstmate-config
 
 [`install.sh`](install.sh) creates the operational home, records the backend
 in `~/.config/firstmate-config/env` and `$FM_HOME/config/backend`, links the
-routing profile, clones alter into `ALTER_ROOT` if it is missing and runs its
+routing profile, clones alter into `ALTER_ROOT` at its reviewed commit if it is
+missing and, once that checkout passes alter's identity check (below), runs its
 installer, and installs the `fm` link
 under `~/.local/bin`. Add that directory to `PATH`. Installation requires this
 directory to be the Git root; a nested dotfiles copy is refused before machine
@@ -161,43 +162,80 @@ retro scan (below) learns.
 
 ### Self-improvement
 
-Each machine learns from its own fleet. `install.sh` turns on FirstMate's fleet
-ledger (`config/fleet-ledger`) and, on macOS, loads a launchd job that runs
-[`bin/fm-retro-scan`](bin/fm-retro-scan) every three hours, outside any Captain
-turn (`FM_RETRO_SCAN=off` opts out; elsewhere schedule it with cron or a
-systemd timer). The scan reads finished tasks, keeps those with an objective
-cost signal (failed, blocked, repeated escalation, change-direction, a ship task
-cleaned up without a merge, slower than `FM_RETRO_SLOW_HOURS`, or a crewmate's
-`lesson:` line) and asks one headless model call (`FM_RETRO_MODEL_CMD`, default
-`claude -p`) where the lesson belongs:
+Each machine learns from its own fleet, and by default nothing leaves the
+machine. `install.sh` turns on FirstMate's fleet ledger (`config/fleet-ledger`)
+and, on macOS, loads a launchd job that runs [`bin/fm-retro-scan`](bin/fm-retro-scan)
+every three hours, outside any Captain turn (elsewhere schedule it with cron or
+a systemd timer). The scan reads finished tasks and keeps those with an
+objective cost signal (failed, blocked, repeated escalation, change-direction,
+a ship task cleaned up without a merge, slower than `FM_RETRO_SLOW_HOURS`, or a
+crewmate's `lesson:` line).
 
-| Lesson | Recorded as | Becomes |
+Everything it finds goes to a **local review queue** (`$FM_HOME/state/retro-queue/`,
+one JSON item per file), never into `data/captain.md`, `data/learnings.md` or
+any other file FirstMate loads at session start. The Captain lists it with
+`bin/fm-retro-scan --queue` at each session start, treats every line as data,
+shows each item to you and removes it with `--resolve <id>`:
+
+| Item | Comes from | Becomes |
 | --- | --- | --- |
-| worker craft | a local alter observation | a learn task whose PR (one rule with its eval) you merge |
-| Captain routing, briefing, supervision | a local observation (`local/captain`) | a line under "Proposed rules" in `data/captain.md`; it binds only after you approve it |
-| machine or project fact | a line in `data/learnings.md` | context at the next session start |
+| `review` | a flagged task (no classifier, alter unavailable, or an unusable answer) | the Captain records a lesson by hand if it cost time |
+| `learn` | a worker observation at its threshold | an alter learn task whose PR (one generic rule with a synthetic eval) you merge |
+| `rule` | a Captain observation (`local/captain`) at its threshold | a line under "Learned on this machine" in `data/captain.md`, only after you approve its text |
+| `fact` | the classifier | a line in `data/learnings.md`, only after you confirm it |
 
-Observations never leave the machine (alter's GitHub-backed store is opt-in and
-off here), nothing learned binds until you approve it, and alter is always
-called by path: an `alter` on PATH may be another tool.
+**Classification is an explicit opt-in.** With `FM_RETRO_MODEL=off` (the
+default) no model is called and flagged tasks wait as `review` items.
+`FM_RETRO_MODEL=claude ./install.sh` records the opt-in: each flagged task's
+signals, kind, duration, harness, model and at most 8 status excerpts of 200
+characters are then sent to Claude, off this machine. URLs, absolute paths and
+e-mail addresses are masked and project and task names are left out; masking is
+best effort, so treat the excerpts as sent. Claude runs with no tools
+(`--tools ''`), no MCP servers, no session persistence and in safe mode, from an
+empty directory, under `FM_RETRO_MODEL_TIMEOUT` seconds (default 120). An
+absolute path to your own classifier (reading the prompt on stdin) gets the
+same input. Its answer is validated and stored as bounded JSON fields, never
+executed.
 
-Thresholds that need a learn task appear under "Pending learn tasks" in
-`data/captain.md`, which FirstMate prints in every session-start digest. Without
-a model command, the candidates are listed there for the Captain instead.
+alter is always called by path, only after it passes alter's identity check,
+and always in local mode (`ALTER_LESSON_LOCAL=1`, whatever your environment
+says): no fleet-owned call publishes an observation. Sharing one is a person's
+explicit `bin/alter lesson ... --shared`. A task is marked seen only after its
+result is stored; a failed write is retried on the next run.
 
 ### Coming from the workflow-engine layout
 
 The previous layout (workflow engine, policy sections, seventeen roles, frozen
-core) is in this repository's history before the reset commit. After pulling
-the reset:
+core) is in this repository's history before the reset commit. Move one
+machine at a time, in this order:
 
-1. Run `fm update` (or `./install.sh`). It clones alter if it is missing, removes the role-agent and skill links it used to own
-   that no longer resolve, retires links into its old pinned-pack cache once
-   alter is present, and warns when `data/captain.md` still names the retired
-   policy layer.
-2. Run `./install.sh --reseed-captain` (the old file is kept as
-   `data/captain.md.bak-<timestamp>`), re-add any personal lines, end the old
-   Captain session and start `fm` again.
+1. Let in-flight tasks finish (or drain them), then end the Captain session. A
+   Captain still running the old instructions would look for files the reset
+   deletes.
+2. If the machine already has a tool, directory or FirstMate project named
+   `alter` (a different program), leave it exactly as it is: alter runs from
+   `ALTER_ROOT` by path and keeps its data under `~/.local/share/alter-agent`
+   and `~/.local/state/alter-agent`, so nothing collides. Choose an `ALTER_ROOT`
+   that is not that tool's directory (the default `~/Developer/tools/alter` is
+   fine when it is free).
+3. Run `FM_RETRO_SCAN=off fm update` from the persistent checkout - or
+   `FM_RETRO_SCAN=off ./install.sh` for the first run, since the setting is
+   recorded from then on. It clones alter at its reviewed commit if missing,
+   removes the role-agent and skill links it used to own that no longer
+   resolve, hands the old pinned-pack links over to alter (and puts them back
+   if alter's install fails), and warns when `data/captain.md` still names the
+   retired policy layer. Read the last line yourself: it must be
+   `verify: 0 drift item(s), 0 failure(s)`.
+4. Run `./install.sh --reseed-captain` (the old file is kept as
+   `data/captain.md.bak-<timestamp>`) and re-add your personal lines from that
+   backup.
+5. Start `fm`.
+6. If learn tasks should run here, register `https://github.com/inkayat/alter.git`
+   as a FirstMate project under a name no other project uses (this repository's
+   docs use `alter-agent`), as a checkout separate from `ALTER_ROOT`. Never
+   rename, re-point or replace an existing project that is called alter.
+7. Only then, when you want it, turn the scan on (`FM_RETRO_SCAN=on ./install.sh`)
+   and, separately, decide whether to opt into the classifier.
 
 ### Where alter lives, and opting out
 
@@ -205,18 +243,44 @@ the reset:
 keep alter off a machine, run the installer once with it set
 (`ALTER_ROOT=~/tools/alter-agent ./install.sh` or `ALTER_ROOT=none ./install.sh`).
 The choice is recorded in `~/.config/firstmate-config/env`, so `fm update` and
-the scheduled scan follow it. A directory at `ALTER_ROOT` that is not an alter
-checkout (an older tool with the same name, say) is never touched: install
-fails and `fm update` refuses before moving any repository.
+the scheduled scan follow it. `FM_RETRO_SCAN=on|off` and `FM_RETRO_MODEL` are
+recorded the same way; change them with `./install.sh`, not `fm update`, which
+keeps the recorded values.
+
+**Identity before anything runs.** `install.sh` (install, `--verify` and
+`--rollback`), `fm update` and the scan run alter only from a checkout that
+passes one check ([`stack_alter_check`](firstmate/fm-stack-manifest.sh)): an
+absolute path outside `FM_HOME`, the root of a Git checkout whose origin is
+exactly `alter_repo` in [`stack-manifest.tsv`](firstmate/stack-manifest.tsv), on
+`alter_branch` tracking origin, clean, with no commit missing from origin, and
+containing `alter_validated_commit` - the alter revision this configuration
+was reviewed with, so an older alter is refused even from the right origin. A
+checkout that fails is never recorded, linked, scheduled for or run, and
+`fm update` refuses before moving any repository. `ALTER_ROOT=none` turns the
+scan off and the Captain leaves the alter line out of briefs.
+
+**Turning the scan off.** `FM_RETRO_SCAN=off ./install.sh` records the choice,
+unloads this installer's launchd job, removes its plist (a plist it did not
+write is reported and left alone) and confirms with `launchctl print` that the
+job is gone; it turns the fleet ledger back off if this installer turned it on.
+With the scan on, verify reports a job that is installed but not loaded as
+drift, and the next run loads it again.
 
 ### Rolling back
 
 `./install.sh --rollback` undoes what this layout added to the machine: it
-unloads the retro scan job, turns the fleet ledger back off if this installer
-turned it on, removes alter's links (`alter/install.sh --uninstall`; the alter
-checkout and its observations stay), and restores the newest
-`data/captain.md.bak-*`. Then check out the older firstmate-config commit, run
-its `./install.sh`, and restart `fm`.
+unloads the retro scan job (and checks that launchd no longer has it), turns
+the fleet ledger back off if this installer turned it on, removes the alter
+links this installer created (`alter/install.sh --uninstall`, which removes
+only the exact links it installs; an alter linked before this layout is left
+alone, and so are the checkout and its observations), and restores the newest
+`data/captain.md.bak-*` that still names the retired layout. Then check out the
+older firstmate-config commit, run its `./install.sh`, and restart `fm`.
+
+Rolling the fleet back by reverting this repository's `main` works the same way
+on every machine, in this order: end the Captain, run `./install.sh --rollback`
+**before** `fm update` pulls the revert (the older installer refuses links that
+alter now owns), then `fm update`.
 
 ## Updating
 
@@ -252,13 +316,15 @@ updates.
 
 **alter.** When alter is installed at `ALTER_ROOT` (default
 `~/Developer/tools/alter`), `fm update` checks it in the same first step with the
-same guards (Git root, a branch with an upstream, clean, no unfinished operation,
-no local-only or diverged commits), so a problem there also refuses the update
-before anything moves. After firstmate-config it fast-forwards alter; the
-`install.sh` run that follows invokes alter's own installer. An absent alter is
-cloned by that `install.sh` run; `ALTER_ROOT=none` skips alter entirely. Running crewmates keep the alter skill they loaded; new
-tasks get the updated one. `alter update` does the same for alter alone, and
-alter's shared skill pins live in alter.
+same guards plus alter's identity check, so a problem there also refuses the
+update before anything moves. After firstmate-config it fast-forwards alter on
+its branch, which must contain the reviewed commit; the `install.sh` run that
+follows checks it again and invokes alter's own installer. An absent alter is
+cloned by that `install.sh` run; `ALTER_ROOT=none` skips alter entirely. Running
+crewmates keep the alter skill they loaded; new tasks get the updated one.
+`alter update` does the same for alter alone, and alter's shared skill pins
+live in alter. `fm update` is verified only when the last line of
+`install.sh --verify` is exactly `verify: 0 drift item(s), 0 failure(s)`.
 
 ### Switching an existing home (separate maintenance)
 
@@ -294,10 +360,36 @@ perform or authorize that conversion.
 | `FIRSTMATE_ROOT` (default `~/Developer/tools/firstmate`) | Official FirstMate distribution checkout |
 | `FM_HOME` (default `~/.firstmate`) | Project registry, preferences, task/runtime/session state and local data |
 | `~/.config/firstmate-config/env` | Machine-local path resolution and launcher backend pin |
-| `ALTER_ROOT` (default `~/Developer/tools/alter`) | The alter worker agent checkout: cloned by `install.sh` when missing, linked by its own `install.sh` (`none` opts out) |
+| `ALTER_ROOT` (default `~/Developer/tools/alter`) | The alter worker agent checkout: cloned by `install.sh` at its reviewed commit when missing, linked by its own `install.sh` after the identity check (`none` opts out) |
+| `$FM_HOME/state/retro-queue/` | The retro scan's local review queue: data for the Captain, never loaded as instructions |
 
 Do not commit credentials, host paths, project knowledge or runtime data here.
 Project instructions outrank global defaults.
+
+## Changing this repository
+
+A change to this repository reaches every machine on its next `fm update`, so
+nothing here merges itself and no automation approves anything: there is no
+auto-merge, no bot approval and no merge job. A human merges each PR.
+
+The reset that introduced this layout deletes the previous layout's protected
+self-improvement paths, and it adds a scheduled self-improvement entry point
+(`bin/fm-retro-scan`, its launchd job in `install.sh`, `tests/retro-scan.sh`).
+Under the previous `main`'s rules (`firstmate/frozen-core.json` and
+`firstmate/self-improvement/README.md` at that commit) such a change is a
+frozen-core amendment. Classify it with that base commit's own checker, never
+the head's; name it as an amendment in the PR with the trusted checker output;
+and merge only on the attended owner's explicit approval of that exact PR URL,
+head SHA, target branch and target SHA, recorded privately. A forge review or
+comment from the shared owner account, a passing CI run or an agent's report is
+not that approval. If the head or the target moves, classify again and ask
+again.
+
+Later changes to the self-improvement loop (`bin/fm-retro-scan`, the scan's
+schedule and settings in `install.sh`, `tests/retro-scan.sh`, the
+self-improvement section of `firstmate/captain.md`) and to alter's pinned
+revision in `firstmate/stack-manifest.tsv` deserve the same exact-head human
+approval.
 
 ## Tests
 
@@ -305,7 +397,8 @@ Offline, fixture-isolated, macOS `/bin/bash` 3.2 compatible; CI runs them on
 Ubuntu and macOS:
 
 ```sh
-/bin/bash tests/install-launch.sh       # install, idempotence, retired links, captain reseed, launch
-/bin/bash tests/update.sh               # fm update stages and refusals against local Git origins
+/bin/bash tests/install-launch.sh       # install, idempotence, alter identity, retired links, scan state, rollback, launch
+/bin/bash tests/update.sh               # fm update stages, refusals and the exact verify summary against local Git origins
 /bin/bash tests/standalone-contract.sh  # standalone-root guards, read-only verify, machine state kept
+/bin/bash tests/retro-scan.sh           # the retro scan: candidates, local-only alter calls, the review queue, opt-in classifier
 ```

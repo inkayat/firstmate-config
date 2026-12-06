@@ -47,8 +47,9 @@
 # FM_FORK_ORIGIN_IS_PROJECT (true only when that directory is itself a Git
 # project) so the captain can use it as a default-project HINT for one task
 # instead of guessing or re-deriving Git-ness itself - never as a binding.
-# firstmate/primary-policy.md "Which project" owns the full precedence this
-# hint sits inside; nothing here resolves a project on the captain's behalf.
+# Official FirstMate's own AGENTS.md owns project resolution and the full
+# precedence this hint sits inside; nothing here resolves a project on the
+# captain's behalf.
 #
 # Usage:
 #   fm                    launch the Captain on Pi
@@ -100,8 +101,8 @@ FM_HOME="${FM_HOME:-$HOME/.firstmate}"
 PI_BIN="${FM_PI_BIN:-pi}"
 EXT_MODE="${FM_PI_EXTENSIONS:-auto}"
 ORIGIN_CWD=$PWD
-# The launch directory is only ever a default-project HINT (primary-policy.md
-# "Which project"), and only when it is itself a Git project. Computed once,
+# The launch directory is only ever a default-project HINT (FirstMate's own
+# project resolution), and only when it is itself a Git project. Computed once,
 # cheaply, with the one tool this launcher already requires, so the captain
 # never has to shell out to re-derive it per task.
 ORIGIN_IS_PROJECT=false

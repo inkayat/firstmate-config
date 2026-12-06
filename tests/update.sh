@@ -7,7 +7,7 @@ set -u
 
 if [ "${1:-}" != --scenario ]; then
   failed=0
-  for s in happy classic_pin dirty_config dirty_official diverged_config fork_origin missing_tip unlanded_official partial alter_happy alter_fresh alter_disabled alter_foreign alter_dirty alter_unlanded; do
+  for s in happy classic_pin dirty_config dirty_official diverged_config fork_origin missing_tip unlanded_official partial verify_drift alter_happy alter_fresh alter_disabled alter_foreign alter_wrong_origin alter_old_target alter_dirty alter_unlanded; do
     printf '# %s\n' "$s"
     bash "${BASH_SOURCE[0]}" --scenario "$s" || failed=1
   done
@@ -82,7 +82,7 @@ case $2 in
     ;;
   classic_pin)
     printf 'herdr\n' > "$backend_file"
-    printf '# Written by firstmate-config/install.sh. Machine-local: never commit this.\nFIRSTMATE_ROOT="%s"\nFM_CONFIG_ROOT="%s"\nFM_HOME="%s"\nFM_BACKEND="herdr"\nALTER_ROOT="%s"\nexport FIRSTMATE_ROOT FM_CONFIG_ROOT FM_HOME FM_BACKEND ALTER_ROOT\n' \
+    printf '# Written by firstmate-config/install.sh. Machine-local: never commit this.\nFIRSTMATE_ROOT="%s"\nFM_CONFIG_ROOT="%s"\nFM_HOME="%s"\nFM_BACKEND="herdr"\nALTER_ROOT="%s"\nFM_RETRO_SCAN="on"\nFM_RETRO_MODEL="off"\nexport FIRSTMATE_ROOT FM_CONFIG_ROOT FM_HOME FM_BACKEND ALTER_ROOT FM_RETRO_SCAN FM_RETRO_MODEL\n' \
       "$OFFICIAL" "$CONFIG" "$FMHOME" "$ALTER" > "$env_file"
     snapshot_pins || exit 1
     # Older installs exported the vault path alongside the classic backend.
@@ -174,6 +174,18 @@ case $2 in
     check 'official move is kept, not rolled back' "$(git -C "$OFFICIAL" rev-parse HEAD)" "$(remote_tip "$OFFICIAL_REMOTE")"
     check 'foreign dispatch link is left untouched' "$(readlink "$FMHOME/config/crew-dispatch.json")" "$T/elsewhere"
     ;;
+  verify_drift)
+    # A clean nested report must not stand in for the whole machine: alter's
+    # own verify says 0 drift while the outer summary reports drift.
+    touch "$HOME/alter-drops-ledger"
+    push_change "$CONFIG_REMOTE" note 'new config'
+    run_update; status=$?
+    check 'drift in the outer summary fails the update' "$status" 1
+    has 'the nested alter report was clean' "$(cat "$T/update.out")" '  alter | verify: 0 drift item(s), 0 failure(s)'
+    has 'the outer summary reported drift' "$(cat "$T/update.out")" 'verify: 1 drift item(s), 0 failure(s)'
+    has 'the update names the drift' "$(cat "$T/update.out")" 'reported drift after reconciling'
+    lacks 'the update never claims success' "$(cat "$T/update.out")" 'fm update complete'
+    ;;
   alter_happy)
     make_alter_repo && "$FMC/install.sh" > /dev/null 2>&1
     snapshot_pins || exit 1
@@ -221,9 +233,36 @@ case $2 in
     push_change "$OFFICIAL_REMOTE" AGENTS.md 'official firstmate v2'
     run_update; status=$?
     check 'a foreign ALTER_ROOT is refused' "$status" 1
-    has 'the refusal names it' "$(cat "$T/update.out")" 'is not an alter checkout'
+    has 'the refusal names it' "$(cat "$T/update.out")" "alter checkout $ALTER: not a Git checkout"
     official_unchanged 'foreign alter'
     check 'the foreign directory is kept' "$(cat "$ALTER/notes")" 'codex chat'
+    ;;
+  alter_wrong_origin)
+    make_alter_repo && "$FMC/install.sh" > /dev/null 2>&1
+    git clone -q --bare "$ALTER_REMOTE" "$T/remotes/other-alter.git"
+    git -C "$ALTER" remote set-url origin "$T/remotes/other-alter.git"
+    push_change "$OFFICIAL_REMOTE" AGENTS.md 'official firstmate v2'
+    run_update; status=$?
+    check 'an alter checkout from another origin is refused' "$status" 1
+    has 'the refusal names the origin it expected' "$(cat "$T/update.out")" "expected exactly $ALTER_REMOTE"
+    lacks 'nothing is fetched from it' "$(cat "$T/update.out")" 'Fetching alter'
+    official_unchanged 'wrong alter origin'
+    config_unchanged 'wrong alter origin'
+    ;;
+  alter_old_target)
+    # The manifest pins a reviewed alter commit that alter's branch does not
+    # carry (the alter change has not merged yet, or this is an older alter).
+    make_alter_repo && "$FMC/install.sh" > /dev/null 2>&1
+    w="$T/rewrite-alter"
+    git clone -q "$ALTER_REMOTE" "$w" && git -C "$w" checkout -q --orphan unrelated && git -C "$w" commit -qm 'unrelated history'
+    git -C "$w" push -q -f origin unrelated:main
+    git -C "$ALTER" fetch -q origin '+refs/heads/main:refs/remotes/origin/main' && git -C "$ALTER" reset -q --hard origin/main
+    push_change "$OFFICIAL_REMOTE" AGENTS.md 'official firstmate v2'
+    run_update; status=$?
+    check 'an alter branch without the reviewed commit is refused' "$status" 1
+    has 'the refusal names the reviewed revision' "$(cat "$T/update.out")" 'does not contain the reviewed alter revision'
+    official_unchanged 'alter target without the reviewed commit'
+    config_unchanged 'alter target without the reviewed commit'
     ;;
   alter_dirty)
     make_alter_repo && "$FMC/install.sh" > /dev/null 2>&1

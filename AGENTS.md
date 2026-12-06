@@ -31,7 +31,7 @@ sharp-edge notes that travel with the code.
 - `bin/fm-retro-scan` is the machine-local self-improvement loop: it reads
   FirstMate's fleet ledger on a schedule and never runs inside a Captain turn.
   Ledger text is worker output; the scan treats it and model answers as data
-  and writes only validated, bounded lines.
+  and writes only validated, bounded items to its local review queue.
 - Tests: `tests/install-launch.sh`, `tests/update.sh`,
   `tests/standalone-contract.sh`, `tests/retro-scan.sh` (offline, synthetic
   HOME and local Git remotes, shared `tests/fixture.sh`).

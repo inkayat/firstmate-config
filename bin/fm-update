@@ -12,11 +12,18 @@
 #   2. Fast-forward the FirstMate distribution checkout.
 #   3. Fast-forward this standalone firstmate-config checkout.
 #   3b. Fast-forward the alter checkout, when one is installed at ALTER_ROOT
-#      (default ~/Developer/tools/alter). Its preconditions (Git root, a branch
-#      with an upstream, clean, no unfinished operation, no local-only or
-#      diverged commits) are checked in step 1 with the other two. An absent
-#      alter is cloned by install.sh in step 4; ALTER_ROOT=none skips it.
-#   4. Run its install.sh, then install.sh --verify.
+#      (default ~/Developer/tools/alter). Before anything moves, step 1 checks
+#      its identity with the same function install.sh and the scan use
+#      (firstmate/fm-stack-manifest.sh:stack_alter_check): an absolute path
+#      outside FM_HOME, exactly the manifest's alter origin and branch, clean,
+#      no unfinished operation. Only then is that one branch fetched, and
+#      origin/<branch> must contain the reviewed alter commit; local-only or
+#      diverged commits are refused. An absent alter is cloned by install.sh
+#      in step 4; ALTER_ROOT=none skips it.
+#   4. Run its install.sh, then install.sh --verify. The update is verified
+#      only when the last line of that report is exactly
+#      "verify: 0 drift item(s), 0 failure(s)": nested reports (alter's own)
+#      cannot stand in for the whole-machine summary.
 # A refusal in step 1 changes neither working tree. A failure after step 2
 # moved the distribution checkout is reported as a PARTIAL update, never as
 # success; there is no multi-repository rollback.
@@ -49,6 +56,7 @@ while [ -L "$self" ]; do
 done
 CONFIG_ROOT="$(cd "$(dirname "$self")/.." && pwd -P)"
 FIRSTMATE_ROOT="${FIRSTMATE_ROOT:-$HOME/Developer/tools/firstmate}"
+FM_HOME="${FM_HOME:-$HOME/.firstmate}"
 ALTER_ROOT="${ALTER_ROOT:-$HOME/Developer/tools/alter}"
 export GIT_OPTIONAL_LOCKS=0
 
@@ -188,33 +196,23 @@ fi
 # --- 1c. alter, only when installed; the same guards as firstmate-config --------
 
 alter_present=no
-if [ "$ALTER_ROOT" != none ] && [ ! -x "$ALTER_ROOT/install.sh" ] && { [ -e "$ALTER_ROOT" ] || [ -L "$ALTER_ROOT" ]; }; then
-  # install.sh would refuse it after FirstMate and firstmate-config already moved.
-  alter_refuse 'exists but is not an alter checkout; move it, point ALTER_ROOT elsewhere, or set ALTER_ROOT=none'
-fi
-if [ "$ALTER_ROOT" != none ] && [ -x "$ALTER_ROOT/install.sh" ]; then
+if [ "$ALTER_ROOT" != none ] && { [ -e "$ALTER_ROOT" ] || [ -L "$ALTER_ROOT" ]; }; then
   alter_present=yes
-  top=$(git_a rev-parse --show-toplevel 2>/dev/null) || alter_refuse 'not a Git checkout'
-  [ "$(cd "$top" && pwd -P)" = "$(cd "$ALTER_ROOT" && pwd -P)" ] || alter_refuse "inside $top, not the root of a checkout"
-  a_branch=$(git_a symbolic-ref --quiet --short HEAD) || alter_refuse 'detached HEAD; check out a branch first'
-  a_git_dir=$(git_a rev-parse --absolute-git-dir) || alter_refuse 'cannot resolve its Git directory'
-  for op in MERGE_HEAD rebase-merge rebase-apply CHERRY_PICK_HEAD REVERT_HEAD BISECT_LOG; do
-    [ ! -e "$a_git_dir/$op" ] || alter_refuse "unfinished Git operation ($op)"
-  done
-  if [ -n "$(git_a status --porcelain)" ]; then
-    printf 'fm-update: uncommitted local changes in %s\n' "$ALTER_ROOT" >&2
-    git_a status --short >&2
-    alter_refuse 'commit or stash them yourself, then re-run'
-  fi
-  a_remote=$(git_a config --get "branch.$a_branch.remote") || a_remote=origin
+  # Identity first, from local state only: nothing is fetched from a checkout
+  # whose source is not exactly alter's.
+  problem=$(stack_alter_check "$ALTER_ROOT" "$FM_HOME" source) \
+    || alter_refuse "$problem; move it, point ALTER_ROOT at a clean checkout of $SM_ALTER_REPO, or set ALTER_ROOT=none"
+  a_branch=$SM_ALTER_BRANCH
   if [ "$CHECK_ONLY" -eq 0 ]; then
-    printf 'Fetching alter %s...\n' "$a_remote"
-    git_a fetch --quiet "$a_remote" || alter_refuse "cannot fetch from '$a_remote'"
+    printf 'Fetching alter origin/%s...\n' "$a_branch"
+    git_a fetch --quiet origin "refs/heads/$a_branch:refs/remotes/origin/$a_branch" \
+      || alter_refuse "cannot fetch '$a_branch' from $SM_ALTER_REPO"
+    problem=$(stack_alter_check "$ALTER_ROOT" "$FM_HOME" target) || alter_refuse "$problem"
   fi
-  a_upstream=$(git_a rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null) \
-    || alter_refuse "branch '$a_branch' has no upstream; set one with 'git -C $ALTER_ROOT branch -u $a_remote/$a_branch'"
+  a_upstream="origin/$a_branch"
   a_old=$(git_a rev-parse --short HEAD)
-  a_new=$(git_a rev-parse --short "$a_upstream")
+  a_new=$(git_a rev-parse --short --verify "$a_upstream^{commit}") \
+    || alter_refuse "missing local $a_upstream; fetch it explicitly"
   a_current=no
   if [ "$(git_a rev-parse HEAD)" = "$(git_a rev-parse "$a_upstream")" ]; then
     a_current=yes
@@ -223,6 +221,9 @@ if [ "$ALTER_ROOT" != none ] && [ -x "$ALTER_ROOT/install.sh" ]; then
   elif ! git_a merge-base --is-ancestor HEAD "$a_upstream"; then
     alter_refuse "branch '$a_branch' has diverged from $a_upstream ($a_old vs $a_new); resolve it manually"
   fi
+elif [ "$ALTER_ROOT" != none ]; then
+  # install.sh would refuse this path after FirstMate and firstmate-config moved.
+  problem=$(stack_alter_path_check "$ALTER_ROOT" "$FM_HOME") || alter_refuse "$problem"
 fi
 
 if [ "$CHECK_ONLY" -eq 1 ]; then
@@ -282,10 +283,11 @@ reconcile() { # <label> after the checkout is settled at its final commit
   printf '%s\n' "$verify_out"
   [ "$verify_status" -eq 0 ] \
     || die 'install.sh --verify failed after reconciling; investigate machine state'
-  case $verify_out in
-    *'verify: 0 drift item(s), 0 failure(s)'*) ;;
-    *) die 'install.sh --verify reported drift after reconciling; investigate machine state' ;;
-  esac
+  # Only the whole-machine summary counts: install.sh's last line. A nested
+  # report (alter's own, prefixed "  alter | ") can say 0 drift while the
+  # machine as a whole does not.
+  [ "$(printf '%s\n' "$verify_out" | tail -n 1)" = 'verify: 0 drift item(s), 0 failure(s)' ] \
+    || die 'install.sh --verify reported drift after reconciling; investigate machine state'
 }
 
 if [ "$current" = yes ]; then
