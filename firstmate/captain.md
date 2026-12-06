@@ -60,7 +60,8 @@ Your part:
   list the queue again and go through the new version. An item listed as
   `unreadable` is a damaged file: tell me, and resolve it the same way once I
   have looked at it. An item with `-` instead of a revision cannot be read at
-  all: tell me; it cannot be resolved until its file is fixed.
+  all, or its file name is not a queue id: tell me; it cannot be resolved
+  through `--resolve`, and its file has to be fixed or moved out by hand.
   - `rule`: a proposed rule for how you route, brief or supervise. Show it to
     me with its evidence (`<lesson> show <slug> --repo local/captain`, with the
     `lesson:` path `--alter` printed). Add it under "Learned on this machine"

@@ -185,7 +185,11 @@ proposal) is not resolved, so nothing you did not see leaves the queue. Every
 line is keyed by the item's file name. A damaged item - anything but one JSON
 object carrying that id, an empty file included - is listed as `unreadable`,
 with its revision, and is resolved the same way; a file that cannot be read at
-all is listed with `-` and no revision, and `--queue` then exits non-zero.
+all is listed with `-` and no revision, and `--queue` then exits non-zero, as
+it does when the queue directory cannot be read or reached (a directory above
+it that cannot be searched is never taken for an empty queue). A file whose
+name is not a queue id is listed with `-` too, its name shown as data, for you
+to move out by hand.
 
 | Item | Comes from | Becomes |
 | --- | --- | --- |
@@ -289,9 +293,13 @@ recorded the same way. A value you set on the command line wins over the
 recorded one for `./install.sh`, `fm update` and the scan, and `install.sh`
 records it: `FM_RETRO_SCAN=off fm update` turns the scan off and keeps it off.
 The env file stores each value in double quotes and is read back by the shell,
-so an `ALTER_ROOT` or `FM_RETRO_MODEL` containing `$`, `` ` ``, `"`, `\` or a
-control character is refused before anything is written; spaces, quotes, `&`
-and `<` are kept exactly.
+so `./install.sh` refuses an `ALTER_ROOT` or `FM_RETRO_MODEL` containing `$`,
+`` ` ``, `"`, `\` or a control character before it writes anything; spaces,
+quotes, `&` and `<` are kept exactly. Under `fm update` the same refusal comes
+from the installer it runs, after the repositories have moved, so that run ends
+as a partial update (see [Updating](#updating)). A relative `FM_CONFIG_ENV` names
+a file in the directory `./install.sh` runs from and is used as that absolute
+path, also in the scheduled job.
 The stop switches need no classifier: `FM_RETRO_SCAN=off` and `ALTER_ROOT=none`
 work even when a recorded classifier no longer exists, which is checked only
 when the scan is on. A Captain session keeps the environment it started with,
@@ -350,7 +358,8 @@ definition - as drift; the next run unloads the old registration first and
 writes the new plist only once launchd confirms it is gone. The plist is
 written as valid XML, so paths holding `&`, `<` or trailing spaces are kept
 exactly; a path with a newline or tab, which launchd's line-based listing
-cannot show, is refused before anything is written. "Current" means that the
+cannot show, is refused by `./install.sh` before it writes anything (under `fm
+update`, after the repositories moved, as above). "Current" means that the
 definition `launchctl print` shows has exactly this plist's values, decoded:
 the argument vector, `PATH` and `FM_CONFIG_ENV`, both log paths and the
 interval, each compared as a whole value and shown once - and nothing else

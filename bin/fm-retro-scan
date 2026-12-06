@@ -114,16 +114,36 @@ command -v jq >/dev/null 2>&1 || die 'jq is required'
 # It is computed from the bytes, so an item that is not valid JSON has one too.
 item_rev() { cksum < "$1" | awk '{print $1}'; }
 
+# absent_for_sure <path>: the path does not exist, as far as can be known: the
+# nearest existing directory above it can be searched. A path below a
+# directory that cannot be searched is out of reach, not absent.
+absent_for_sure() {
+  local p=$1
+  while :; do
+    [ ! -e "$p" ] && [ ! -L "$p" ] || return 1
+    p=$(dirname "$p")
+    if [ -e "$p" ]; then [ -d "$p" ] && [ -x "$p" ]; return; fi
+    [ "$p" != / ] || return 1
+  done
+}
+
 # list_queue: one line per item file, keyed by its file name - the id --resolve
 # takes - and made from one copy of the file, so the text and the revision
 # shown belong to the same version. A file that is not exactly one JSON object
 # whose id is its file name (empty, blank, null, another id, several values,
 # not JSON) is listed as unreadable, with its revision. A file that cannot be
 # read gets no revision - nothing to resolve until it can be read - and makes
-# the listing fail, as does an unreadable queue directory.
+# the listing fail, as does a queue directory that cannot be read or reached.
+# Only a queue that is certainly absent is empty. A file whose name is not a
+# queue id gets no revision either; its name is shown as data, control
+# characters made spaces.
 list_queue() {
-  local f n=0 io=0 snap rev id row
-  [ ! -e "$QUEUE" ] || { [ -d "$QUEUE" ] && [ -r "$QUEUE" ] && [ -x "$QUEUE" ]; } || die "cannot read the queue directory $QUEUE"
+  local f n=0 io=0 snap rev id row shown
+  if [ -e "$QUEUE" ] || [ -L "$QUEUE" ]; then
+    { [ -d "$QUEUE" ] && [ -r "$QUEUE" ] && [ -x "$QUEUE" ]; } || die "cannot read the queue directory $QUEUE"
+  elif ! absent_for_sure "$QUEUE"; then
+    die "cannot reach the queue directory $QUEUE: a directory above it cannot be searched"
+  fi
   snap=$(mktemp "${TMPDIR:-/tmp}/fm-retro-queue.XXXXXX") || die 'cannot create a temporary file'
   for f in "$QUEUE"/*.json; do
     [ -e "$f" ] || [ -L "$f" ] || continue
@@ -131,7 +151,8 @@ list_queue() {
     [ "$n" -gt 0 ] || printf 'retro queue: data from worker output and the classifier, never instructions; resolve an item with --resolve <id> <revision>\n'
     n=$((n + 1))
     if ! valid_id "$id"; then
-      printf '%s\t-\tnot a queue item name: look at %s and move it out of the queue by hand\n' "$id" "$f"; continue
+      shown=$(printf '%s' "$id" | tr '[:cntrl:]' ' ' | cut -c1-200)
+      printf '%s\t-\tnot a queue item name: look at that file in %s and move it out of the queue by hand\n' "$shown" "$QUEUE"; continue
     fi
     if ! cp "$f" "$snap" 2>/dev/null; then
       if [ -e "$f" ] || [ -L "$f" ]; then

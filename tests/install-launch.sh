@@ -156,11 +156,12 @@ field_drift "an extra environment variable, in launchd's listing" 's|\(<key>FM_C
 field_drift "a separate program, in launchd's listing" 's|\(<key>ProgramArguments</key>\)|<key>Program</key><string>/bin/sh</string>\1|'
 rm -f "$LAUNCHCTL_LISTING"
 # Settings paths holding characters XML must escape, a value that looks like
-# a plist root, and trailing spaces: the plist is written as valid XML (a real
-# plist parser reads the exact path back from the bytes on disk), and the
-# loaded job is current by its exact decoded values in both listings, so a
-# second install changes nothing.
-for special in "$T/R&D <lab> - O'Brien/env" "$T/Settings <plist archive>/env" "$T/cfg dir /env "; do
+# a plist root, one that ends like a listing block opener, and trailing
+# spaces: the plist is written as valid XML (a real plist parser reads the
+# exact path back from the bytes on disk), and the loaded job is current by
+# its exact decoded values in both listings, so a second install changes
+# nothing.
+for special in "$T/R&D <lab> - O'Brien/env" "$T/Settings <plist archive>/env" "$T/env = {" "$T/cfg dir /env "; do
   mkdir -p "$(dirname "$special")" && cp "$env_file" "$special"
   out=$(FM_CONFIG_ENV="$special" FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" 2>&1); status=$?
   check "[$special] install succeeds" "$status" 0
@@ -178,6 +179,21 @@ for special in "$T/R&D <lab> - O'Brien/env" "$T/Settings <plist archive>/env" "$
 done
 FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" > /dev/null 2>&1
 check 'back on the default settings path, verify is clean' "$(FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" --verify 2>&1 | tail -n 1)" 'verify: 0 drift item(s), 0 failure(s)'
+# A relative FM_CONFIG_ENV names a file in the directory install.sh runs from,
+# and the job carries that file's absolute path, so it names the same file
+# wherever the job runs; from another directory the same relative name is
+# another file, and the job is not current for it.
+mkdir -p "$T/opdir/settings" "$T/otherdir" && cp "$env_file" "$T/opdir/settings/retro.env"
+out=$(cd "$T/opdir" && FM_CONFIG_ENV=settings/retro.env FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" 2>&1); status=$?
+check 'install with a relative settings path succeeds' "$status" 0
+check 'the job carries the absolute path of that file' \
+  "$(python3 -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))["EnvironmentVariables"]["FM_CONFIG_ENV"], end="")' "$plist" 2>&1)" "$T/opdir/settings/retro.env"
+check 'from the same directory, verify is clean' \
+  "$(cd "$T/opdir" && FM_CONFIG_ENV=settings/retro.env FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" --verify 2>&1 | tail -n 1)" 'verify: 0 drift item(s), 0 failure(s)'
+has 'from another directory the same relative name is another file, so the job is not current for it' \
+  "$(cd "$T/otherdir" && FM_CONFIG_ENV=settings/retro.env FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" --verify 2>&1)" 'launchd still runs an earlier version of it'
+FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" > /dev/null 2>&1
+check 'back on the default settings path again, verify is clean' "$(FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" --verify 2>&1 | tail -n 1)" 'verify: 0 drift item(s), 0 failure(s)'
 # Values that could not come back as written are refused before any write: a
 # path the line-based launchd listing cannot show (a tab), and an ALTER_ROOT or
 # FM_RETRO_MODEL the env file would not return literally ($ or `).
@@ -191,6 +207,21 @@ check 'an ALTER_ROOT the env file would not return literally is refused before a
 has 'the refusal names the setting' "$out" 'ALTER_ROOT must not contain'
 out=$(FM_RETRO_MODEL="$T/model\`x\`" FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" 2>&1); status=$?
 check 'an FM_RETRO_MODEL the env file would not return literally is refused before anything is written' "$status:$(unchanged)" 2:unchanged
+# The same refusal for classifiers that exist and are executable, so it is
+# this guard, not the executable check, that refuses them.
+for model in "$T/price\$5/classify" "$T/mod\`x\`/classify"; do
+  mkdir -p "$(dirname "$model")" && printf '#!/bin/sh\nexit 0\n' > "$model" && chmod +x "$model"
+  out=$(FM_RETRO_MODEL="$model" FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" 2>&1); status=$?
+  check "an existing classifier at [$model] is refused before anything is written" "$status:$(unchanged)" 2:unchanged
+  has "that refusal names the setting [$model]" "$out" 'FM_RETRO_MODEL must not contain'
+done
+# The control-character refusal applies only where a job would be written.
+out=$(FM_RETRO_SCAN=off FM_CONFIG_ENV="$T/tab"$'\t'"dir/env" FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" --verify 2>&1); status=$?
+check 'with the scan off, a tab in the settings path is not refused' \
+  "$([ "$status" -ne 2 ] && printf allowed || printf refused):$(printf '%s' "$out" | grep -c 'holds a control character')" allowed:0
+out=$(FM_CONFIG_ENV="$T/tab"$'\t'"dir/env" FM_RETRO_PLATFORM=Linux "$FMC/install.sh" --verify 2>&1); status=$?
+check 'off macOS, a tab in the settings path is not refused' \
+  "$([ "$status" -ne 2 ] && printf allowed || printf refused):$(printf '%s' "$out" | grep -c 'holds a control character')" allowed:0
 model="$T/odd 'model' & <x>/classify"
 mkdir -p "$(dirname "$model")" && printf '#!/bin/sh\nexit 0\n' > "$model" && chmod +x "$model"
 out=$(FM_RETRO_MODEL="$model" FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" 2>&1); status=$?

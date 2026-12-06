@@ -67,6 +67,10 @@ fi
 FIRSTMATE_ROOT="${FIRSTMATE_ROOT:-$HOME/Developer/tools/firstmate}"
 FM_HOME="${FM_HOME:-$HOME/.firstmate}"
 ENV_FILE="${FM_CONFIG_ENV:-$HOME/.config/firstmate-config/env}"
+# A relative FM_CONFIG_ENV names a file in the directory install.sh runs from;
+# it is used, and written into the scheduled job, as that absolute path, which
+# names the same file from wherever the job runs.
+case $ENV_FILE in /*) ;; *) ENV_FILE="$PWD/$ENV_FILE" ;; esac
 SKILLS_ROOT="${FM_SKILLS_ROOT:-$HOME/.agents/skills}"
 AGENTS_ROOT="${FM_OMP_AGENTS_ROOT:-$HOME/.omp/agent/agents}"
 # Where earlier versions of this installer cloned pinned skill packs. A link
@@ -244,7 +248,9 @@ job_fields() {
     *' = {')
       printf '%s\n' "$def" | awk '
         { line = $0; sub(/^[ \t]+/, "", line); t = line; sub(/[ \t]+$/, "", t) }
-        t ~ / = \{$/ { depth++
+        # Inside the arguments and environment blocks every line but the
+        # closing brace is a value, even one that ends like a block opener.
+        !(depth == 2 && block != "") && t ~ / = \{$/ { depth++
                        block = ""
                        if (depth == 2 && t == "arguments = {") block = "args"
                        if (depth == 2 && t == "environment = {") block = "env"

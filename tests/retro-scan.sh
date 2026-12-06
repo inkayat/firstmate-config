@@ -180,6 +180,25 @@ printf '{}' > "$Q/Not an id.json"
 out=$("$SCAN" --queue); status=$?
 check 'a file that is not named like a queue item is listed without a revision' "$status:$(printf '%s\n' "$out" | awk -F '\t' '$1 == "Not an id" {print $2}')" '0:-'
 rm -f "$Q/Not an id.json"
+printf '{}' > "$Q/bad"$'\n'"name"$'\t'"x.json"
+out=$("$SCAN" --queue); status=$?
+check 'a file name with control characters is shown as one line of data' \
+  "$status:$(printf '%s\n' "$out" | grep -c 'not a queue item name'):$(printf '%s\n' "$out" | awk -F '\t' '$3 ~ /^not a queue item name/ {print $1 "|" $2}')" '0:1:bad name x|-'
+rm -f "$Q/bad"$'\n'"name"$'\t'"x.json"
+# Only a queue that is certainly absent is empty; one that cannot be reached
+# because a directory above it cannot be searched is an I/O failure.
+printf '{"id": "review-two", "kind": "review"}' > "$Q/review-two.json"
+chmod 600 "$FM_HOME/state"
+out=$("$SCAN" --queue 2> "$T/queue.err"); status=$?
+chmod 755 "$FM_HOME/state"
+check 'a queue below a directory that cannot be searched fails instead of looking empty' "$status:$(printf '%s\n' "$out" | grep -c 'retro queue: empty')" 1:0
+has 'it says the queue cannot be reached' "$(cat "$T/queue.err")" 'cannot reach the queue directory'
+check 'once reachable, the item is listed' "$("$SCAN" --queue | awk -F '\t' '$1 == "review-two" {print $3}')" review
+rm -f "$Q/review-two.json"
+mv "$Q" "$Q.away"
+out=$("$SCAN" --queue); status=$?
+check 'a queue that is certainly absent is empty' "$status:$out" '0:retro queue: empty'
+mv "$Q.away" "$Q"
 
 # --- opted-in classifier ------------------------------------------------------------
 rm -rf "$Q" && : > "$FM_HOME/state/retro-scan.seen" && : > "$HOME/alter.log"
