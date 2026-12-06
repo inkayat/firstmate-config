@@ -12,8 +12,9 @@
 #   redirected   a status line that says change-direction
 #   abandoned    a ship task cleaned up without a merge
 #   slow         dispatch to merge/cleanup took longer than FM_RETRO_SLOW_HOURS (default 8)
-#   lesson       a worker reported `lesson: <slug>` in a status line: it has
-#                already recorded that observation itself
+#   lesson       a worker reported `lesson: <slug>` in a status line: it says it
+#                recorded that observation itself; it counts only once alter
+#                shows that task's own note (`lesson show <slug> --task <id>`)
 #
 # Everything it finds goes to a local review queue, $FM_HOME/state/retro-queue/,
 # one JSON file per item, named by a validated id. The queue is data, not
@@ -23,7 +24,8 @@
 # proposed rule or fact into standing text. Item kinds:
 #
 #   review  a flagged task for the Captain to look at (no classifier here, alter
-#           unavailable, or an unusable answer)
+#           unavailable, an unusable answer, or a reported lesson that could
+#           not be confirmed: "reported, unverified")
 #   learn   a worker observation reached its threshold: open an alter learn task
 #   rule    a captain observation reached its threshold: a proposed rule
 #   fact    a fact the classifier proposes for data/learnings.md
@@ -61,10 +63,13 @@
 #   fm-retro-scan                scan, classify (when opted in) and queue
 #   fm-retro-scan --dry-run      print candidates; write nothing, call no model
 #   fm-retro-scan --queue        print the review queue, one item per line (data)
-#   fm-retro-scan --resolve <id> remove one handled queue item
-#   fm-retro-scan --alter        print whether briefs may point at alter: one line,
-#                                `alter: on <SKILL.md> <lesson wrapper>`,
-#                                `alter: off (...)` or `alter: unavailable (...)`
+#   fm-retro-scan --resolve <id> remove one handled queue item; for a learn or
+#                                rule item, its count is kept so the same slug
+#                                comes back only with new evidence, as recurred
+#   fm-retro-scan --alter        print whether briefs may point at alter: the
+#                                first line is `alter: on`, `alter: off (...)` or
+#                                `alter: unavailable (...)`; after `alter: on`,
+#                                `skill: <SKILL.md>` and `lesson: <wrapper>`
 set -u
 
 ENV_FILE="${FM_CONFIG_ENV:-$HOME/.config/firstmate-config/env}"
@@ -90,6 +95,7 @@ LEDGER="$FM_HOME/state/fleet-ledger.jsonl"
 SEEN="$FM_HOME/state/retro-scan.seen"
 LOCK="$FM_HOME/state/retro-scan.lock"
 QUEUE="$FM_HOME/state/retro-queue"
+RESOLVED="$FM_HOME/state/retro-resolved"
 SLUG_RE='^[a-z0-9]+(-[a-z0-9]+)*$'
 ID_RE='^(review|learn|rule|fact)-[a-z0-9]+(-[a-z0-9]+)*$'
 export GIT_OPTIONAL_LOCKS=0
@@ -122,6 +128,14 @@ case ${1:-} in
   --resolve)
     valid_id "${2:-}" || die 'usage: fm-retro-scan --resolve <queue item id>'
     [ -f "$QUEUE/$2.json" ] || die "no queue item $2"
+    case $2 in
+      learn-*|rule-*)
+        handled=$(jq -r '.count // empty' "$QUEUE/$2.json" 2>/dev/null)
+        case $handled in
+          ''|*[!0-9]*) ;;
+          *) { mkdir -p "$RESOLVED" && printf '%s\n' "$handled" > "$RESOLVED/$2"; } || die "cannot record $2 as handled; it stays in the queue" ;;
+        esac ;;
+    esac
     rm -f "$QUEUE/$2.json" || die "cannot remove $QUEUE/$2.json"
     printf 'resolved %s\n' "$2"; exit 0 ;;
   -h|--help) sed -n '2,/^set -u$/p' "$self" | sed -e 's/^# \{0,1\}//' -e '/^set -u$/d'; exit 0 ;;
@@ -139,14 +153,19 @@ if [ "$DRY" = alter ]; then
   if [ "$ALTER_ROOT" = none ]; then
     printf 'alter: off (ALTER_ROOT=none on this machine)\n'
   elif problem=$(stack_alter_check "$ALTER_ROOT" "$FM_HOME"); then
-    printf 'alter: on %s %s\n' "$ALTER_ROOT/skills/alter/SKILL.md" "$ALTER_ROOT/skills/alter/scripts/lesson"
+    printf 'alter: on\nskill: %s\nlesson: %s\n' "$ALTER_ROOT/skills/alter/SKILL.md" "$ALTER_ROOT/skills/alter/scripts/lesson"
   else
     printf 'alter: unavailable (%s)\n' "$(printf '%s' "$problem" | tr '\n' ' ' | cut -c1-300)"
   fi
   exit 0
 fi
 
-[ "$SCAN_SETTING" != off ] || { log 'the retro scan is off on this machine (FM_RETRO_SCAN=off); nothing to do'; exit 0; }
+# An unknown setting is never read as consent to scan.
+case $SCAN_SETTING in
+  on) ;;
+  off) log 'the retro scan is off on this machine (FM_RETRO_SCAN=off); nothing to do'; exit 0 ;;
+  *) die "FM_RETRO_SCAN must be on or off, not $SCAN_SETTING; nothing was read or written" ;;
+esac
 [ "$ALTER_ROOT" != none ] || { log 'alter is disabled on this machine (ALTER_ROOT=none); nothing to do'; exit 0; }
 case $MODEL in
   off|claude) ;;
@@ -188,6 +207,8 @@ fi
 alter_local() { env -u ALTER_LESSON_SHARED ALTER_LESSON_LOCAL=1 "$ALTER" lesson "$@"; }
 # reached <alter output>: its last line - and only that - says the threshold is reached.
 reached() { case $(printf '%s\n' "$1" | tail -n 1) in 'threshold: reached'*) return 0 ;; esac; return 1; }
+# count_of <alter output>: its `distinct tasks: N` line, or nothing.
+count_of() { printf '%s\n' "$1" | sed -n 's/^distinct tasks: \([0-9][0-9]*\)$/\1/p' | tail -n 1; }
 
 # Finished, unseen tasks with their signals and their last status lines.
 seen_file=$SEEN
@@ -223,23 +244,42 @@ candidates=$(jq -R -c 'fromjson? | select(type == "object")' "$LEDGER" | jq -c -
 mark_seen() { [ "$DRY" -eq 1 ] || printf '%s\n' "$1" >> "$SEEN"; }
 task_key() { printf '%s' "$1" | cksum | awk '{print $1}'; }
 
-# queue_put <id> <kind> <slug> <task> <signals> <text>: one item, written
-# atomically as JSON (no field is ever interpreted). An existing item with the
-# same id is replaced, so a rescan never duplicates it.
+# queue_put <id> <kind> <slug> <task> <signals> <text> [count]: one item,
+# written atomically as JSON (no field is ever interpreted). An existing item
+# with the same id is replaced, so a rescan never duplicates it.
 queue_put() {
   local tmp
   valid_id "$1" || { log "refusing queue id $1"; return 1; }
   [ "$DRY" -eq 0 ] || { printf 'would queue %s: %s\n' "$1" "$6"; return 0; }
   tmp="$QUEUE/.$1.$$"
   jq -n --arg id "$1" --arg kind "$2" --arg slug "$3" --arg task "$4" --arg signals "$5" --arg text "$6" \
-        --arg created "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
+        --arg count "${7:-}" --arg created "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
     def line(n): gsub("[[:cntrl:]]"; " ") | gsub("  +"; " ") | sub("^ "; "") | sub(" $"; "") | .[0:n];
     {id: $id, kind: $kind, slug: $slug, task: ($task | line(80)), signals: ($signals | line(200)),
-     text: ($text | line(400)), created: $created} | with_entries(select(.value != ""))' > "$tmp" \
+     text: ($text | line(400)), count: (if ($count | test("^[0-9]+$")) then ($count | tonumber) else "" end),
+     created: $created} | with_entries(select(.value != ""))' > "$tmp" \
     && mv "$tmp" "$QUEUE/$1.json" && return 0
   rm -f "$tmp"
   log "cannot write queue item $1"
   return 1
+}
+
+# queue_threshold <id> <kind> <slug> <task> <signals> <text> <count>: a learn
+# or rule item. One already handled (--resolve kept its count) comes back only
+# when the observation has more distinct tasks than then, marked as recurred;
+# an unknown count always queues, so nothing is hidden on a guess.
+queue_threshold() {
+  local handled=''
+  [ ! -f "$RESOLVED/$1" ] || handled=$(cat "$RESOLVED/$1" 2>/dev/null)
+  case $handled in ''|*[!0-9]*) handled='' ;; esac
+  if [ -n "$handled" ] && [ -n "$7" ]; then
+    if [ "$7" -le "$handled" ]; then
+      log "$1 was handled at $handled distinct tasks and has no new evidence; not queued again"
+      return 0
+    fi
+    set -- "$1" "$2" "$3" "$4" "$5" "recurred after it was handled ($7 distinct tasks now, $handled then): $6" "$7"
+  fi
+  queue_put "$@"
 }
 
 # The model sees the minimum: no project or task name, the last 8 status
@@ -326,29 +366,33 @@ printf '%s\n' "$candidates" | while IFS= read -r c; do
   if [ "$DRY" -eq 1 ]; then printf 'candidate %s: %s\n' "$task" "$signals"; continue; fi
   stored=yes
 
-  # A worker that reported `lesson: <slug>` recorded the observation itself;
-  # queue its learn task once that observation reached the threshold. When the
-  # threshold cannot be read here, the Captain gets a review item instead of
-  # the task silently counting as handled.
+  # A worker that reports `lesson: <slug>` says it recorded the observation;
+  # that is a report, not proof. Only when alter shows this task's own note in
+  # it does the threshold count, and a learn task is queued once reached.
+  # Anything unproven (alter unavailable, the observation unreadable, no note
+  # from this task) becomes a review item, never a silently handled task.
   worker_counted=no
   for slug in $(printf '%s' "$c" | jq -r '.signals[] | select(startswith("lesson:")) | ltrimstr("lesson:")'); do
     valid_slug "$slug" || continue
     worker_counted=yes
     if [ -z "$ALTER" ]; then
       queue_put "review-$(task_key "$task")-$slug" review "$slug" "$task" "$signals" \
-        "task $task recorded worker lesson $slug, but alter is unavailable here, so its threshold was not checked" || stored=no
-    elif ! out=$(alter_local show "$slug" 2>/dev/null); then
+        "task $task reported worker lesson $slug (reported, unverified): alter is unavailable here, so neither its note nor its threshold was checked" || stored=no
+    elif ! out=$(alter_local show "$slug" --task "$task" 2>/dev/null); then
       queue_put "review-$(task_key "$task")-$slug" review "$slug" "$task" "$signals" \
-        "task $task recorded worker lesson $slug, but alter could not read that observation on this machine" || stored=no
+        "task $task reported worker lesson $slug (reported, unverified): alter could not read that observation on this machine" || stored=no
+    elif ! printf '%s\n' "$out" | grep -qx 'this task: counted'; then
+      queue_put "review-$(task_key "$task")-$slug" review "$slug" "$task" "$signals" \
+        "task $task reported worker lesson $slug (reported, unverified): the observation has no note from this task; record it by hand if the miss is real" || stored=no
     elif reached "$out"; then
-      queue_put "learn-$slug" learn "$slug" "$task" "$signals" \
-        "worker observation $slug reached its threshold: open an alter learn task" || stored=no
+      queue_threshold "learn-$slug" learn "$slug" "$task" "$signals" \
+        "worker observation $slug reached its threshold: open an alter learn task" "$(count_of "$out")" || stored=no
     fi
   done
   others=$(printf '%s' "$c" | jq -r '[.signals[] | select(startswith("lesson:") | not)] | join(",")')
 
   if [ -z "$others" ]; then
-    log "task $task: $signals; the worker recorded its own lesson"
+    log "task $task: $signals; the worker reported its own lesson"
   elif [ "$MODEL" = off ] || [ -z "$ALTER" ]; then
     if [ "$MODEL" = off ]; then why='no classifier on this machine (FM_RETRO_MODEL=off)'; else why='alter is unavailable here'; fi
     queue_put "review-$(task_key "$task")" review '' "$task" "$signals" \
@@ -367,13 +411,13 @@ printf '%s\n' "$candidates" | while IFS= read -r c; do
             "look at task $task ($signals): the classifier gave an unusable answer" || stored=no
           log "task $task: unusable classification"
         elif [ "$target" = worker ] && [ "$worker_counted" = yes ]; then
-          log "task $task: worker observation skipped; the worker recorded its own"
+          log "task $task: worker observation skipped; the worker reported its own (checked above)"
         elif [ "$target" = worker ]; then
           irreversible=()
           [ "$(printf '%s' "$verdict" | jq -r .irreversible)" != true ] || irreversible=(--irreversible)
           if out=$(alter_local note "$trigger" --class "$slug" --task "$task" --evidence "$evidence ($signals)" ${irreversible[@]+"${irreversible[@]}"} 2>&1); then
-            ! reached "$out" || queue_put "learn-$slug" learn "$slug" "$task" "$signals" \
-              "worker observation $slug reached its threshold: open an alter learn task" || stored=no
+            ! reached "$out" || queue_threshold "learn-$slug" learn "$slug" "$task" "$signals" \
+              "worker observation $slug reached its threshold: open an alter learn task" "$(count_of "$out")" || stored=no
             log "task $task: worker observation $slug ($signals)"
           else
             stored=no
@@ -385,7 +429,7 @@ printf '%s\n' "$candidates" | while IFS= read -r c; do
           rule=$(printf '%s' "$verdict" | jq -r '.rule // ""')
           if out=$(alter_local note "$trigger" --repo local/captain --class "$slug" --task "$task" --evidence "$evidence ($signals)" 2>&1); then
             if reached "$out" && [ -n "$rule" ]; then
-              queue_put "rule-$slug" rule "$slug" "$task" "$signals" "$rule" || stored=no
+              queue_threshold "rule-$slug" rule "$slug" "$task" "$signals" "$rule" "$(count_of "$out")" || stored=no
               log "task $task: captain rule proposed in the queue ($slug)"
             elif reached "$out"; then
               queue_put "review-$(task_key "$task")" review "$slug" "$task" "$signals" \

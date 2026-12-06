@@ -7,7 +7,7 @@ set -u
 
 if [ "${1:-}" != --scenario ]; then
   failed=0
-  for s in happy classic_pin dirty_config dirty_official diverged_config fork_origin missing_tip unlanded_official partial verify_drift alter_happy alter_fresh alter_disabled alter_foreign alter_wrong_origin alter_old_target alter_pin_bump alter_dirty alter_unlanded scan_off_update; do
+  for s in happy classic_pin dirty_config dirty_official diverged_config fork_origin missing_tip unlanded_official partial verify_drift alter_happy alter_fresh alter_disabled alter_foreign alter_wrong_origin alter_old_target alter_pin_bump unsupported_manifest alter_dirty alter_unlanded scan_off_update; do
     printf '# %s\n' "$s"
     bash "${BASH_SOURCE[0]}" --scenario "$s" || failed=1
   done
@@ -284,6 +284,22 @@ case $2 in
     run_update; status=$?
     check 'once alter main carries it, the update proceeds' "$status" 0
     check 'alter reaches the newly pinned commit' "$(git -C "$ALTER" rev-parse HEAD)" "$next"
+    ;;
+  unsupported_manifest)
+    # The incoming firstmate-config uses a manifest schema this fm-update does
+    # not know: nothing moves, and the refusal says how to move deliberately.
+    make_alter_repo && "$FMC/install.sh" > /dev/null 2>&1
+    push_change "$OFFICIAL_REMOTE" AGENTS.md 'official firstmate v2'
+    push_change "$CONFIG_REMOTE" firstmate/stack-manifest.tsv "$(sed 's/^schema_version	.*/schema_version	999/' "$FMC/firstmate/stack-manifest.tsv")"
+    run_update; status=$?
+    check 'an incoming manifest this fm update cannot read stops the update' "$status" 1
+    has 'the refusal names the attended way forward' "$(cat "$T/update.out")" 'Moving to it is an attended step'
+    lacks 'it is never a partial update' "$(cat "$T/update.out")" 'PARTIAL UPDATE'
+    official_unchanged 'unsupported incoming manifest'
+    config_unchanged 'unsupported incoming manifest'
+    git -C "$FMC" fetch -q origin
+    out=$("$HOME/.local/bin/fm" update --check 2>&1); status=$?
+    check 'update --check reports the same refusal' "$status:$(printf '%s' "$out" | grep -c 'cannot read')" 1:1
     ;;
   scan_off_update)
     label=com.firstmate-config.retro-scan

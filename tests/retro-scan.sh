@@ -22,9 +22,11 @@ printf "%s | shared=%s local=%s\n" "$*" "${ALTER_LESSON_SHARED-unset}" "${ALTER_
 case "$*" in
   "lesson list --repo local/captain"*) printf "local\t[obs:wrong-repo-brief] brief names a repo by guess\t1 tasks\n" ;;
   "lesson list"*) printf "local\t[obs:stale-fixture] tests use stale fixtures\t1 tasks\n" ;;
-  "lesson show reported-slug"*) echo "threshold: reached - ask" ;;
+  "lesson show reported-slug"*) printf "this task: counted\ndistinct tasks: 2\nthreshold: reached - ask\n" ;;
   "lesson show unreadable-slug"*) echo "alter: cannot read the observation" >&2; exit 1 ;;
-  "lesson show mention-slug"*) printf "evidence: threshold: reached was quoted here\nthreshold: not yet (1/2)\n" ;;
+  "lesson show mention-slug"*) printf "evidence: threshold: reached was quoted here\nthis task: counted\nthreshold: not yet (1/2)\n" ;;
+  "lesson show claimed-slug"*) printf "this task: not counted\ndistinct tasks: 1\nthreshold: not yet (1/2)\n" ;;
+  "lesson show resolved-slug"*) printf "this task: counted\ndistinct tasks: %s\nthreshold: reached - ask\n" "$(cat "$HOME/resolved-count" 2>/dev/null || echo 2)" ;;
   *"--class broken-store"*) echo "alter: cannot write the observation" >&2; exit 1 ;;
   *"--class stale-fixture"*|*"--class wrong-repo-brief"*) echo "threshold: reached - ask" ;;
   *) echo "threshold: not yet (1/2)" ;;
@@ -65,7 +67,12 @@ key() { printf '%s' "$1" | cksum | awk '{print $1}'; }
 # --- whether briefs may point at alter -------------------------------------------------
 printf 'ALTER_ROOT="none"\nFM_RETRO_SCAN="off"\nexport ALTER_ROOT FM_RETRO_SCAN\n' > "$T/scan-env"
 check 'a verified alter is named by its checkout paths' "$(FM_CONFIG_ENV="$T/scan-env" "$SCAN" --alter)" \
-  "alter: on $ALTER_ROOT/skills/alter/SKILL.md $ALTER_ROOT/skills/alter/scripts/lesson"
+  "alter: on
+skill: $ALTER_ROOT/skills/alter/SKILL.md
+lesson: $ALTER_ROOT/skills/alter/scripts/lesson"
+chmod -x "$ALTER_ROOT/skills/alter/scripts/lesson"
+has 'an alter without an executable lesson wrapper is unavailable' "$("$SCAN" --alter)" 'alter: unavailable ('
+chmod +x "$ALTER_ROOT/skills/alter/scripts/lesson"
 has 'the recorded opt-out is honored when the caller sets nothing' "$(env -u ALTER_ROOT FM_CONFIG_ENV="$T/scan-env" "$SCAN" --alter)" 'alter: off'
 has 'an alter that fails its identity check is unavailable' "$(ALTER_ROOT="$T/nowhere" "$SCAN" --alter)" 'alter: unavailable ('
 
@@ -194,7 +201,7 @@ out=$(ALTER_ROOT="$T/look-alike" FM_RETRO_MODEL="$T/stubs/model" "$SCAN" 2>&1); 
 check 'a scan with an unverified alter still succeeds' "$status" 0
 check 'an unverified alter is never run' "$(cat "$HOME/look-alike.log" 2>/dev/null)" ''
 has 'its tasks are queued for review' "$out" 'alter is unavailable here'
-has 'a worker lesson with alter unavailable is a review item, not silently handled' "$(cat "$Q/review-$(key ltask)-reported-slug.json" 2>/dev/null)" 'threshold was not checked'
+has 'a worker lesson with alter unavailable is a review item, not silently handled' "$(cat "$Q/review-$(key ltask)-reported-slug.json" 2>/dev/null)" 'reported, unverified): alter is unavailable here'
 
 # --- reported lessons: an unreadable one is reviewed; only the last line counts --------
 : > "$FM_HOME/state/retro-scan.seen" && rm -rf "$Q"
@@ -203,10 +210,31 @@ disp mtask; st mtask 'done' ' finished; lesson: mention-slug'; merged mtask
 "$SCAN" > /dev/null 2>&1
 has 'an observation alter cannot read becomes a review item' "$(cat "$Q/review-$(key utask)-unreadable-slug.json" 2>/dev/null)" 'could not read that observation'
 check 'a quoted threshold before the last line is not a threshold' "$([ -e "$Q/learn-mention-slug.json" ] && printf queued || printf not-queued)" not-queued
+has 'show is asked about this very task' "$(cat "$HOME/alter.log")" 'lesson show mention-slug --task mtask'
+
+# --- a reported lesson needs this task's own note; handled items need new evidence -----
+: > "$FM_HOME/state/retro-scan.seen" && rm -rf "$Q"
+disp qtask; st qtask 'done' ' finished; lesson: claimed-slug'; merged qtask
+disp r1; st r1 'done' ' finished; lesson: resolved-slug'; merged r1
+"$SCAN" > /dev/null 2>&1
+has 'a lesson reported without this task'"'"'s note is a review item' "$(cat "$Q/review-$(key qtask)-claimed-slug.json" 2>/dev/null)" 'reported, unverified'
+check 'the learn item records its count' "$(jq -r .count "$Q/learn-resolved-slug.json" 2>/dev/null)" 2
+check 'resolving it keeps that count' "$("$SCAN" --resolve learn-resolved-slug 2>&1):$(cat "$FM_HOME/state/retro-resolved/learn-resolved-slug" 2>/dev/null)" 'resolved learn-resolved-slug:2'
+disp r2; st r2 'done' ' finished; lesson: resolved-slug'; merged r2
+"$SCAN" > /dev/null 2>&1
+check 'a handled learn item without new evidence is not queued again' "$([ -e "$Q/learn-resolved-slug.json" ] && printf queued || printf not-queued)" not-queued
+printf '3\n' > "$HOME/resolved-count"
+disp r3; st r3 'done' ' finished; lesson: resolved-slug'; merged r3
+"$SCAN" > /dev/null 2>&1
+has 'new evidence brings it back as recurred' "$(jq -r .text "$Q/learn-resolved-slug.json" 2>/dev/null)" 'recurred after it was handled (3 distinct tasks now, 2 then)'
+
 : > "$FM_HOME/state/retro-scan.seen" && rm -rf "$Q"
 out=$(FM_RETRO_SCAN=off "$SCAN" 2>&1)
 has 'FM_RETRO_SCAN=off stops the scan' "$out" 'the retro scan is off on this machine'
 check 'a scan that is off writes nothing' "$([ -e "$Q" ] || [ -s "$FM_HOME/state/retro-scan.seen" ] && printf wrote || printf nothing)" nothing
+out=$(FM_RETRO_SCAN=paused "$SCAN" 2>&1); status=$?
+check 'an unknown scan setting is refused, not read as on' "$status" 1
+check 'a refused setting writes nothing' "$([ -e "$Q" ] || [ -s "$FM_HOME/state/retro-scan.seen" ] && printf wrote || printf nothing)" nothing
 out=$(ALTER_ROOT=none "$SCAN" 2>&1)
 has 'ALTER_ROOT=none is handled explicitly' "$out" 'alter is disabled on this machine (ALTER_ROOT=none)'
 ln -s "$$" "$FM_HOME/state/retro-scan.lock"

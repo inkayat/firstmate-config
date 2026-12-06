@@ -211,8 +211,9 @@ stack_alter_check() { # <root> <fm_home> [source|target] -> silent 0, or prints 
     git -C "$phys" merge-base --is-ancestor HEAD "refs/remotes/origin/$SM_ALTER_BRANCH" 2>/dev/null \
       || { printf 'has commits that are not on origin/%s; only published alter revisions run here' "$SM_ALTER_BRANCH"; return 1; }
   fi
-  if [ ! -x "$phys/install.sh" ] || [ ! -x "$phys/bin/alter" ] || [ ! -f "$phys/skills/alter/SKILL.md" ]; then
-    printf 'has no executable install.sh and bin/alter with skills/alter/SKILL.md'; return 1
+  if [ ! -x "$phys/install.sh" ] || [ ! -x "$phys/bin/alter" ] || [ ! -f "$phys/skills/alter/SKILL.md" ] \
+     || [ ! -x "$phys/skills/alter/scripts/lesson" ]; then
+    printf 'has no executable install.sh, bin/alter and skills/alter/scripts/lesson with skills/alter/SKILL.md'; return 1
   fi
   return 0
 }

@@ -117,6 +117,11 @@ out=$(FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" --verify 2>&1)
 has 'a current plist with a stale loaded registration is drift' "$out" 'launchd still runs an earlier version of it'
 out=$(FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" 2>&1); status=$?
 check 'the stale registration is replaced' "$status:$(grep -c "$FMC/bin/fm-retro-scan" "$LAUNCHCTL_STATE.$label")" 0:1
+sed 's/10800/60/' "$LAUNCHCTL_STATE.$label" > "$T/x" && mv "$T/x" "$LAUNCHCTL_STATE.$label"
+out=$(FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" --verify 2>&1)
+has 'a loaded job running this scan on another schedule is drift' "$out" 'launchd still runs an earlier version of it'
+FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" > /dev/null 2>&1; status=$?
+check 'it is reloaded with the current schedule' "$status:$(grep -c '<integer>10800</integer>' "$LAUNCHCTL_STATE.$label")" 0:1
 printf '<!-- an older revision -->\n' >> "$plist"; cp "$plist" "$T/plist-older"
 touch "$LAUNCHCTL_STUCK"
 out=$(FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" 2>&1); status=$?
@@ -144,6 +149,18 @@ check 'an unknown classifier is refused' "$status" 2
 check 'a refused classifier changes nothing' "$(cmp -s "$env_file" "$T/env-before-bad-model" && printf unchanged)" unchanged
 FM_RETRO_MODEL=off "$FMC/install.sh" > /dev/null 2>&1
 has 'the classifier can be turned off again' "$(cat "$env_file")" 'FM_RETRO_MODEL="off"'
+# The stop switches never depend on a classifier.
+cp "$T/stubs/claude" "$T/my-classifier"
+FM_RETRO_MODEL="$T/my-classifier" FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" > /dev/null 2>&1 || bad 'recording a classifier path failed'
+mv "$T/my-classifier" "$T/my-classifier.away"
+out=$(FM_RETRO_SCAN=off FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" 2>&1); status=$?
+check 'FM_RETRO_SCAN=off works with the recorded classifier gone' "$status:$(loaded)" 0:unloaded
+out=$(FM_RETRO_SCAN=on FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" 2>&1); status=$?
+check 'turning the scan back on checks the classifier first' "$status:$(loaded)" 2:unloaded
+out=$(FM_RETRO_SCAN=on ALTER_ROOT=none FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" 2>&1); status=$?
+check 'ALTER_ROOT=none works with the recorded classifier gone' "$status" 0
+mv "$T/my-classifier.away" "$T/my-classifier"
+FM_RETRO_MODEL=off FM_RETRO_SCAN=on ALTER_ROOT="$ALTER" FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" > /dev/null 2>&1 || bad 'restoring scan and classifier failed'
 
 # --- removed personal additions ----------------------------------------------
 for gone in "$HOME/.local/bin/ponytail-update" "$HOME/.agents/commands/bots.md" "$HOME/.agents/skills/bot-builder" "$HOME/.agents/commands/tlw.md" "$HOME/.pi/agent/prompts/tlw.md"; do
@@ -193,6 +210,8 @@ ln -s "$T/elsewhere" "$HOME/.agents/skills/foreign"
 ln -s "$FMC/firstmate/captain.md" "$HOME/.agents/skills/still-valid"
 ln -s "$FMC/skills/qa-acceptance" "$HOME/.agents/skills/my-qa"
 ln -s "$FMC/roles/qa/ROLE.md" "$HOME/.omp/agent/agents/fm-reviewer.md"
+ln -s "$FMC/skills/personal-not-in-git" "$HOME/.agents/skills/personal-not-in-git"
+ln -s "$FMC/roles/made-up/ROLE.md" "$HOME/.omp/agent/agents/fm-made-up.md"
 out=$(ALTER_ROOT=none "$FMC/install.sh" --verify 2>&1)
 has 'verify reports a retired role link as drift' "$out" 'remove retired link'
 check 'verify removes nothing' "$([ -L "$HOME/.omp/agent/agents/fm-qa.md" ] && printf kept)" kept
@@ -207,8 +226,11 @@ check 'foreign link is never touched' "$(readlink "$HOME/.agents/skills/foreign"
 check 'a valid link into this checkout is never touched' "$([ -L "$HOME/.agents/skills/still-valid" ] && printf kept)" kept
 check 'a broken personal alias into this checkout stays' "$(readlink "$HOME/.agents/skills/my-qa")" "$FMC/skills/qa-acceptance"
 check 'a broken link under another role name stays' "$(readlink "$HOME/.omp/agent/agents/fm-reviewer.md")" "$FMC/roles/qa/ROLE.md"
+check 'a skill name the old layout never had stays' "$(readlink "$HOME/.agents/skills/personal-not-in-git")" "$FMC/skills/personal-not-in-git"
+check 'a role name the old layout never had stays' "$(readlink "$HOME/.omp/agent/agents/fm-made-up.md")" "$FMC/roles/made-up/ROLE.md"
 has 'each retired link is recorded for rollback' "$(cat "$FMHOME/config/.links-by-firstmate-config")" "retired	$HOME/.omp/agent/agents/fm-qa.md	$FMC/roles/qa/ROLE.md	-"
-rm "$HOME/.agents/skills/still-valid" "$HOME/.agents/skills/my-qa" "$HOME/.omp/agent/agents/fm-reviewer.md"
+rm "$HOME/.agents/skills/still-valid" "$HOME/.agents/skills/my-qa" "$HOME/.omp/agent/agents/fm-reviewer.md" \
+  "$HOME/.agents/skills/personal-not-in-git" "$HOME/.omp/agent/agents/fm-made-up.md"
 
 # --- alter present: the old pack links are handed over, exactly ---------------------
 has 'the opt-out is recorded for fm update and the scan' "$(cat "$env_file")" 'ALTER_ROOT="none"'
@@ -292,6 +314,16 @@ ALTER_ROOT="$ALTER" "$FMC/install.sh" > /dev/null 2>&1 || bad 'restoring the alt
 pre_reset=$(cat "$FMHOME/config/.captain-backup-by-firstmate-config")
 FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" > /dev/null 2>&1
 : > "$LAUNCHCTL_LOG"
+# Rollback undoes nothing else while the job is not confirmed gone.
+for fault in "$LAUNCHCTL_QUERY_FAIL" "$LAUNCHCTL_STUCK"; do
+  touch "$fault"
+  out=$(FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" --rollback 2>&1); status=$?
+  check "rollback stops when the job is not confirmed gone ($(basename "$fault"))" "$status" 1
+  has "it says nothing else was undone ($(basename "$fault"))" "$out" 'stopped before undoing anything else'
+  check "settings, links and log stay ($(basename "$fault"))" \
+    "$(grep -c '^FM_RETRO_SCAN="on"' "$env_file"):$([ -L "$HOME/.agents/skills/alter" ] && printf link):$([ -f "$FMHOME/config/.links-by-firstmate-config" ] && printf log)" 1:link:log
+  rm -f "$fault"
+done
 FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" --rollback > "$T/rollback.out" 2>&1; status=$?
 check 'rollback succeeds' "$status" 0
 check 'rollback removes the retro scan job' "$([ -e "$plist" ] && printf kept || printf removed)" removed
@@ -335,6 +367,12 @@ check 'rollback restores a personalized captain file' "$(cat "$FMHOME/data/capta
 check 'rollback undoes links under a custom root without being told it' "$([ -L "$T/custom/skills/alter" ] && printf kept || printf removed)" removed
 mv "$T/claude-away" "$T/stubs/claude"
 "$FMC/install.sh" > /dev/null 2>&1 || bad 'reinstall after the custom-root rollback failed'
+# Off macOS this installer never loads a job, and rollback needs no launchctl.
+out=$(FM_RETRO_PLATFORM=Linux FM_LAUNCHCTL="$T/no-launchctl" "$FMC/install.sh" --rollback 2>&1); status=$?
+check 'rollback without launchctl off macOS succeeds' "$status" 0
+has 'it says what to do next' "$out" 'run its ./install.sh'
+check 'it retires the link log' "$([ -f "$FMHOME/config/.links-by-firstmate-config" ] && printf kept || printf retired)" retired
+"$FMC/install.sh" > /dev/null 2>&1 || bad 'reinstall after the Linux rollback failed'
 
 # --- launch from an unrelated project directory ---------------------------------
 project="$T/some-project"

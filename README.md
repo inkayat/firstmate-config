@@ -157,11 +157,12 @@ default, in FirstMate's own [schema](https://github.com/kunchenguid/firstmate/bl
 The Captain template ([`captain.md`](firstmate/captain.md), seeded into
 `$FM_HOME/data/captain.md`) adds four things to stock FirstMate: every brief
 points the crewmate at alter's skill - only while `bin/fm-retro-scan --alter`
-prints `alter: on` with the paths to name, so an opted-out or failing alter is
-never named - IMPLEMENT-SUBSTANTIVE and CRITICAL work gets one cross-family
-review before ship, the Captain never merges an alter or firstmate-config PR
-(not in away or AFK mode, not through automation: you merge each one while
-present), and the Captain acts on what the retro scan (below) learns.
+prints `alter: on`, followed by the `skill:` and `lesson:` paths to name, so an
+opted-out or failing alter is never named (the queue stays visible either way)
+- IMPLEMENT-SUBSTANTIVE and CRITICAL work gets one cross-family review before
+ship, the Captain never merges an alter or firstmate-config PR (not in away or
+AFK mode, not through automation: you merge each one while present), and the
+Captain acts on what the retro scan (below) learns.
 
 ### Self-improvement
 
@@ -182,10 +183,16 @@ shows each item to you and removes it with `--resolve <id>`:
 
 | Item | Comes from | Becomes |
 | --- | --- | --- |
-| `review` | a flagged task (no classifier, alter unavailable, a reported lesson alter cannot read, a failed or timed-out classifier, or an unusable answer) | the Captain records a lesson by hand if it cost time |
+| `review` | a flagged task (no classifier, alter unavailable, a failed or timed-out classifier, an unusable answer), or a crewmate's `lesson:` line the scan could not confirm (`reported, unverified`) | the Captain records a lesson by hand if it cost time |
 | `learn` | a worker observation at its threshold | an alter learn task whose PR (one generic rule with a synthetic eval) you merge |
 | `rule` | a Captain observation (`local/captain`) at its threshold | a line under "Learned on this machine" in `data/captain.md`, only after you approve its text |
 | `fact` | the classifier | a line in `data/learnings.md`, only after you confirm it |
+
+A crewmate's `lesson: <slug>` counts only when alter shows that task's own
+note in the observation (`lesson show <slug> --task <id>`); otherwise it is a
+`review` item. Resolving a `learn` or `rule` item keeps its count
+(`$FM_HOME/state/retro-resolved/`): the same slug comes back only once the
+observation has more distinct tasks, and then says `recurred`.
 
 **Classification is an explicit opt-in.** With `FM_RETRO_MODEL=off` (the
 default) no model is called and flagged tasks wait as `review` items.
@@ -211,7 +218,8 @@ alter is always called by path, only after it passes alter's identity check,
 and always in local mode (`ALTER_LESSON_LOCAL=1`, whatever your environment
 says): no fleet-owned call publishes an observation. Sharing one is a person's
 explicit `bin/alter lesson ... --shared`. A task is marked seen only after its
-result is stored; a failed write is retried on the next run.
+result is stored; a failed write is retried on the next run. A scan setting
+other than `on` or `off` stops the scan before it reads or writes anything.
 
 ### Coming from the workflow-engine layout
 
@@ -232,15 +240,16 @@ machine at a time, in this order:
    `FM_RETRO_SCAN=off ./install.sh` for the first run, since the setting is
    recorded from then on. It clones alter at its reviewed commit if missing,
    removes the role-agent and skill links it used to own that no longer
-   resolve (only under exactly the name and path the old layout gave them),
-   hands the old pinned-pack links over to alter (and puts every one back if
-   alter's install fails, even partway), records each of these link changes for
-   `--rollback`, and warns when `data/captain.md` still names the retired
-   policy layer. Read the last line yourself: it must be
-   `verify: 0 drift item(s), 0 failure(s)`. If this machine still runs the
-   `fm update` of the previous layout, that older command neither knows alter
-   nor honors `FM_RETRO_SCAN`; run `./install.sh` from the updated checkout
-   afterwards (with `FM_RETRO_SCAN=off`) and read its last line.
+   resolve (only names the old layout really installed, each under exactly
+   the path it gave them), hands the old pinned-pack links over to alter (and
+   puts every one back if alter's install fails, even partway; anything else
+   alter changed before failing is recorded for `--rollback`, not undone),
+   records each of these link changes for `--rollback`, and warns when
+   `data/captain.md` still names the retired policy layer. Read the last line
+   yourself: it must be `verify: 0 drift item(s), 0 failure(s)`. If this
+   machine still runs the `fm update` of the previous layout, that older
+   command knows neither alter nor its pin; run `./install.sh` from the updated
+   checkout afterwards (with `FM_RETRO_SCAN=off`) and read its last line.
 4. Run `./install.sh --reseed-captain` (the old file is kept as
    `data/captain.md.bak-<timestamp>`, and the first such backup is recorded as
    the one a rollback restores) and re-add your personal lines from that
@@ -270,15 +279,21 @@ the scheduled scan follow it. `FM_RETRO_SCAN=on|off` and `FM_RETRO_MODEL` are
 recorded the same way. A value you set on the command line wins over the
 recorded one for `./install.sh`, `fm update` and the scan, and `install.sh`
 records it: `FM_RETRO_SCAN=off fm update` turns the scan off and keeps it off.
+The stop switches need no classifier: `FM_RETRO_SCAN=off` and `ALTER_ROOT=none`
+work even when a recorded classifier no longer exists, which is checked only
+when the scan is on. A Captain session keeps the environment it started with,
+so an opt-out reaches the Captain's `--alter` check from its next session.
 
 **Identity before anything runs.** `install.sh` (install, `--verify` and
 `--rollback`), `fm update` and the scan run alter only from a checkout that
 passes one check ([`stack_alter_check`](firstmate/fm-stack-manifest.sh)): an
 absolute path outside `FM_HOME`, the root of a Git checkout whose origin is
 exactly `alter_repo` in [`stack-manifest.tsv`](firstmate/stack-manifest.tsv), on
-`alter_branch` tracking origin, clean, with no commit missing from origin, and
+`alter_branch` tracking origin, clean, with no commit missing from origin,
 containing `alter_validated_commit` - the alter revision this configuration
-was reviewed with, so an older alter is refused even from the right origin. A
+was reviewed with, so an older alter is refused even from the right origin -
+and shipping an executable `install.sh`, `bin/alter`, `skills/alter/SKILL.md`
+and lesson wrapper `skills/alter/scripts/lesson`. A
 checkout that fails is never recorded, linked, scheduled for or run, and
 `fm update` refuses before moving any repository. `ALTER_ROOT=none` turns the
 scan off, and `bin/fm-retro-scan --alter` then prints `alter: off`, so the
@@ -297,32 +312,44 @@ approve it again). Before merging the firstmate-config change, check
 merge method alter uses is the owner's decision. `fm update` reads the pin from
 the firstmate-config revision it is about to move to and refuses before moving
 anything when alter's `origin/main` lacks it; `fm update --check` reports it
-from local refs (`ALTER_VALIDATED_COMMIT: ... (NOT in local origin/main ...)`).
+from local refs (`ALTER_VALIDATED_COMMIT: ... (NOT in local origin/main ...)`;
+local refs can be stale, so it is a diagnostic, not proof). An incoming
+manifest `fm update` cannot read (a newer schema, say) also stops it before
+anything moves; moving to that revision is then an attended step, which the
+refusal spells out.
 
 **Turning the scan off.** `FM_RETRO_SCAN=off ./install.sh` records the choice,
 unloads this installer's launchd job, removes its plist (a plist it did not
 write, or a loaded job with that label that no plist of ours backs, is reported
-and left alone) and confirms with `launchctl print` that the job is gone; it
+and left alone; if it is yours, `launchctl bootout gui/$(id -u)/com.firstmate-config.retro-scan`
+removes it) and confirms with `launchctl print` that the job is gone; it
 turns the fleet ledger back off if this installer turned it on. A `launchctl`
 query that fails is a failure, never read as "not loaded". With the scan on,
-verify reports a job that is installed but not loaded - or loaded from an
-earlier definition - as drift; the next run unloads the old registration first
-and writes the new plist only once launchd confirms it is gone.
+verify reports a job that is installed but not loaded - or loaded from another
+definition - as drift; the next run unloads the old registration first and
+writes the new plist only once launchd confirms it is gone. "Current" means
+that `launchctl print` shows this checkout's scan, its env file, its interval
+and its log path. Only a stub's output was used to test that; if a real
+launchd did not print one of those values, the job would be reloaded or
+reported as failed, never reported as current.
 
 ### Rolling back
 
-`./install.sh --rollback` undoes what this layout added to the machine: it
-unloads the retro scan job (and checks that launchd no longer has it), turns
-the fleet ledger back off if this installer turned it on, and replays the link
-changes this layout recorded in `$FM_HOME/config/.links-by-firstmate-config`,
-newest first: links it or alter's installer created are removed only while
-they still have that exact text, and links it removed or replaced (retired
-role and skill links, old pinned-pack links) are put back where nothing else is
-now. It runs no alter code; links that existed before this layout, the alter
-checkout and its observations stay, under custom roots too. It restores
-`data/captain.md` from the backup the first `--reseed-captain` recorded
-(whatever it contains; this layout's file is kept as
-`data/captain.md.reset-<timestamp>`), once. It does not need the recorded
+`./install.sh --rollback` undoes what this layout added to the machine. On
+macOS it first unloads the retro scan job and checks that launchd no longer has
+it; if that cannot be confirmed (a failed query, a stuck unload, a job it cannot
+prove is its own), rollback stops there and changes nothing else, so a job that
+is still loaded never outlives its settings. Off macOS it needs no `launchctl`.
+Then it turns the fleet ledger back off if this installer turned it on, and
+replays the link changes this layout recorded in
+`$FM_HOME/config/.links-by-firstmate-config`, newest first: links it or alter's
+installer created are removed only while they still have that exact text, and
+links it removed or replaced (retired role and skill links, old pinned-pack
+links) are put back where nothing else is now. It runs no alter code; links
+that existed before this layout, the alter checkout and its observations stay,
+under custom roots too. It restores `data/captain.md` from the backup the first
+`--reseed-captain` recorded (whatever it contains; this layout's file is kept
+as `data/captain.md.reset-<timestamp>`), once. It does not need the recorded
 classifier to exist. Then check out the older firstmate-config commit, run its
 `./install.sh`, and restart `fm`.
 

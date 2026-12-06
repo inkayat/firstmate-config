@@ -12,14 +12,15 @@ workflow engine or policy layer on top.
 
 - **Routing:** `config/crew-dispatch.json` (linked from firstmate-config).
 - **The worker is alter, when this machine has it.** Before writing briefs in a
-  session, run `"$FM_CONFIG_ROOT/bin/fm-retro-scan" --alter`. Only when it
-  prints `alter: on <SKILL.md> <lesson>`, every crewmate and scout brief
-  carries this line in its rules: "Read `<SKILL.md>` and follow it; this
-  project's own instructions win where they disagree; your lesson command is
-  `<lesson>`", with the two paths it printed, and names the alter mode the task
+  session, run `"$FM_CONFIG_ROOT/bin/fm-retro-scan" --alter`. Only when its
+  first line is `alter: on`, every crewmate and scout brief carries this line
+  in its rules: "Read `<skill>` and follow it; this project's own instructions
+  win where they disagree; your lesson command is `<lesson>`", with the paths
+  from its `skill:` and `lesson:` lines, and names the alter mode the task
   needs (build, fix, review, research, qa). When it prints `alter: off` or
-  `alter: unavailable`, leave the line out and skip the self-improvement steps
-  below, whatever files exist on disk.
+  `alter: unavailable`, leave the line out, whatever files exist on disk, and
+  skip the self-improvement steps below that need alter (lesson commands,
+  learn tasks); still list the queue and go through it with me.
 - **One independent review, only where it pays.** When an IMPLEMENT-SUBSTANTIVE
   or CRITICAL task reports done, spawn one reviewer on the matching REVIEW rule
   (the other model family) with the branch, the diff base and the task intent,
@@ -55,15 +56,18 @@ Your part:
   `"$FM_CONFIG_ROOT/bin/fm-retro-scan" --resolve <id>`.
   - `rule`: a proposed rule for how you route, brief or supervise. Show it to
     me with its evidence (`<lesson> show <slug> --repo local/captain`, with the
-    lesson path `--alter` printed). Add it under "Learned on this machine" only
-    after I approve its exact text; resolve it either way.
+    `lesson:` path `--alter` printed). Add it under "Learned on this machine"
+    only after I approve its exact text; resolve it either way.
   - `learn`: open one task in alter's `learn` mode on the FirstMate project
     whose origin is `https://github.com/inkayat/alter.git` (whatever it is
     named here; never another project that happens to be called alter),
-    shipped as a PR for me to merge myself.
+    shipped as a PR for me to merge myself. Give the brief the `lesson:` path.
+    A learn or rule item that comes back says `recurred`: it has new evidence
+    since it was last handled.
   - `fact`: show it to me; add it to `data/learnings.md` only if I confirm it.
   - `review`: decide whether that task cost time and, if so, record it as
-    below.
+    below. One that says `reported, unverified` means a crewmate claimed a
+    lesson the scan could not confirm.
 - When I correct you, or a task cost time in a way the ledger cannot show,
   record it: `<lesson> note "<trigger>" --class <slug> --task <id> --evidence
   "<what, cost>"`, adding `--repo local/captain` for your own conduct. This

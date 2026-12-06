@@ -100,8 +100,10 @@ case ${1:-} in
   --rollback) ROLLBACK=1 ;;
   *) printf 'install: unknown argument %s (expected --verify, --reseed-captain or --rollback)\n' "$1" >&2; exit 2 ;;
 esac
-# Rollback undoes recorded changes only and needs none of these settings: a
-# classifier that no longer exists must not block turning things off.
+# Rollback undoes recorded changes only and needs none of these settings, and
+# the stop switches (FM_RETRO_SCAN=off, ALTER_ROOT=none) need no classifier: a
+# classifier that no longer exists must never block turning things off. Its
+# executable is checked only when the scan is wanted.
 if [ "$ROLLBACK" -eq 0 ]; then
   case $FM_RETRO_SCAN in
     on|off) ;;
@@ -109,11 +111,14 @@ if [ "$ROLLBACK" -eq 0 ]; then
   esac
   case $FM_RETRO_MODEL in
     off|claude) ;;
-    /*) [ -x "$FM_RETRO_MODEL" ] && [ -f "$FM_RETRO_MODEL" ] \
-          || { printf 'install: FM_RETRO_MODEL %s is not an executable file; nothing was changed (FM_RETRO_MODEL=off turns the classifier off)\n' "$FM_RETRO_MODEL" >&2; exit 2; } ;;
+    /*) if [ "$FM_RETRO_SCAN" = on ] && [ "$ALTER_ROOT" != none ] && { [ ! -x "$FM_RETRO_MODEL" ] || [ ! -f "$FM_RETRO_MODEL" ]; }; then
+          printf 'install: FM_RETRO_MODEL %s is not an executable file; nothing was changed (FM_RETRO_MODEL=off or FM_RETRO_SCAN=off needs no classifier)\n' "$FM_RETRO_MODEL" >&2; exit 2
+        fi ;;
     *) printf 'install: FM_RETRO_MODEL must be off, claude or an absolute path to an executable, not %s; nothing was changed\n' "$FM_RETRO_MODEL" >&2; exit 2 ;;
   esac
 fi
+# launchd is used only on macOS; elsewhere this installer never wrote a job.
+retro_platform="${FM_RETRO_PLATFORM:-$(uname -s)}"
 RETRO_LABEL=com.firstmate-config.retro-scan
 RETRO_PLIST="$HOME/Library/LaunchAgents/$RETRO_LABEL.plist"
 LAUNCHCTL="${FM_LAUNCHCTL:-launchctl}"
@@ -171,39 +176,53 @@ job_state() { # -> loaded | absent | unknown
   "$LAUNCHCTL" print "gui/$(id -u)/$RETRO_LABEL" >/dev/null 2>&1 || rc=$?
   case $rc in 0) printf loaded ;; 113) printf absent ;; *) printf unknown ;; esac
 }
-job_runs_ours() { "$LAUNCHCTL" print "gui/$(id -u)/$RETRO_LABEL" 2>/dev/null | grep -qF "$CONFIG_ROOT/bin/fm-retro-scan"; }
+RETRO_INTERVAL=10800
+# job_current: the definition launchd has loaded carries every value of the
+# current plist that decides what runs: this checkout's scan, the env file it
+# reads, its interval and its log. Each value is looked for as text in
+# `launchctl print`, whatever its layout; a value launchd does not show makes
+# the job count as not current (reloaded, or a failure), never as current.
+job_current() {
+  local out
+  out=$("$LAUNCHCTL" print "gui/$(id -u)/$RETRO_LABEL" 2>/dev/null) || return 1
+  case $out in *"$CONFIG_ROOT/bin/fm-retro-scan"*) ;; *) return 1 ;; esac
+  case $out in *"$ENV_FILE"*) ;; *) return 1 ;; esac
+  case $out in *"$FM_HOME/state/retro-scan.log"*) ;; *) return 1 ;; esac
+  case $out in *"$RETRO_INTERVAL"*) ;; *) return 1 ;; esac
+}
 plist_ours() { [ -f "$RETRO_PLIST" ] && grep -q 'Written by firstmate-config/install.sh' "$RETRO_PLIST"; }
-# retire_retro_job: the job is unloaded and this installer's plist is gone. A
-# plist this installer did not write, or a loaded job with that label and no
-# plist of ours behind it, is reported and left alone; a failed unload keeps
-# the plist so the next run retries.
+# retire_retro_job: the job is unloaded and this installer's plist is gone;
+# returns 1 when that could not be established. A plist this installer did
+# not write, or a loaded job with that label and no plist of ours behind it,
+# is reported and left alone; a failed unload keeps the plist so the next run
+# retries.
 retire_retro_job() {
   local before=$changed state
   if [ -e "$RETRO_PLIST" ] && ! plist_ours; then
     failf "$RETRO_PLIST was not written by this installer; left alone"
-    return 0
+    return 1
   fi
   state=$(job_state)
   case $state in
-    unknown) failf "cannot read launchd's state for $RETRO_LABEL; nothing was changed"; return 0 ;;
+    unknown) failf "cannot read launchd's state for $RETRO_LABEL; nothing was changed"; return 1 ;;
     loaded)
       if ! plist_ours; then
-        failf "a job labelled $RETRO_LABEL is loaded, but no plist written by this installer backs it; left alone"
-        return 0
+        failf "a job labelled $RETRO_LABEL is loaded, but no plist written by this installer backs it; left alone (if it is this installer's, launchctl bootout gui/$(id -u)/$RETRO_LABEL removes it)"
+        return 1
       fi
       would "unload the retro scan job $RETRO_LABEL" || return 0
       "$LAUNCHCTL" bootout "gui/$(id -u)/$RETRO_LABEL" >/dev/null 2>&1
       state=$(job_state)
       if [ "$state" != absent ]; then
         failf "launchd did not unload $RETRO_LABEL (it is still $state); its plist stays so the next run retries"
-        return 0
+        return 1
       fi
       changedf "unloaded the retro scan job $RETRO_LABEL" ;;
   esac
   if plist_ours && would "remove $RETRO_PLIST"; then
-    if rm -f "$RETRO_PLIST"; then changedf "removed $RETRO_PLIST"; else failf "cannot remove $RETRO_PLIST"; fi
+    if rm -f "$RETRO_PLIST"; then changedf "removed $RETRO_PLIST"; else failf "cannot remove $RETRO_PLIST"; return 1; fi
   fi
-  [ "$changed" -ne "$before" ] || [ "$failed" -ne 0 ] || ok 'no retro scan job of ours is loaded or installed'
+  [ "$changed" -ne "$before" ] || ok 'no retro scan job of ours is loaded or installed'
 }
 
 # undo_links: replay LINK_LOG newest first. A link this layout set is removed
@@ -236,7 +255,14 @@ undo_links() {
 # --- rollback: undo this layout's machine changes, then stop ------------------
 if [ "$ROLLBACK" -eq 1 ]; then
   step 'rollback: undo what this layout added to the machine'
-  retire_retro_job
+  # The scan job goes first, and nothing else is undone until launchd confirms
+  # it is gone, so a job that is still loaded never outlives the recorded
+  # settings it runs under (an opt-out included). Off macOS this installer
+  # never loaded one.
+  if [ "$retro_platform" = Darwin ] && ! retire_retro_job; then
+    printf '\nrollback: stopped before undoing anything else, because the retro scan job is not confirmed gone; fix the failure above and run --rollback again\n'
+    exit 1
+  fi
   if [ -f "$LEDGER_MARKER" ]; then
     if rm -f "$LEDGER_FLAG" "$LEDGER_MARKER"; then changedf 'turned the fleet ledger back off (this installer had turned it on)'; else failf "cannot remove $LEDGER_FLAG"; fi
   elif [ -e "$LEDGER_FLAG" ]; then
@@ -623,7 +649,6 @@ step '6b. fleet ledger and retro scan'
 # FirstMate's opt-in ledger is the data bin/fm-retro-scan learns from; the scan
 # itself runs on a schedule, outside any Captain turn. The ledger is wanted
 # exactly while the scan is.
-retro_platform="${FM_RETRO_PLATFORM:-$(uname -s)}"
 if [ "$FM_RETRO_SCAN" = off ]; then retro_want=off; retro_why='FM_RETRO_SCAN=off'
 elif [ "$alter_state" = none ]; then retro_want=off; retro_why='alter is disabled here (ALTER_ROOT=none)'
 elif [ "$alter_state" = bad ]; then retro_want=hold
@@ -671,7 +696,7 @@ case $retro_want in
     <key>PATH</key><string>$BIN_DIR:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
     <key>FM_CONFIG_ENV</key><string>$ENV_FILE</string>
   </dict>
-  <key>StartInterval</key><integer>10800</integer>
+  <key>StartInterval</key><integer>$RETRO_INTERVAL</integer>
   <key>StandardOutPath</key><string>$FM_HOME/state/retro-scan.log</string>
   <key>StandardErrorPath</key><string>$FM_HOME/state/retro-scan.log</string>
 </dict>
@@ -688,7 +713,7 @@ EOF
           failf "cannot read launchd's state for $RETRO_LABEL; nothing was changed"
         elif [ "$state" = loaded ] && ! plist_ours; then
           failf "a job labelled $RETRO_LABEL is loaded, but no plist written by this installer backs it; left alone"
-        elif [ "$plist_current" = yes ] && [ "$state" = loaded ] && job_runs_ours; then
+        elif [ "$plist_current" = yes ] && [ "$state" = loaded ] && job_current; then
           ok "launchd job $RETRO_LABEL is loaded"
         else
           if [ "$state" = loaded ]; then why='launchd still runs an earlier version of it'
@@ -710,7 +735,7 @@ EOF
             else
               boot_status=0
               "$LAUNCHCTL" bootstrap "gui/$(id -u)" "$RETRO_PLIST" >/dev/null 2>&1 || boot_status=$?
-              if [ "$boot_status" -eq 0 ] && [ "$(job_state)" = loaded ] && job_runs_ours; then
+              if [ "$boot_status" -eq 0 ] && [ "$(job_state)" = loaded ] && job_current; then
                 changedf "loaded launchd job $RETRO_LABEL (every 3 hours)"
               else
                 failf "$RETRO_PLIST is written but launchd did not load it (bootstrap exit $boot_status); the next run retries"
@@ -757,16 +782,24 @@ same_path() { # <a> <b>: the same path, textually or with parent directories res
 }
 
 # A link the old layout made into this checkout whose target is gone is
-# removed, but only under exactly the name and path that layout gave it:
-# <skills>/<n> -> skills/<n>, <agents>/fm-<r>.md -> roles/<r>/ROLE.md, and the
-# retired ponytail-update launcher. Anything else pointing into the checkout,
-# a personal alias included, stays. Each removal is recorded for rollback.
+# removed, but only under a name that layout really installed (its history up
+# to b93d12b) and exactly the path it gave that name: <skills>/<n> ->
+# skills/<n>, <agents>/fm-<r>.md -> roles/<r>/ROLE.md, and the retired
+# ponytail-update launcher. Anything else pointing into the checkout - a
+# personal alias, or a name the old layout never had - stays. Each removal is
+# recorded for rollback.
+OLD_LAYOUT_SKILLS=' architecture-review bot-builder browser-verification django-backend firstmate-cleanup qa-acceptance tenth-man verification-provenance '
+OLD_LAYOUT_ROLES=' architecture backend-contract chore code-reviewer debugger django-pro finding-verifier frontend-master improver lead perf-engineer planner product-owner qa refactorist release-engineer researcher risk-classifier scout security-engineer senior-fullstack team-lead technical-writer tenth-man test-engineer ui-qa '
 config_phys=$(CDPATH='' cd -P "$CONFIG_ROOT" && pwd -P)
 old_layout_target() { # <link> -> the path in this checkout the old layout linked that name to
   local n
   case $1 in
-    "$AGENTS_ROOT"/fm-*.md) n=${1##*/fm-}; printf '%s/roles/%s/ROLE.md\n' "$config_phys" "${n%.md}" ;;
-    "$SKILLS_ROOT"/*) printf '%s/skills/%s\n' "$config_phys" "${1##*/}" ;;
+    "$AGENTS_ROOT"/fm-*.md)
+      n=${1##*/fm-}; n=${n%.md}
+      case $OLD_LAYOUT_ROLES in *" $n "*) printf '%s/roles/%s/ROLE.md\n' "$config_phys" "$n" ;; *) return 1 ;; esac ;;
+    "$SKILLS_ROOT"/*)
+      n=${1##*/}
+      case $OLD_LAYOUT_SKILLS in *" $n "*) printf '%s/skills/%s\n' "$config_phys" "$n" ;; *) return 1 ;; esac ;;
     "$BIN_DIR/ponytail-update") printf '%s/bin/ponytail-update\n' "$config_phys" ;;
     *) return 1 ;;
   esac

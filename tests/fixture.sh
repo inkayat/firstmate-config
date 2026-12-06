@@ -202,12 +202,14 @@ ALTER="$HOME/Developer/tools/alter"
 # linked; $HOME/alter-drops-ledger makes it remove the fleet ledger flag, a
 # change only the outer verify can see.
 make_alter() {
-  mkdir -p "$ALTER/skills/alter" "$ALTER/bin" "$ALTER/packs/demo-method"
+  mkdir -p "$ALTER/skills/alter/scripts" "$ALTER/bin" "$ALTER/packs/demo-method"
   printf -- '---\nname: alter\ndescription: fixture\n---\n' > "$ALTER/skills/alter/SKILL.md"
   printf -- '---\nname: demo-method\ndescription: fixture\n---\n' > "$ALTER/packs/demo-method/SKILL.md"
   printf 'fixture:demo\taddyosmani/agent-skills\t%s\tskills/demo-method\tdemo-method\n' \
     0123456789abcdef0123456789abcdef01234567 > "$ALTER/skills/external.lock"
   printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "$HOME/alter-bin.log"\n' > "$ALTER/bin/alter"
+  printf '#!/bin/sh\nALTER_LESSON_LOCAL=1 exec "$(dirname "$0")/../../../bin/alter" lesson "$@"\n' > "$ALTER/skills/alter/scripts/lesson"
+  chmod +x "$ALTER/skills/alter/scripts/lesson"
   cat > "$ALTER/install.sh" <<'SH'
 #!/usr/bin/env bash
 root=$(cd "$(dirname "$0")" && pwd -P)

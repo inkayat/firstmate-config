@@ -20,8 +20,9 @@
 #      origin/<branch> must contain the reviewed alter commit - the one named
 #      by the manifest of the firstmate-config revision being updated to, so a
 #      raised pin that is not on alter's origin yet stops the update before
-#      anything moves. Local-only or diverged commits are refused. An absent
-#      alter is cloned by install.sh in step 4; ALTER_ROOT=none skips it.
+#      anything moves, and so does an incoming manifest this script cannot
+#      read. Local-only or diverged commits are refused. An absent alter is
+#      cloned by install.sh in step 4; ALTER_ROOT=none skips it.
 #   4. Run its install.sh, then install.sh --verify. The update is verified
 #      only when the last line of that report is exactly
 #      "verify: 0 drift item(s), 0 failure(s)": nested reports (alter's own)
@@ -204,15 +205,21 @@ fi
 # --- 1c. alter, only when installed; the same guards as firstmate-config --------
 
 # alter is checked against the manifest of the revision this update moves to.
+# A manifest this fm-update cannot read (missing, malformed, a newer schema)
+# stops the update before anything moves: install.sh of that revision would
+# need it, and guessing would leave a partial update.
 if [ "$current" = no ]; then
   incoming=$(mktemp "${TMPDIR:-/tmp}/fm-update-manifest.XXXXXX") || die 'cannot create a temporary file; nothing was changed'
-  if git_c show "$upstream:firstmate/stack-manifest.tsv" > "$incoming" 2>/dev/null && stack_manifest_load "$incoming"; then
-    printf 'alter is checked against the manifest of %s (%s)\n' "$upstream" "$new"
-  else
-    printf 'fm-update: warning: cannot read the manifest of %s; alter is checked against the current one now and again by install.sh after the update\n' "$upstream" >&2
-    stack_manifest_load "$CONFIG_ROOT/firstmate/stack-manifest.tsv" || die "$SM_LOAD_ERROR; nothing was changed"
+  if ! git_c show "$upstream:firstmate/stack-manifest.tsv" > "$incoming" 2>/dev/null; then
+    rm -f "$incoming"
+    die "the firstmate-config revision this update moves to ($upstream, $new) has no firstmate/stack-manifest.tsv; nothing was changed"
+  fi
+  if ! stack_manifest_load "$incoming"; then
+    rm -f "$incoming"
+    die "the firstmate-config revision this update moves to ($upstream, $new) has a manifest this fm update cannot read ($SM_LOAD_ERROR); nothing was changed. Moving to it is an attended step: read what changed (git -C $CONFIG_ROOT log HEAD..$upstream), then git -C $CONFIG_ROOT merge --ff-only $upstream, run $CONFIG_ROOT/install.sh and read its last line"
   fi
   rm -f "$incoming"
+  printf 'alter is checked against the manifest of %s (%s)\n' "$upstream" "$new"
 fi
 
 alter_present=no
