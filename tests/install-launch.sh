@@ -122,6 +122,30 @@ out=$(FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" --verify 2>&1)
 has 'a loaded job running this scan on another schedule is drift' "$out" 'launchd still runs an earlier version of it'
 FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" > /dev/null 2>&1; status=$?
 check 'it is reloaded with the current schedule' "$status:$(grep -c '<integer>10800</integer>' "$LAUNCHCTL_STATE.$label")" 0:1
+# Each field that decides what runs is compared as a whole value: a loaded
+# value that merely contains the current one, or one field of several that
+# differs, is drift and is reloaded.
+field_drift() { # <what differs> <sed expression applied to the loaded definition>
+  sed "$2" "$LAUNCHCTL_STATE.$label" > "$T/x" && mv "$T/x" "$LAUNCHCTL_STATE.$label"
+  out=$(FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" --verify 2>&1)
+  has "a loaded job with $1 is drift" "$out" 'launchd still runs an earlier version of it'
+  FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" > /dev/null 2>&1
+  out=$(FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" --verify 2>&1); status=$?
+  check "the job with $1 is reloaded until it is current" "$status:$(printf '%s\n' "$out" | tail -n 1)" '0:verify: 0 drift item(s), 0 failure(s)'
+}
+field_drift 'an interval that contains the current one' 's|<integer>10800</integer>|<integer>108000</integer>|'
+field_drift 'an env file whose path extends the current one' 's|\(<key>FM_CONFIG_ENV</key><string>[^<]*\)</string>|\1.old</string>|'
+field_drift 'only its stdout log elsewhere' 's|\(<key>StandardOutPath</key><string>[^<]*\)</string>|\1.old</string>|'
+field_drift 'only its stderr log elsewhere' 's|\(<key>StandardErrorPath</key><string>[^<]*\)</string>|\1.old</string>|'
+field_drift 'another PATH' 's|\(<key>PATH</key><string>[^<]*\)</string>|\1:/opt/old/bin</string>|'
+field_drift 'an extra argument' 's|fm-retro-scan</string></array>|fm-retro-scan</string><string>--dry-run</string></array>|'
+touch "$LAUNCHCTL_LISTING"
+out=$(FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" --verify 2>&1); status=$?
+check "a current job shown in launchd's own listing is current" "$status:$(printf '%s\n' "$out" | tail -n 1)" '0:verify: 0 drift item(s), 0 failure(s)'
+field_drift "an interval that contains the current one, in launchd's listing" 's|<integer>10800</integer>|<integer>108000</integer>|'
+field_drift "only its stderr log elsewhere, in launchd's listing" 's|\(<key>StandardErrorPath</key><string>[^<]*\)</string>|\1.old</string>|'
+field_drift "an env file whose path extends the current one, in launchd's listing" 's|\(<key>FM_CONFIG_ENV</key><string>[^<]*\)</string>|\1.old</string>|'
+rm -f "$LAUNCHCTL_LISTING"
 printf '<!-- an older revision -->\n' >> "$plist"; cp "$plist" "$T/plist-older"
 touch "$LAUNCHCTL_STUCK"
 out=$(FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" 2>&1); status=$?
@@ -212,6 +236,8 @@ ln -s "$FMC/skills/qa-acceptance" "$HOME/.agents/skills/my-qa"
 ln -s "$FMC/roles/qa/ROLE.md" "$HOME/.omp/agent/agents/fm-reviewer.md"
 ln -s "$FMC/skills/personal-not-in-git" "$HOME/.agents/skills/personal-not-in-git"
 ln -s "$FMC/roles/made-up/ROLE.md" "$HOME/.omp/agent/agents/fm-made-up.md"
+ln -s "$FMC/skills/qa-acceptance tenth-man" "$HOME/.agents/skills/qa-acceptance tenth-man"
+ln -s "$FMC/roles/qa refactorist/ROLE.md" "$HOME/.omp/agent/agents/fm-qa refactorist.md"
 out=$(ALTER_ROOT=none "$FMC/install.sh" --verify 2>&1)
 has 'verify reports a retired role link as drift' "$out" 'remove retired link'
 check 'verify removes nothing' "$([ -L "$HOME/.omp/agent/agents/fm-qa.md" ] && printf kept)" kept
@@ -228,9 +254,12 @@ check 'a broken personal alias into this checkout stays' "$(readlink "$HOME/.age
 check 'a broken link under another role name stays' "$(readlink "$HOME/.omp/agent/agents/fm-reviewer.md")" "$FMC/roles/qa/ROLE.md"
 check 'a skill name the old layout never had stays' "$(readlink "$HOME/.agents/skills/personal-not-in-git")" "$FMC/skills/personal-not-in-git"
 check 'a role name the old layout never had stays' "$(readlink "$HOME/.omp/agent/agents/fm-made-up.md")" "$FMC/roles/made-up/ROLE.md"
+check 'a skill name made of two retired names stays' "$(readlink "$HOME/.agents/skills/qa-acceptance tenth-man")" "$FMC/skills/qa-acceptance tenth-man"
+check 'a role name made of two retired names stays' "$(readlink "$HOME/.omp/agent/agents/fm-qa refactorist.md")" "$FMC/roles/qa refactorist/ROLE.md"
 has 'each retired link is recorded for rollback' "$(cat "$FMHOME/config/.links-by-firstmate-config")" "retired	$HOME/.omp/agent/agents/fm-qa.md	$FMC/roles/qa/ROLE.md	-"
 rm "$HOME/.agents/skills/still-valid" "$HOME/.agents/skills/my-qa" "$HOME/.omp/agent/agents/fm-reviewer.md" \
-  "$HOME/.agents/skills/personal-not-in-git" "$HOME/.omp/agent/agents/fm-made-up.md"
+  "$HOME/.agents/skills/personal-not-in-git" "$HOME/.omp/agent/agents/fm-made-up.md" \
+  "$HOME/.agents/skills/qa-acceptance tenth-man" "$HOME/.omp/agent/agents/fm-qa refactorist.md"
 
 # --- alter present: the old pack links are handed over, exactly ---------------------
 has 'the opt-out is recorded for fm update and the scan' "$(cat "$env_file")" 'ALTER_ROOT="none"'

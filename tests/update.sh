@@ -7,7 +7,7 @@ set -u
 
 if [ "${1:-}" != --scenario ]; then
   failed=0
-  for s in happy classic_pin dirty_config dirty_official diverged_config fork_origin missing_tip unlanded_official partial verify_drift alter_happy alter_fresh alter_disabled alter_foreign alter_wrong_origin alter_old_target alter_pin_bump unsupported_manifest alter_dirty alter_unlanded scan_off_update; do
+  for s in happy classic_pin dirty_config dirty_official diverged_config fork_origin missing_tip unlanded_official partial verify_drift alter_happy alter_fresh alter_disabled alter_foreign alter_wrong_origin alter_old_target alter_pin_bump unsupported_manifest alter_target_interface alter_dirty alter_unlanded scan_off_update; do
     printf '# %s\n' "$s"
     bash "${BASH_SOURCE[0]}" --scenario "$s" || failed=1
   done
@@ -300,6 +300,30 @@ case $2 in
     git -C "$FMC" fetch -q origin
     out=$("$HOME/.local/bin/fm" update --check 2>&1); status=$?
     check 'update --check reports the same refusal' "$status:$(printf '%s' "$out" | grep -c 'cannot read')" 1:1
+    ;;
+  alter_target_interface)
+    # The alter revision fm update would fast-forward to drops the lesson
+    # wrapper, then makes it non-executable: each is refused before any
+    # repository moves, never found after the move as a partial update.
+    make_alter_repo && "$FMC/install.sh" > /dev/null 2>&1
+    alter_before=$(git -C "$ALTER" rev-parse HEAD)
+    w="$T/next-alter"
+    git clone -q "$ALTER_REMOTE" "$w" && git -C "$w" rm -q skills/alter/scripts/lesson && git -C "$w" commit -qm 'drop the wrapper'
+    git -C "$w" push -q origin HEAD:main
+    push_change "$OFFICIAL_REMOTE" AGENTS.md 'official firstmate v2'
+    run_update; status=$?
+    check 'an alter target without the lesson wrapper is refused' "$status" 1
+    has 'the refusal names the incoming revision' "$(cat "$T/update.out")" 'origin/main has no executable install.sh'
+    lacks 'it is never a partial update' "$(cat "$T/update.out")" 'PARTIAL UPDATE'
+    official_unchanged 'alter target without the wrapper'
+    config_unchanged 'alter target without the wrapper'
+    check 'alter target without the wrapper: alter checkout not moved' "$(git -C "$ALTER" rev-parse HEAD)" "$alter_before"
+    git -C "$w" checkout -q HEAD~1 -- skills/alter/scripts/lesson && git -C "$w" update-index --chmod=-x skills/alter/scripts/lesson
+    git -C "$w" commit -qm 'wrapper back, not executable' && git -C "$w" push -q origin HEAD:main
+    run_update; status=$?
+    check 'an alter target with a non-executable wrapper is refused' "$status:$(grep -c 'origin/main has no executable install.sh' "$T/update.out")" 1:1
+    official_unchanged 'alter target with a non-executable wrapper'
+    check 'alter target with a non-executable wrapper: alter checkout not moved' "$(git -C "$ALTER" rev-parse HEAD)" "$alter_before"
     ;;
   scan_off_update)
     label=com.firstmate-config.retro-scan

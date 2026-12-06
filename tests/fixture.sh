@@ -28,6 +28,7 @@ export GIT_AUTHOR_NAME=Fixture GIT_AUTHOR_EMAIL=fixture@example.invalid
 export GIT_COMMITTER_NAME=Fixture GIT_COMMITTER_EMAIL=fixture@example.invalid
 export FM_LAUNCHCTL="$T/stubs/launchctl" LAUNCHCTL_LOG="$T/launchctl.log" LAUNCHCTL_STATE="$T/launchctl.state"
 export LAUNCHCTL_FAIL="$T/launchctl.fail" LAUNCHCTL_STUCK="$T/launchctl.stuck" LAUNCHCTL_QUERY_FAIL="$T/launchctl.query-fail"
+export LAUNCHCTL_LISTING="$T/launchctl.listing"
 export HARNESS_LOG="$T/harness.log" HERDR_LOG="$T/herdr.log" HC_LOG="$T/hc.log"
 mkdir -p "$HOME" "$TMPDIR" "$T/stubs" "$T/remotes"
 
@@ -65,7 +66,8 @@ printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "$HC_LOG"\n' > "$T/stubs/hc"
 printf '#!/bin/sh\nexit 1\n' > "$T/stubs/treehouse"
 printf '#!/bin/sh\nexit 1\n' > "$T/stubs/claude"
 # launchctl: print answers from the state file, showing the definition the job
-# was loaded from (as launchd does), and fails outright while
+# was loaded from - as plist XML, or, while $LAUNCHCTL_LISTING exists, in
+# launchd's own `key = value` listing - and fails outright while
 # $LAUNCHCTL_QUERY_FAIL exists; bootstrap loads the plist's label unless
 # $LAUNCHCTL_FAIL exists; bootout unloads it unless $LAUNCHCTL_STUCK exists (an
 # unload that silently fails).
@@ -77,7 +79,19 @@ case ${1:-} in
   print)
     [ ! -e "$LAUNCHCTL_QUERY_FAIL" ] || exit 1
     grep -qxF "${2##*/}" "$LAUNCHCTL_STATE" || exit 113
-    cat "$LAUNCHCTL_STATE.${2##*/}" 2>/dev/null ;;
+    if [ ! -e "$LAUNCHCTL_LISTING" ]; then cat "$LAUNCHCTL_STATE.${2##*/}" 2>/dev/null; exit 0; fi
+    tr '<' '\n' < "$LAUNCHCTL_STATE.${2##*/}" | awk -v name="$2" '
+      /^key>/ { k = substr($0, 5); if (k == "ProgramArguments") a = 1; else if (k == "EnvironmentVariables") e = 1; else if (e) ek = k; else last = k; next }
+      /^\/array>/ { a = 0; next }
+      /^\/dict>/ { e = 0; next }
+      /^string>/ { v = substr($0, 8); if (a) args[++na] = v; else if (e) { env[++ne] = ek " => " v } else if (last == "StandardOutPath") so = v; else if (last == "StandardErrorPath") se = v; next }
+      /^integer>/ { if (last == "StartInterval") iv = substr($0, 9); next }
+      END { print name " = {"; print "\tactive count = 0"; print "\ttype = LaunchAgent"
+            print "\tprogram = " args[1]; print "\targuments = {"; for (i = 1; i <= na; i++) print "\t\t" args[i]; print "\t}"
+            print "\tstdout path = " so; print "\tstderr path = " se
+            print "\tdefault environment = {"; print "\t\tPATH => /usr/bin:/bin:/usr/sbin:/sbin"; print "\t}"
+            print "\tenvironment = {"; for (i = 1; i <= ne; i++) print "\t\t" env[i]; print "\t\tXPC_SERVICE_NAME => label"; print "\t}"
+            print "\trun interval = " iv " seconds"; print "}" }' ;;
   bootstrap)
     [ ! -e "$LAUNCHCTL_FAIL" ] || exit 5
     label=$(sed -n 's:.*<key>Label</key><string>\(.*\)</string>.*:\1:p' "$3")

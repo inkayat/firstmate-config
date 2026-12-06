@@ -205,15 +205,31 @@ stack_alter_check() { # <root> <fm_home> [source|target] -> silent 0, or prints 
   if [ "$mode" = target ]; then
     git -C "$phys" merge-base --is-ancestor "$SM_ALTER_COMMIT" "refs/remotes/origin/$SM_ALTER_BRANCH" 2>/dev/null \
       || { printf 'origin/%s does not contain the reviewed alter revision %s' "$SM_ALTER_BRANCH" "$SM_ALTER_COMMIT"; return 1; }
+    # The revision fm update is about to fast-forward to must have the same
+    # interface the working checkout is checked for below.
+    stack_alter_tree_check "$phys" "refs/remotes/origin/$SM_ALTER_BRANCH" \
+      || { printf 'origin/%s has no executable install.sh, bin/alter and skills/alter/scripts/lesson with skills/alter/SKILL.md' "$SM_ALTER_BRANCH"; return 1; }
   elif [ "$mode" = full ]; then
     git -C "$phys" merge-base --is-ancestor "$SM_ALTER_COMMIT" HEAD 2>/dev/null \
       || { printf 'is older than (or diverged from) the reviewed alter revision %s; fm update fast-forwards it' "$SM_ALTER_COMMIT"; return 1; }
     git -C "$phys" merge-base --is-ancestor HEAD "refs/remotes/origin/$SM_ALTER_BRANCH" 2>/dev/null \
       || { printf 'has commits that are not on origin/%s; only published alter revisions run here' "$SM_ALTER_BRANCH"; return 1; }
   fi
-  if [ ! -x "$phys/install.sh" ] || [ ! -x "$phys/bin/alter" ] || [ ! -f "$phys/skills/alter/SKILL.md" ] \
-     || [ ! -x "$phys/skills/alter/scripts/lesson" ]; then
+  if ! { [ -f "$phys/install.sh" ] && [ -x "$phys/install.sh" ] && [ -f "$phys/bin/alter" ] && [ -x "$phys/bin/alter" ] \
+         && [ -f "$phys/skills/alter/SKILL.md" ] && [ -f "$phys/skills/alter/scripts/lesson" ] && [ -x "$phys/skills/alter/scripts/lesson" ]; }; then
     printf 'has no executable install.sh, bin/alter and skills/alter/scripts/lesson with skills/alter/SKILL.md'; return 1
   fi
   return 0
+}
+
+# stack_alter_tree_check <repo> <revision>: that revision's tree has an
+# executable install.sh, bin/alter and skills/alter/scripts/lesson, and a
+# skills/alter/SKILL.md, each a regular file (a directory is not a file).
+stack_alter_tree_check() {
+  local entries path
+  entries=$(git -C "$1" ls-tree "$2" -- install.sh bin/alter skills/alter/scripts/lesson skills/alter/SKILL.md 2>/dev/null) || return 1
+  for path in install.sh bin/alter skills/alter/scripts/lesson; do
+    printf '%s\n' "$entries" | grep -q "^100755 blob [0-9a-f]*	$path\$" || return 1
+  done
+  printf '%s\n' "$entries" | grep -Eq "^100(644|755) blob [0-9a-f]*	skills/alter/SKILL\.md\$"
 }

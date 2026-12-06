@@ -177,18 +177,55 @@ job_state() { # -> loaded | absent | unknown
   case $rc in 0) printf loaded ;; 113) printf absent ;; *) printf unknown ;; esac
 }
 RETRO_INTERVAL=10800
-# job_current: the definition launchd has loaded carries every value of the
-# current plist that decides what runs: this checkout's scan, the env file it
-# reads, its interval and its log. Each value is looked for as text in
-# `launchctl print`, whatever its layout; a value launchd does not show makes
-# the job count as not current (reloaded, or a failure), never as current.
+RETRO_PATH_ENV="$BIN_DIR:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+RETRO_LOG="$FM_HOME/state/retro-scan.log"
+# job_fields: stdin is a job definition as `launchctl print` shows it, either
+# as plist XML or as launchd's own `key = value` listing; stdout is one
+# "<field>=<value>" line per field that decides what runs: arg= (in order),
+# env:<NAME>=, stdout=, stderr=, interval=.
+job_fields() {
+  tr '<' '\n' | awk '
+    function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
+    /^key>/ { k = substr($0, 5)
+              if (k == "ProgramArguments") inargs = 1; else if (k == "EnvironmentVariables") inenv = 1
+              else if (inenv) envkey = k; else last = k
+              next }
+    /^\/array>/ { inargs = 0; next }
+    /^\/dict>/ { inenv = 0; next }
+    /^string>/ { v = substr($0, 8)
+                 if (inargs) print "arg=" v
+                 else if (inenv && envkey != "") { print "env:" envkey "=" v; envkey = "" }
+                 else if (last == "StandardOutPath") print "stdout=" v
+                 else if (last == "StandardErrorPath") print "stderr=" v
+                 next }
+    /^integer>/ { if (last == "StartInterval") print "interval=" substr($0, 9); next }
+    /^[ \t]*arguments = \{/ { largs = 1; next }
+    largs && /^[ \t]*\}/ { largs = 0; next }
+    largs { print "arg=" trim($0); next }
+    /^[ \t]*environment = \{/ { lenv = 1; next }
+    lenv && /^[ \t]*\}/ { lenv = 0; next }
+    lenv && / => / { i = index($0, " => "); print "env:" trim(substr($0, 1, i - 1)) "=" trim(substr($0, i + 4)); next }
+    /^[ \t]*stdout path = / { print "stdout=" trim(substr($0, index($0, " = ") + 3)); next }
+    /^[ \t]*stderr path = / { print "stderr=" trim(substr($0, index($0, " = ") + 3)); next }
+    /^[ \t]*run interval = / { v = trim(substr($0, index($0, " = ") + 3)); sub(/ seconds$/, "", v); print "interval=" v; next }
+  '
+}
+# job_current: the definition launchd has loaded has exactly the values of the
+# current plist for every field that decides what runs: the argument vector,
+# PATH and FM_CONFIG_ENV, both log destinations and the interval. A field
+# launchd does not show, or shows twice, makes the job not current (it is
+# reloaded, or the run fails), never current.
 job_current() {
-  local out
+  local out fields line k
   out=$("$LAUNCHCTL" print "gui/$(id -u)/$RETRO_LABEL" 2>/dev/null) || return 1
-  case $out in *"$CONFIG_ROOT/bin/fm-retro-scan"*) ;; *) return 1 ;; esac
-  case $out in *"$ENV_FILE"*) ;; *) return 1 ;; esac
-  case $out in *"$FM_HOME/state/retro-scan.log"*) ;; *) return 1 ;; esac
-  case $out in *"$RETRO_INTERVAL"*) ;; *) return 1 ;; esac
+  fields=$(printf '%s\n' "$out" | job_fields)
+  [ "$(printf '%s\n' "$fields" | grep '^arg=')" = "$(printf 'arg=/bin/bash\narg=%s' "$CONFIG_ROOT/bin/fm-retro-scan")" ] || return 1
+  for line in "env:PATH=$RETRO_PATH_ENV" "env:FM_CONFIG_ENV=$ENV_FILE" "stdout=$RETRO_LOG" "stderr=$RETRO_LOG" "interval=$RETRO_INTERVAL"; do
+    printf '%s\n' "$fields" | grep -qxF -- "$line" || return 1
+  done
+  for k in 'env:PATH' 'env:FM_CONFIG_ENV' stdout stderr interval; do
+    [ "$(printf '%s\n' "$fields" | grep -c "^$k=")" -eq 1 ] || return 1
+  done
 }
 plist_ours() { [ -f "$RETRO_PLIST" ] && grep -q 'Written by firstmate-config/install.sh' "$RETRO_PLIST"; }
 # retire_retro_job: the job is unloaded and this installer's plist is gone;
@@ -693,12 +730,12 @@ case $retro_want in
   <array><string>/bin/bash</string><string>$CONFIG_ROOT/bin/fm-retro-scan</string></array>
   <key>EnvironmentVariables</key>
   <dict>
-    <key>PATH</key><string>$BIN_DIR:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <key>PATH</key><string>$RETRO_PATH_ENV</string>
     <key>FM_CONFIG_ENV</key><string>$ENV_FILE</string>
   </dict>
   <key>StartInterval</key><integer>$RETRO_INTERVAL</integer>
-  <key>StandardOutPath</key><string>$FM_HOME/state/retro-scan.log</string>
-  <key>StandardErrorPath</key><string>$FM_HOME/state/retro-scan.log</string>
+  <key>StandardOutPath</key><string>$RETRO_LOG</string>
+  <key>StandardErrorPath</key><string>$RETRO_LOG</string>
 </dict>
 </plist>
 EOF
@@ -788,18 +825,25 @@ same_path() { # <a> <b>: the same path, textually or with parent directories res
 # ponytail-update launcher. Anything else pointing into the checkout - a
 # personal alias, or a name the old layout never had - stays. Each removal is
 # recorded for rollback.
-OLD_LAYOUT_SKILLS=' architecture-review bot-builder browser-verification django-backend firstmate-cleanup qa-acceptance tenth-man verification-provenance '
-OLD_LAYOUT_ROLES=' architecture backend-contract chore code-reviewer debugger django-pro finding-verifier frontend-master improver lead perf-engineer planner product-owner qa refactorist release-engineer researcher risk-classifier scout security-engineer senior-fullstack team-lead technical-writer tenth-man test-engineer ui-qa '
+OLD_LAYOUT_SKILLS='architecture-review bot-builder browser-verification django-backend firstmate-cleanup qa-acceptance tenth-man verification-provenance'
+OLD_LAYOUT_ROLES='architecture backend-contract chore code-reviewer debugger django-pro finding-verifier frontend-master improver lead perf-engineer planner product-owner qa refactorist release-engineer researcher risk-classifier scout security-engineer senior-fullstack team-lead technical-writer tenth-man test-engineer ui-qa'
 config_phys=$(CDPATH='' cd -P "$CONFIG_ROOT" && pwd -P)
+in_list() { # <name> <list>: the name equals one whole entry of the list
+  local entry
+  for entry in $2; do [ "$entry" != "$1" ] || return 0; done
+  return 1
+}
 old_layout_target() { # <link> -> the path in this checkout the old layout linked that name to
   local n
   case $1 in
     "$AGENTS_ROOT"/fm-*.md)
       n=${1##*/fm-}; n=${n%.md}
-      case $OLD_LAYOUT_ROLES in *" $n "*) printf '%s/roles/%s/ROLE.md\n' "$config_phys" "$n" ;; *) return 1 ;; esac ;;
+      in_list "$n" "$OLD_LAYOUT_ROLES" || return 1
+      printf '%s/roles/%s/ROLE.md\n' "$config_phys" "$n" ;;
     "$SKILLS_ROOT"/*)
       n=${1##*/}
-      case $OLD_LAYOUT_SKILLS in *" $n "*) printf '%s/skills/%s\n' "$config_phys" "$n" ;; *) return 1 ;; esac ;;
+      in_list "$n" "$OLD_LAYOUT_SKILLS" || return 1
+      printf '%s/skills/%s\n' "$config_phys" "$n" ;;
     "$BIN_DIR/ponytail-update") printf '%s/bin/ponytail-update\n' "$config_phys" ;;
     *) return 1 ;;
   esac

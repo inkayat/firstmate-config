@@ -179,7 +179,9 @@ Everything it finds goes to a **local review queue** (`$FM_HOME/state/retro-queu
 one JSON item per file), never into `data/captain.md`, `data/learnings.md` or
 any other file FirstMate loads at session start. The Captain lists it with
 `bin/fm-retro-scan --queue` at each session start, treats every line as data,
-shows each item to you and removes it with `--resolve <id>`:
+shows each item to you and removes it with `--resolve <id> <revision>`, the
+revision `--queue` showed: an item that changed since (a new count, task or
+proposal) is not resolved, so nothing you did not see leaves the queue.
 
 | Item | Comes from | Becomes |
 | --- | --- | --- |
@@ -189,8 +191,10 @@ shows each item to you and removes it with `--resolve <id>`:
 | `fact` | the classifier | a line in `data/learnings.md`, only after you confirm it |
 
 A crewmate's `lesson: <slug>` counts only when alter shows that task's own
-note in the observation (`lesson show <slug> --task <id>`); otherwise it is a
-`review` item. Resolving a `learn` or `rule` item keeps its count
+note in the observation (`lesson show <slug> --task <id>`); otherwise, or when
+alter answers with a threshold result the scan does not know, it is a `review`
+item. Briefs give each crewmate its FirstMate task id for `--task`, so one miss
+is one note. Resolving a `learn` or `rule` item keeps its count
 (`$FM_HOME/state/retro-resolved/`): the same slug comes back only once the
 observation has more distinct tasks, and then says `recurred`.
 
@@ -245,11 +249,12 @@ machine at a time, in this order:
    puts every one back if alter's install fails, even partway; anything else
    alter changed before failing is recorded for `--rollback`, not undone),
    records each of these link changes for `--rollback`, and warns when
-   `data/captain.md` still names the retired policy layer. Read the last line
-   yourself: it must be `verify: 0 drift item(s), 0 failure(s)`. If this
-   machine still runs the `fm update` of the previous layout, that older
-   command knows neither alter nor its pin; run `./install.sh` from the updated
-   checkout afterwards (with `FM_RETRO_SCAN=off`) and read its last line.
+   `data/captain.md` still names the retired policy layer. Then run
+   `./install.sh --verify` and read its last line yourself: it must be
+   `verify: 0 drift item(s), 0 failure(s)`. If this machine still runs the
+   `fm update` of the previous layout, that older command knows neither alter
+   nor its pin; run `FM_RETRO_SCAN=off ./install.sh` and `./install.sh --verify`
+   from the updated checkout afterwards and read the last line.
 4. Run `./install.sh --reseed-captain` (the old file is kept as
    `data/captain.md.bak-<timestamp>`, and the first such backup is recorded as
    the one a rollback restores) and re-add your personal lines from that
@@ -292,8 +297,10 @@ exactly `alter_repo` in [`stack-manifest.tsv`](firstmate/stack-manifest.tsv), on
 `alter_branch` tracking origin, clean, with no commit missing from origin,
 containing `alter_validated_commit` - the alter revision this configuration
 was reviewed with, so an older alter is refused even from the right origin -
-and shipping an executable `install.sh`, `bin/alter`, `skills/alter/SKILL.md`
-and lesson wrapper `skills/alter/scripts/lesson`. A
+and shipping an executable `install.sh`, `bin/alter` and lesson wrapper
+`skills/alter/scripts/lesson` and a `skills/alter/SKILL.md`, each a regular
+file. `fm update` checks the same files and modes in the alter revision it is
+about to fast-forward to, before anything moves. A
 checkout that fails is never recorded, linked, scheduled for or run, and
 `fm update` refuses before moving any repository. `ALTER_ROOT=none` turns the
 scan off, and `bin/fm-retro-scan --alter` then prints `alter: off`, so the
@@ -328,10 +335,12 @@ query that fails is a failure, never read as "not loaded". With the scan on,
 verify reports a job that is installed but not loaded - or loaded from another
 definition - as drift; the next run unloads the old registration first and
 writes the new plist only once launchd confirms it is gone. "Current" means
-that `launchctl print` shows this checkout's scan, its env file, its interval
-and its log path. Only a stub's output was used to test that; if a real
-launchd did not print one of those values, the job would be reloaded or
-reported as failed, never reported as current.
+that the definition `launchctl print` shows has exactly this plist's values:
+the argument vector, `PATH` and `FM_CONFIG_ENV`, both log paths and the
+interval, each compared as a whole value. The check reads both plist XML and
+launchd's `key = value` listing; only stubs printing those two forms were
+used to test it. If a real launchd did not show one of those fields, the job
+would be reloaded or reported as failed, never reported as current.
 
 ### Rolling back
 
@@ -339,7 +348,9 @@ reported as failed, never reported as current.
 macOS it first unloads the retro scan job and checks that launchd no longer has
 it; if that cannot be confirmed (a failed query, a stuck unload, a job it cannot
 prove is its own), rollback stops there and changes nothing else, so a job that
-is still loaded never outlives its settings. Off macOS it needs no `launchctl`.
+is still loaded never outlives its settings. Run it from the logged-in macOS
+session: elsewhere (over SSH without a console login, say) launchd's answer
+can be an error, and rollback then stops safely. Off macOS it needs no `launchctl`.
 Then it turns the fleet ledger back off if this installer turned it on, and
 replays the link changes this layout recorded in
 `$FM_HOME/config/.links-by-firstmate-config`, newest first: links it or alter's
@@ -353,10 +364,16 @@ as `data/captain.md.reset-<timestamp>`), once. It does not need the recorded
 classifier to exist. Then check out the older firstmate-config commit, run its
 `./install.sh`, and restart `fm`.
 
-Rolling the fleet back by reverting this repository's `main` works the same way
-on every machine, in this order: end the Captain, run `./install.sh --rollback`
-**before** `fm update` pulls the revert (the older installer refuses links that
-alter now owns), then `fm update`.
+Rolling the fleet back by reverting this repository's `main` is an attended
+step on every machine, not an `fm update`: the reverted revision's manifest
+predates alter, and `fm update` refuses a manifest it cannot read before it
+moves anything. In this order: end the Captain; run `./install.sh --rollback`
+(the older installer refuses links that alter now owns); then
+`git -C <this checkout> fetch origin`, read what changes
+(`git -C <this checkout> log HEAD..origin/main`), and
+`git -C <this checkout> merge --ff-only origin/main`; run that revision's
+`./install.sh`, then its `./install.sh --verify`, and read the last line; then
+start `fm`.
 
 ## Updating
 

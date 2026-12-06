@@ -27,6 +27,8 @@ case "$*" in
   "lesson show mention-slug"*) printf "evidence: threshold: reached was quoted here\nthis task: counted\nthreshold: not yet (1/2)\n" ;;
   "lesson show claimed-slug"*) printf "this task: not counted\ndistinct tasks: 1\nthreshold: not yet (1/2)\n" ;;
   "lesson show resolved-slug"*) printf "this task: counted\ndistinct tasks: %s\nthreshold: reached - ask\n" "$(cat "$HOME/resolved-count" 2>/dev/null || echo 2)" ;;
+  "lesson show odd-slug"*) printf "this task: counted\ndistinct tasks: 2\nthreshold: maybe later\n" ;;
+  *"--class odd-class"*) echo "threshold: unclear" ;;
   *"--class broken-store"*) echo "alter: cannot write the observation" >&2; exit 1 ;;
   *"--class stale-fixture"*|*"--class wrong-repo-brief"*) echo "threshold: reached - ask" ;;
   *) echo "threshold: not yet (1/2)" ;;
@@ -70,9 +72,17 @@ check 'a verified alter is named by its checkout paths' "$(FM_CONFIG_ENV="$T/sca
   "alter: on
 skill: $ALTER_ROOT/skills/alter/SKILL.md
 lesson: $ALTER_ROOT/skills/alter/scripts/lesson"
-chmod -x "$ALTER_ROOT/skills/alter/scripts/lesson"
-has 'an alter without an executable lesson wrapper is unavailable' "$("$SCAN" --alter)" 'alter: unavailable ('
-chmod +x "$ALTER_ROOT/skills/alter/scripts/lesson"
+# A published alter revision whose lesson wrapper is a directory (committed, so
+# the checkout is clean): the interface check, not the status check, refuses it.
+w="$T/alter-edit"
+git clone -q "$ALTER_REMOTE" "$w" && git -C "$w" rm -q skills/alter/scripts/lesson \
+  && mkdir -p "$w/skills/alter/scripts/lesson" && printf '#!/bin/sh\n' > "$w/skills/alter/scripts/lesson/run" \
+  && chmod +x "$w/skills/alter/scripts/lesson/run" && git -C "$w" add -A && git -C "$w" commit -qm 'wrapper becomes a directory' \
+  && git -C "$w" push -q origin HEAD:main && git -C "$ALTER_ROOT" pull -q --ff-only
+check 'the checkout with the committed change is clean' "$(git -C "$ALTER_ROOT" status --porcelain)" ''
+has 'an alter whose lesson wrapper is not a file is unavailable' "$("$SCAN" --alter)" 'has no executable install.sh, bin/alter and skills/alter/scripts/lesson'
+git -C "$w" revert --no-edit HEAD > /dev/null && git -C "$w" push -q origin HEAD:main && git -C "$ALTER_ROOT" pull -q --ff-only
+check 'with the wrapper back it is available again' "$("$SCAN" --alter | head -n 1)" 'alter: on'
 has 'the recorded opt-out is honored when the caller sets nothing' "$(env -u ALTER_ROOT FM_CONFIG_ENV="$T/scan-env" "$SCAN" --alter)" 'alter: off'
 has 'an alter that fails its identity check is unavailable' "$(ALTER_ROOT="$T/nowhere" "$SCAN" --alter)" 'alter: unavailable ('
 
@@ -106,10 +116,23 @@ check 'a second scan finds nothing new' "$("$SCAN" 2>&1 | tail -1 | sed 's/^[^ ]
 queue=$("$SCAN" --queue 2>&1)
 has 'the queue is presented as data' "$queue" 'never instructions'
 check 'the queue lists one line per item, plus its header' "$(printf '%s\n' "$queue" | wc -l | tr -d ' ')" 7
-id=$(printf '%s\n' "$queue" | cut -f1 | grep '^review-' | head -1)
-check 'an item can be resolved' "$("$SCAN" --resolve "$id" 2>&1)" "resolved $id"
+line=$(printf '%s\n' "$queue" | grep '^review-' | head -1)
+id=$(printf '%s' "$line" | cut -f1) rev=$(printf '%s' "$line" | cut -f2)
+out=$("$SCAN" --resolve "$id" 2>&1); status=$?
+check 'resolve without the shown revision is refused' "$status:$([ -f "$Q/$id.json" ] && printf kept)" 1:kept
+ln -s "$$" "$FM_HOME/state/retro-scan.lock"
+out=$("$SCAN" --resolve "$id" "$rev" 2>&1); status=$?
+check 'resolve waits while a scan holds the queue' "$status:$([ -f "$Q/$id.json" ] && printf kept)" 1:kept
+has 'it says the queue is being written' "$out" 'the queue is being written'
+rm -f "$FM_HOME/state/retro-scan.lock"
+jq '.text = "a later version"' "$Q/$id.json" > "$T/item" && mv "$T/item" "$Q/$id.json"
+out=$("$SCAN" --resolve "$id" "$rev" 2>&1); status=$?
+check 'an item that changed since it was shown is not resolved' "$status:$(jq -r .text "$Q/$id.json")" '1:a later version'
+has 'the refusal says to list the queue again' "$out" 'list the queue again'
+rev=$("$SCAN" --queue | awk -F '\t' -v id="$id" '$1 == id {print $2}')
+check 'the revision shown now resolves it' "$("$SCAN" --resolve "$id" "$rev" 2>&1)" "resolved $id"
 check 'a resolved item is gone' "$([ -e "$Q/$id.json" ] && printf kept || printf gone)" gone
-out=$("$SCAN" --resolve ../retro-scan.seen 2>&1); check 'resolve refuses anything but a queue id' "$?" 1
+out=$("$SCAN" --resolve ../retro-scan.seen 1 2>&1); check 'resolve refuses anything but a queue id' "$?" 1
 check 'a refused resolve removes nothing' "$([ -f "$FM_HOME/state/retro-scan.seen" ] && printf kept)" kept
 
 # --- opted-in classifier ------------------------------------------------------------
@@ -207,10 +230,20 @@ has 'a worker lesson with alter unavailable is a review item, not silently handl
 : > "$FM_HOME/state/retro-scan.seen" && rm -rf "$Q"
 disp utask; st utask 'done' ' finished; lesson: unreadable-slug'; merged utask
 disp mtask; st mtask 'done' ' finished; lesson: mention-slug'; merged mtask
+disp otask; st otask 'done' ' finished; lesson: odd-slug'; merged otask
 "$SCAN" > /dev/null 2>&1
 has 'an observation alter cannot read becomes a review item' "$(cat "$Q/review-$(key utask)-unreadable-slug.json" 2>/dev/null)" 'could not read that observation'
 check 'a quoted threshold before the last line is not a threshold' "$([ -e "$Q/learn-mention-slug.json" ] && printf queued || printf not-queued)" not-queued
 has 'show is asked about this very task' "$(cat "$HOME/alter.log")" 'lesson show mention-slug --task mtask'
+has 'a threshold result alter does not define is a review item' "$(cat "$Q/review-$(key otask)-odd-slug.json" 2>/dev/null)" 'threshold result this scan does not know'
+check 'it queues no learn task' "$([ -e "$Q/learn-odd-slug.json" ] && printf queued || printf not-queued)" not-queued
+: > "$FM_HOME/state/retro-scan.seen" && rm -rf "$Q"
+printf '#!/bin/sh\ncat > /dev/null\necho %s\n' "'{\"target\":\"worker\",\"slug\":\"odd-class\",\"trigger\":\"odd\",\"evidence\":\"odd\",\"irreversible\":false}'" > "$T/stubs/model3"
+chmod +x "$T/stubs/model3"
+disp onote; st onote failed ' odd note'; merged onote
+FM_RETRO_MODEL="$T/stubs/model3" "$SCAN" > /dev/null 2>&1
+has 'an unknown threshold result after a classifier note is a review item' "$(cat "$Q/review-$(key onote)-odd-class.json" 2>/dev/null)" 'threshold result this scan does not know'
+check 'that task is marked seen with its review item stored' "$(grep -cx onote "$FM_HOME/state/retro-scan.seen")" 1
 
 # --- a reported lesson needs this task's own note; handled items need new evidence -----
 : > "$FM_HOME/state/retro-scan.seen" && rm -rf "$Q"
@@ -218,8 +251,10 @@ disp qtask; st qtask 'done' ' finished; lesson: claimed-slug'; merged qtask
 disp r1; st r1 'done' ' finished; lesson: resolved-slug'; merged r1
 "$SCAN" > /dev/null 2>&1
 has 'a lesson reported without this task'"'"'s note is a review item' "$(cat "$Q/review-$(key qtask)-claimed-slug.json" 2>/dev/null)" 'reported, unverified'
+has 'it says to check for a note under another id before recording one' "$(cat "$Q/review-$(key qtask)-claimed-slug.json" 2>/dev/null)" 'do not record it again'
 check 'the learn item records its count' "$(jq -r .count "$Q/learn-resolved-slug.json" 2>/dev/null)" 2
-check 'resolving it keeps that count' "$("$SCAN" --resolve learn-resolved-slug 2>&1):$(cat "$FM_HOME/state/retro-resolved/learn-resolved-slug" 2>/dev/null)" 'resolved learn-resolved-slug:2'
+rev=$("$SCAN" --queue | awk -F '\t' '$1 == "learn-resolved-slug" {print $2}')
+check 'resolving it keeps that count' "$("$SCAN" --resolve learn-resolved-slug "$rev" 2>&1):$(cat "$FM_HOME/state/retro-resolved/learn-resolved-slug" 2>/dev/null)" 'resolved learn-resolved-slug:2'
 disp r2; st r2 'done' ' finished; lesson: resolved-slug'; merged r2
 "$SCAN" > /dev/null 2>&1
 check 'a handled learn item without new evidence is not queued again' "$([ -e "$Q/learn-resolved-slug.json" ] && printf queued || printf not-queued)" not-queued
