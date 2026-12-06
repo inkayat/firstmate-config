@@ -155,26 +155,50 @@ field_drift "an env file whose path extends the current one, in launchd's listin
 field_drift "an extra environment variable, in launchd's listing" 's|\(<key>FM_CONFIG_ENV</key>\)|<key>BASH_ENV</key><string>/tmp/rc</string>\1|'
 field_drift "a separate program, in launchd's listing" 's|\(<key>ProgramArguments</key>\)|<key>Program</key><string>/bin/sh</string>\1|'
 rm -f "$LAUNCHCTL_LISTING"
-# A settings path holding characters XML must escape: the plist is written as
-# valid XML (a real plist parser reads the exact path back from the bytes on
-# disk), and the loaded job is compared by decoded value, in both listings.
-special="$T/R&D <lab>/env"
-mkdir -p "$T/R&D <lab>" && cp "$env_file" "$special"
-out=$(FM_CONFIG_ENV="$special" FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" 2>&1); status=$?
-check 'install with a settings path holding & and < succeeds' "$status" 0
-check 'the written plist parses and holds the exact settings path' \
-  "$(python3 -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))["EnvironmentVariables"]["FM_CONFIG_ENV"])' "$plist" 2>&1)" "$special"
-if [ -x /usr/bin/plutil ]; then check 'plutil accepts the written plist' "$(/usr/bin/plutil -lint "$plist" 2>&1 | sed 's/.*: //')" OK; fi
-out=$(FM_CONFIG_ENV="$special" FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" --verify 2>&1)
-check 'that job is current by its decoded values' "$(printf '%s\n' "$out" | tail -n 1)" 'verify: 0 drift item(s), 0 failure(s)'
-touch "$LAUNCHCTL_LISTING"
-out=$(FM_CONFIG_ENV="$special" FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" --verify 2>&1)
-check "that job is current in launchd's own listing too" "$(printf '%s\n' "$out" | tail -n 1)" 'verify: 0 drift item(s), 0 failure(s)'
-rm -f "$LAUNCHCTL_LISTING"
-out=$(FM_CONFIG_ENV="$special" FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" 2>&1 | tail -n 1)
-check 'a second install with it changes nothing' "$out" 'install: 0 change(s), 0 failure(s)'
+# Settings paths holding characters XML must escape, a value that looks like
+# a plist root, and trailing spaces: the plist is written as valid XML (a real
+# plist parser reads the exact path back from the bytes on disk), and the
+# loaded job is current by its exact decoded values in both listings, so a
+# second install changes nothing.
+for special in "$T/R&D <lab> - O'Brien/env" "$T/Settings <plist archive>/env" "$T/cfg dir /env "; do
+  mkdir -p "$(dirname "$special")" && cp "$env_file" "$special"
+  out=$(FM_CONFIG_ENV="$special" FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" 2>&1); status=$?
+  check "[$special] install succeeds" "$status" 0
+  check "[$special] the written plist parses and holds the exact settings path" \
+    "$(python3 -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))["EnvironmentVariables"]["FM_CONFIG_ENV"], end="")' "$plist" 2>&1)" "$special"
+  if [ -x /usr/bin/plutil ]; then check "[$special] plutil accepts the written plist" "$(/usr/bin/plutil -lint "$plist" 2>&1 | sed 's/.*: //')" OK; fi
+  out=$(FM_CONFIG_ENV="$special" FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" --verify 2>&1)
+  check "[$special] the job is current by its decoded values" "$(printf '%s\n' "$out" | tail -n 1)" 'verify: 0 drift item(s), 0 failure(s)'
+  touch "$LAUNCHCTL_LISTING"
+  out=$(FM_CONFIG_ENV="$special" FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" --verify 2>&1)
+  check "[$special] the job is current in launchd's own listing" "$(printf '%s\n' "$out" | tail -n 1)" 'verify: 0 drift item(s), 0 failure(s)'
+  out=$(FM_CONFIG_ENV="$special" FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" 2>&1 | tail -n 1)
+  check "[$special] a second install in launchd's listing changes nothing" "$out" 'install: 0 change(s), 0 failure(s)'
+  rm -f "$LAUNCHCTL_LISTING"
+done
 FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" > /dev/null 2>&1
 check 'back on the default settings path, verify is clean' "$(FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" --verify 2>&1 | tail -n 1)" 'verify: 0 drift item(s), 0 failure(s)'
+# Values that could not come back as written are refused before any write: a
+# path the line-based launchd listing cannot show (a tab), and an ALTER_ROOT or
+# FM_RETRO_MODEL the env file would not return literally ($ or `).
+cp "$plist" "$T/plist-before-refusals" && cp "$env_file" "$T/env-before-refusals"
+unchanged() { cmp -s "$plist" "$T/plist-before-refusals" && cmp -s "$env_file" "$T/env-before-refusals" && printf unchanged; }
+out=$(FM_CONFIG_ENV="$T/tab"$'\t'"dir/env" FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" 2>&1); status=$?
+check 'a settings path with a tab is refused before anything is written' "$status:$(unchanged):$([ -e "$T/tab"$'\t'"dir" ] && printf created || printf none)" 2:unchanged:none
+has 'the refusal names the reason' "$out" 'holds a control character'
+out=$(ALTER_ROOT="$T/alter\$HOME" FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" 2>&1); status=$?
+check 'an ALTER_ROOT the env file would not return literally is refused before anything is written' "$status:$(unchanged)" 2:unchanged
+has 'the refusal names the setting' "$out" 'ALTER_ROOT must not contain'
+out=$(FM_RETRO_MODEL="$T/model\`x\`" FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" 2>&1); status=$?
+check 'an FM_RETRO_MODEL the env file would not return literally is refused before anything is written' "$status:$(unchanged)" 2:unchanged
+model="$T/odd 'model' & <x>/classify"
+mkdir -p "$(dirname "$model")" && printf '#!/bin/sh\nexit 0\n' > "$model" && chmod +x "$model"
+out=$(FM_RETRO_MODEL="$model" FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" 2>&1); status=$?
+check 'a classifier path with spaces, quotes, & and < is recorded' "$status" 0
+# shellcheck disable=SC2016 # $1 and $FM_RETRO_MODEL belong to the reading shell
+check 'it reads back literally through the shell, as fm and the scan read it' "$(env -i /bin/bash -c '. "$1" && printf %s "$FM_RETRO_MODEL"' _ "$env_file")" "$model"
+FM_RETRO_MODEL=off FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" > /dev/null 2>&1
+check 'back on no classifier, verify is clean' "$(FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" --verify 2>&1 | tail -n 1)" 'verify: 0 drift item(s), 0 failure(s)'
 printf '<!-- an older revision -->\n' >> "$plist"; cp "$plist" "$T/plist-older"
 touch "$LAUNCHCTL_STUCK"
 out=$(FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" 2>&1); status=$?

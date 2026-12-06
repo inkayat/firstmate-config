@@ -206,7 +206,9 @@ stack_alter_check() {
   for op in MERGE_HEAD rebase-merge rebase-apply CHERRY_PICK_HEAD REVERT_HEAD BISECT_LOG; do
     [ ! -e "$git_dir/$op" ] || { printf 'unfinished Git operation (%s)' "$op"; return 1; }
   done
-  status=$(git -C "$phys" status --porcelain 2>/dev/null) || { printf 'cannot read its Git status'; return 1; }
+  # Untracked files are always listed: a status.showUntrackedFiles=no setting
+  # must not make a checkout with extra files look clean.
+  status=$(git -C "$phys" status --porcelain --untracked-files=normal 2>/dev/null) || { printf 'cannot read its Git status'; return 1; }
   [ -z "$status" ] || { printf 'has uncommitted or untracked changes; alter runs only from a clean checkout'; return 1; }
   if [ "$mode" != source ]; then
     git -C "$phys" cat-file -e "$SM_ALTER_COMMIT^{commit}" 2>/dev/null \

@@ -83,6 +83,9 @@ check 'the checkout with the committed change is clean' "$(git -C "$ALTER_ROOT" 
 has 'an alter whose lesson wrapper is not a file is unavailable' "$("$SCAN" --alter)" 'has no executable install.sh, bin/alter and skills/alter/scripts/lesson'
 git -C "$w" revert --no-edit HEAD > /dev/null && git -C "$w" push -q origin HEAD:main && git -C "$ALTER_ROOT" pull -q --ff-only
 check 'with the wrapper back it is available again' "$("$SCAN" --alter | head -n 1)" 'alter: on'
+git -C "$ALTER_ROOT" config status.showUntrackedFiles no && printf 'x\n' > "$ALTER_ROOT/extra-file"
+has 'an untracked file makes alter unavailable even with status.showUntrackedFiles=no' "$("$SCAN" --alter)" 'has uncommitted or untracked changes'
+rm -f "$ALTER_ROOT/extra-file" && git -C "$ALTER_ROOT" config --unset status.showUntrackedFiles
 has 'the recorded opt-out is honored when the caller sets nothing' "$(env -u ALTER_ROOT FM_CONFIG_ENV="$T/scan-env" "$SCAN" --alter)" 'alter: off'
 has 'an alter that fails its identity check is unavailable' "$(ALTER_ROOT="$T/nowhere" "$SCAN" --alter)" 'alter: unavailable ('
 
@@ -134,14 +137,49 @@ check 'the revision shown now resolves it' "$("$SCAN" --resolve "$id" "$rev" 2>&
 check 'a resolved item is gone' "$([ -e "$Q/$id.json" ] && printf kept || printf gone)" gone
 out=$("$SCAN" --resolve ../retro-scan.seen 1 2>&1); check 'resolve refuses anything but a queue id' "$?" 1
 check 'a refused resolve removes nothing' "$([ -f "$FM_HOME/state/retro-scan.seen" ] && printf kept)" kept
-# A damaged item (outside damage or a hand edit) is listed with its revision
-# and resolved like any other, once looked at.
-printf '{"id": "review-damaged", "kind": "rev' > "$Q/review-damaged.json"
-line=$("$SCAN" --queue | grep '^review-damaged')
-rev=$(printf '%s' "$line" | cut -f2)
-check 'a damaged item is listed as unreadable with a revision' "$(printf '%s' "$line" | cut -f3):$(printf '%s\n' "$rev" | grep -cx '[0-9][0-9]*')" unreadable:1
-check 'the revision shown resolves it' "$("$SCAN" --resolve review-damaged "$rev" 2>&1)" 'resolved review-damaged'
-check 'the damaged item is gone' "$([ -e "$Q/review-damaged.json" ] && printf kept || printf gone)" gone
+# Damaged items (outside damage or a hand edit): every form is listed under its
+# file name as unreadable, with the revision of the bytes read, and resolves
+# with that revision once looked at.
+damaged() { # <what> <content, printf %b>
+  printf '%b' "$2" > "$Q/review-damaged.json"
+  line=$("$SCAN" --queue | grep '^review-damaged	')
+  rev=$(printf '%s' "$line" | cut -f2)
+  check "$1: listed under its file name as unreadable, with a revision" \
+    "$(printf '%s' "$line" | cut -f1,3 | tr '\t' ' '):$(printf '%s\n' "$rev" | grep -cx '[0-9][0-9]*')" 'review-damaged unreadable:1'
+  check "$1: the revision shown resolves it" \
+    "$("$SCAN" --resolve review-damaged "$rev" 2>&1):$([ -e "$Q/review-damaged.json" ] && printf kept || printf gone)" 'resolved review-damaged:gone'
+}
+damaged 'a truncated item' '{"id": "review-damaged", "kind": "rev'
+damaged 'an empty file' ''
+damaged 'a blank file' '  \n\t\n'
+damaged 'JSON null' 'null'
+damaged 'an object without an id' '{}'
+damaged 'an item carrying another id' '{"id": "review-other", "kind": "review", "text": "x"}'
+damaged 'two items in one file' '{"id": "review-damaged", "kind": "review"}\n{"id": "review-damaged", "kind": "review"}'
+: > "$Q/review-damaged.json"
+rev=$("$SCAN" --queue | awk -F '\t' '$1 == "review-damaged" {print $2}')
+printf 'later bytes' > "$Q/review-damaged.json"
+out=$("$SCAN" --resolve review-damaged "$rev" 2>&1); status=$?
+check 'a damaged item that changed since it was shown is not resolved' "$status:$([ -e "$Q/review-damaged.json" ] && printf kept)" 1:kept
+rm -f "$Q/review-damaged.json"
+printf '{"id": "learn-other", "kind": "learn", "count": 7}' > "$Q/learn-damaged.json"
+rev=$("$SCAN" --queue | awk -F '\t' '$1 == "learn-damaged" {print $2}')
+check 'a learn file carrying another item resolves without a handled count' \
+  "$("$SCAN" --resolve learn-damaged "$rev" 2>&1):$([ -e "$FM_HOME/state/retro-resolved/learn-damaged" ] && printf recorded || printf none)" 'resolved learn-damaged:none'
+# A file that cannot be read is never shown as an empty queue or given a
+# revision, and cannot be resolved until it can be read.
+printf '{"id": "review-locked", "kind": "review"}' > "$Q/review-locked.json" && chmod 000 "$Q/review-locked.json"
+out=$("$SCAN" --queue 2> "$T/queue.err"); status=$?
+check 'an unreadable item is listed without a revision, and the listing fails' "$status:$(printf '%s\n' "$out" | awk -F '\t' '$1 == "review-locked" {print $2}')" '1:-'
+has 'the listing says why on stderr' "$(cat "$T/queue.err")" 'cannot be read'
+out=$("$SCAN" --resolve review-locked 1 2>&1); status=$?
+check 'it cannot be resolved while unreadable' "$status:$([ -e "$Q/review-locked.json" ] && printf kept)" 1:kept
+has 'the refusal says it cannot be read' "$out" 'cannot be read'
+chmod 644 "$Q/review-locked.json" && rm -f "$Q/review-locked.json"
+printf '{}' > "$Q/Not an id.json"
+out=$("$SCAN" --queue); status=$?
+check 'a file that is not named like a queue item is listed without a revision' "$status:$(printf '%s\n' "$out" | awk -F '\t' '$1 == "Not an id" {print $2}')" '0:-'
+rm -f "$Q/Not an id.json"
 
 # --- opted-in classifier ------------------------------------------------------------
 rm -rf "$Q" && : > "$FM_HOME/state/retro-scan.seen" && : > "$HOME/alter.log"

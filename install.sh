@@ -104,11 +104,31 @@ esac
 # the stop switches (FM_RETRO_SCAN=off, ALTER_ROOT=none) need no classifier: a
 # classifier that no longer exists must never block turning things off. Its
 # executable is checked only when the scan is wanted.
+# unrecordable <name> <value>: ALTER_ROOT and FM_RETRO_MODEL are recorded in the
+# env file in double quotes, and fm, fm update and the scan read that file back
+# through the shell, so a value holding $, `, " or \, or a control character,
+# would not come back as written: it is refused before anything is written.
+unrecordable() {
+  case $2 in
+    *[\$\`\"\\]*|*[[:cntrl:]]*)
+      printf 'install: %s must not contain $, `, ", \\ or a control character (it is recorded in double quotes and read back by the shell); nothing was changed\n' "$1" >&2; exit 2 ;;
+  esac
+}
+# unschedulable <what> <path>: launchd lists a job line by line, so a path with
+# a newline or another control character could never be confirmed current.
+unschedulable() {
+  case $2 in
+    *[[:cntrl:]]*)
+      printf 'install: the path of %s holds a control character (a newline or a tab), which the scheduled scan cannot carry; nothing was changed (FM_RETRO_SCAN=off needs no schedule)\n' "$1" >&2; exit 2 ;;
+  esac
+}
 if [ "$ROLLBACK" -eq 0 ]; then
   case $FM_RETRO_SCAN in
     on|off) ;;
     *) printf 'install: FM_RETRO_SCAN must be on or off, not %s; nothing was changed\n' "$FM_RETRO_SCAN" >&2; exit 2 ;;
   esac
+  unrecordable ALTER_ROOT "$ALTER_ROOT"
+  unrecordable FM_RETRO_MODEL "$FM_RETRO_MODEL"
   case $FM_RETRO_MODEL in
     off|claude) ;;
     /*) if [ "$FM_RETRO_SCAN" = on ] && [ "$ALTER_ROOT" != none ] && { [ ! -x "$FM_RETRO_MODEL" ] || [ ! -f "$FM_RETRO_MODEL" ]; }; then
@@ -119,6 +139,12 @@ if [ "$ROLLBACK" -eq 0 ]; then
 fi
 # launchd is used only on macOS; elsewhere this installer never wrote a job.
 retro_platform="${FM_RETRO_PLATFORM:-$(uname -s)}"
+if [ "$ROLLBACK" -eq 0 ] && [ "$retro_platform" = Darwin ] && [ "$FM_RETRO_SCAN" = on ] && [ "$ALTER_ROOT" != none ]; then
+  unschedulable 'this checkout' "$CONFIG_ROOT"
+  unschedulable 'the env file' "$ENV_FILE"
+  unschedulable 'the bin directory' "$BIN_DIR"
+  unschedulable 'the FirstMate home' "$FM_HOME"
+fi
 RETRO_LABEL=com.firstmate-config.retro-scan
 RETRO_PLIST="$HOME/Library/LaunchAgents/$RETRO_LABEL.plist"
 LAUNCHCTL="${FM_LAUNCHCTL:-launchctl}"
@@ -181,16 +207,21 @@ RETRO_PATH_ENV="$BIN_DIR:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 RETRO_LOG="$FM_HOME/state/retro-scan.log"
 # xml_escape <text>: the text as plist (XML) character data.
 xml_escape() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g' -e "s/'/\&apos;/g"; }
-# job_fields: stdin is a job definition as `launchctl print` shows it, either
-# as plist XML (values decoded) or as launchd's own `key = value` listing;
-# stdout is one "<field>=<value>" line per top-level field that decides what
-# runs: program=, arg= (in order), env:<NAME>=, stdout=, stderr=, interval=.
-# Keys inside other nested dictionaries or blocks are not top-level fields.
+# job_fields: stdin is a job definition as `launchctl print` shows it; stdout is
+# one "<field>=<value>" line per top-level field that decides what runs:
+# program=, arg= (in order), env:<NAME>=, stdout=, stderr=, interval=. The form
+# is chosen by the definition's first line - an XML declaration, doctype or
+# <plist> root, or launchd's `<name> = {` listing header - never by text
+# inside a value; anything else yields no fields, so the job is not current.
+# XML values are decoded; listing values keep their own spaces (only the
+# indentation before them is removed). Keys inside other nested dictionaries
+# or blocks are not top-level fields.
 job_fields() {
-  local def
+  local def head
   def=$(cat)
-  case $def in
-    *'<plist'*)
+  head=$(printf '%s\n' "$def" | sed -n '/[^[:space:]]/{s/^[[:space:]]*//;s/[[:space:]]*$//;p;q;}')
+  case $head in
+    '<?xml'*|'<!DOCTYPE plist'*|'<plist'*)
       printf '%s\n' "$def" | tr '<' '\n' | awk '
         function dec(s) { gsub(/&lt;/, "<", s); gsub(/&gt;/, ">", s); gsub(/&quot;/, "\"", s); gsub(/&apos;/, "\047", s); gsub(/&amp;/, "\\&", s); return s }
         /^dict>/ { depth++; if (pending) { inenv = 1; pending = 0 }; next }
@@ -210,22 +241,21 @@ job_fields() {
                      if (!inargs) { last = ""; envkey = "" }
                      next }
         /^integer>/ { if (last == "StartInterval") print "interval=" substr($0, 9); last = ""; next }' ;;
-    *)
+    *' = {')
       printf '%s\n' "$def" | awk '
-        function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s }
-        { line = trim($0) }
-        line ~ /= \{$/ { depth++
-                         block = ""
-                         if (depth == 2 && line == "arguments = {") block = "args"
-                         if (depth == 2 && line == "environment = {") block = "env"
-                         next }
-        line == "}" { if (depth == 2) block = ""; depth--; next }
+        { line = $0; sub(/^[ \t]+/, "", line); t = line; sub(/[ \t]+$/, "", t) }
+        t ~ / = \{$/ { depth++
+                       block = ""
+                       if (depth == 2 && t == "arguments = {") block = "args"
+                       if (depth == 2 && t == "environment = {") block = "env"
+                       next }
+        t == "}" { if (depth == 2) block = ""; depth--; next }
         depth == 2 && block == "args" { print "arg=" line; next }
         depth == 2 && block == "env" { i = index(line, " => "); if (i) print "env:" substr(line, 1, i - 1) "=" substr(line, i + 4); next }
         depth == 1 && line ~ /^program = / { print "program=" substr(line, 11); next }
         depth == 1 && line ~ /^stdout path = / { print "stdout=" substr(line, 15); next }
         depth == 1 && line ~ /^stderr path = / { print "stderr=" substr(line, 15); next }
-        depth == 1 && line ~ /^run interval = / { v = substr(line, 16); sub(/ seconds$/, "", v); print "interval=" v; next }' ;;
+        depth == 1 && t ~ /^run interval = / { v = substr(t, 16); sub(/ seconds$/, "", v); print "interval=" v; next }' ;;
   esac
 }
 # job_current: the definition launchd has loaded has exactly the values of the

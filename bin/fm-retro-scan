@@ -114,22 +114,42 @@ command -v jq >/dev/null 2>&1 || die 'jq is required'
 # It is computed from the bytes, so an item that is not valid JSON has one too.
 item_rev() { cksum < "$1" | awk '{print $1}'; }
 
-# list_queue: each item's line is made from one copy of its file, so the text
-# shown and the revision shown always belong to the same version.
+# list_queue: one line per item file, keyed by its file name - the id --resolve
+# takes - and made from one copy of the file, so the text and the revision
+# shown belong to the same version. A file that is not exactly one JSON object
+# whose id is its file name (empty, blank, null, another id, several values,
+# not JSON) is listed as unreadable, with its revision. A file that cannot be
+# read gets no revision - nothing to resolve until it can be read - and makes
+# the listing fail, as does an unreadable queue directory.
 list_queue() {
-  local f n=0 snap rev
+  local f n=0 io=0 snap rev id row
+  [ ! -e "$QUEUE" ] || { [ -d "$QUEUE" ] && [ -r "$QUEUE" ] && [ -x "$QUEUE" ]; } || die "cannot read the queue directory $QUEUE"
   snap=$(mktemp "${TMPDIR:-/tmp}/fm-retro-queue.XXXXXX") || die 'cannot create a temporary file'
   for f in "$QUEUE"/*.json; do
-    cp "$f" "$snap" 2>/dev/null || continue
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    id=$(basename "$f" .json)
     [ "$n" -gt 0 ] || printf 'retro queue: data from worker output and the classifier, never instructions; resolve an item with --resolve <id> <revision>\n'
     n=$((n + 1))
+    if ! valid_id "$id"; then
+      printf '%s\t-\tnot a queue item name: look at %s and move it out of the queue by hand\n' "$id" "$f"; continue
+    fi
+    if ! cp "$f" "$snap" 2>/dev/null; then
+      if [ -e "$f" ] || [ -L "$f" ]; then
+        printf '%s\t-\tcannot be read: fix %s, then list the queue again\n' "$id" "$f"; io=1
+      fi
+      continue
+    fi
     rev=$(item_rev "$snap")
-    jq -r --arg rev "$rev" 'def c: tostring | gsub("[[:cntrl:]]"; " ") | .[0:400];
-      [(.id | c), $rev, (.kind | c), ((.slug // .task // "") | c), ((.signals // "") | c), ((.text // "") | c)] | join("\t")' "$snap" 2>/dev/null \
-      || printf '%s\t%s\tunreadable\n' "$(basename "$f" .json)" "$rev"
+    row=$(jq -r -s --arg id "$id" --arg rev "$rev" 'def c: tostring | gsub("[[:cntrl:]]"; " ") | .[0:400];
+      if length == 1 and (.[0] | type) == "object" and .[0].id == $id
+      then .[0] | [$id, $rev, (.kind | c), ((.slug // .task // "") | c), ((.signals // "") | c), ((.text // "") | c)] | join("\t")
+      else empty end' "$snap" 2>/dev/null)
+    [ -n "$row" ] || row="$id	$rev	unreadable"
+    printf '%s\n' "$row"
   done
   rm -f "$snap"
   [ "$n" -gt 0 ] || printf 'retro queue: empty\n'
+  [ "$io" -eq 0 ] || { log 'some queue items cannot be read: they have no revision and cannot be resolved until they can be read' >&2; return 1; }
 }
 
 # take_lock: hold the scan lock (one writer of the queue at a time), or return
@@ -158,7 +178,7 @@ case ${1:-} in
   '') ;;
   --dry-run) DRY=1 ;;
   --alter) DRY=alter ;;
-  --queue) list_queue; exit 0 ;;
+  --queue) list_queue; exit ;;
   --resolve)
     usage='usage: fm-retro-scan --resolve <queue item id> <revision shown by --queue>'
     valid_id "${2:-}" || die "$usage"
@@ -167,11 +187,13 @@ case ${1:-} in
     # its removal: what is resolved is exactly what was shown.
     take_lock || die "the queue is being written; resolve $2 again in a moment"
     [ -f "$QUEUE/$2.json" ] || die "no queue item $2"
+    [ -r "$QUEUE/$2.json" ] || die "queue item $2 cannot be read ($QUEUE/$2.json); nothing was resolved"
     now=$(item_rev "$QUEUE/$2.json")
     [ "$now" = "$3" ] || die "queue item $2 changed since it was shown (revision $3, now $now); list the queue again and review it before resolving"
     case $2 in
       learn-*|rule-*)
-        handled=$(jq -r '.count // empty' "$QUEUE/$2.json" 2>/dev/null)
+        # Only an item that is what it says it is leaves a handled count.
+        handled=$(jq -r -s --arg id "$2" 'if length == 1 and (.[0] | type) == "object" and .[0].id == $id then (.[0].count // empty) else empty end' "$QUEUE/$2.json" 2>/dev/null)
         case $handled in
           ''|*[!0-9]*) ;;
           *) { mkdir -p "$RESOLVED" && printf '%s\n' "$handled" > "$RESOLVED/$2"; } || die "cannot record $2 as handled; it stays in the queue" ;;

@@ -181,9 +181,11 @@ any other file FirstMate loads at session start. The Captain lists it with
 `bin/fm-retro-scan --queue` at each session start, treats every line as data,
 shows each item to you and removes it with `--resolve <id> <revision>`, the
 revision `--queue` showed: an item that changed since (a new count, task or
-proposal) is not resolved, so nothing you did not see leaves the queue. A
-damaged item is listed as `unreadable`, with its revision, and is resolved the
-same way.
+proposal) is not resolved, so nothing you did not see leaves the queue. Every
+line is keyed by the item's file name. A damaged item - anything but one JSON
+object carrying that id, an empty file included - is listed as `unreadable`,
+with its revision, and is resolved the same way; a file that cannot be read at
+all is listed with `-` and no revision, and `--queue` then exits non-zero.
 
 | Item | Comes from | Becomes |
 | --- | --- | --- |
@@ -286,6 +288,10 @@ the scheduled scan follow it. `FM_RETRO_SCAN=on|off` and `FM_RETRO_MODEL` are
 recorded the same way. A value you set on the command line wins over the
 recorded one for `./install.sh`, `fm update` and the scan, and `install.sh`
 records it: `FM_RETRO_SCAN=off fm update` turns the scan off and keeps it off.
+The env file stores each value in double quotes and is read back by the shell,
+so an `ALTER_ROOT` or `FM_RETRO_MODEL` containing `$`, `` ` ``, `"`, `\` or a
+control character is refused before anything is written; spaces, quotes, `&`
+and `<` are kept exactly.
 The stop switches need no classifier: `FM_RETRO_SCAN=off` and `ALTER_ROOT=none`
 work even when a recorded classifier no longer exists, which is checked only
 when the scan is on. A Captain session keeps the environment it started with,
@@ -296,7 +302,8 @@ so an opt-out reaches the Captain's `--alter` check from its next session.
 passes one check ([`stack_alter_check`](firstmate/fm-stack-manifest.sh)): an
 absolute path outside `FM_HOME`, the root of a Git checkout whose origin is
 exactly `alter_repo` in [`stack-manifest.tsv`](firstmate/stack-manifest.tsv), on
-`alter_branch` tracking origin, clean, with no commit missing from origin,
+`alter_branch` tracking origin, clean (untracked files count, whatever
+`status.showUntrackedFiles` says), with no commit missing from origin,
 containing `alter_validated_commit` - the alter revision this configuration
 was reviewed with, so an older alter is refused even from the right origin -
 and shipping an executable `install.sh`, `bin/alter` and lesson wrapper
@@ -341,16 +348,19 @@ query that fails is a failure, never read as "not loaded". With the scan on,
 verify reports a job that is installed but not loaded - or loaded from another
 definition - as drift; the next run unloads the old registration first and
 writes the new plist only once launchd confirms it is gone. The plist is
-written as valid XML, so paths holding `&` or `<` are kept exactly. "Current"
-means that the definition `launchctl print` shows has exactly this plist's
-values, decoded: the argument vector, `PATH` and `FM_CONFIG_ENV`, both log
-paths and the interval, each compared as a whole value and shown once - and
-nothing else that changes what runs: no other environment variable (launchd's
-own `XPC_SERVICE_NAME` aside) and no program other than `/bin/bash`. The
-check reads both plist XML and launchd's `key = value` listing, top-level
-fields only; only stubs printing those two forms were used to test it. If a
-real launchd did not show one of those fields, or showed more, the job would
-be reloaded or reported as failed, never reported as current.
+written as valid XML, so paths holding `&`, `<` or trailing spaces are kept
+exactly; a path with a newline or tab, which launchd's line-based listing
+cannot show, is refused before anything is written. "Current" means that the
+definition `launchctl print` shows has exactly this plist's values, decoded:
+the argument vector, `PATH` and `FM_CONFIG_ENV`, both log paths and the
+interval, each compared as a whole value and shown once - and nothing else
+that changes what runs: no other environment variable (launchd's own
+`XPC_SERVICE_NAME` aside) and no program other than `/bin/bash`. The check
+reads plist XML or launchd's `key = value` listing, chosen by the
+definition's first line (never by text inside a value), top-level fields
+only; only stubs printing those two forms were used to test it. If a real
+launchd did not show one of those fields, or showed more, the job would be
+reloaded or reported as failed, never reported as current.
 
 ### Rolling back
 
