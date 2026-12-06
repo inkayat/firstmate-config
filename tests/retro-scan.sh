@@ -185,15 +185,37 @@ out=$("$SCAN" --queue); status=$?
 check 'a file name with control characters is shown as one line of data' \
   "$status:$(printf '%s\n' "$out" | grep -c 'not a queue item name'):$(printf '%s\n' "$out" | awk -F '\t' '$3 ~ /^not a queue item name/ {print $1 "|" $2}')" '0:1:bad name x|-'
 rm -f "$Q/bad"$'\n'"name"$'\t'"x.json"
+# The id is the whole file-name stem: a valid id followed by a newline is not
+# that id, so it gets no revision.
+printf '{"id": "review-trail", "kind": "review"}' > "$Q/review-trail"$'\n'".json"
+out=$("$SCAN" --queue)
+check 'a name that is a valid id plus a newline is not taken for that id' \
+  "$(printf '%s\n' "$out" | awk -F '\t' '$1 ~ /^review-trail/ {print $1 "|" $2}')" 'review-trail |-'
+rm -f "$Q/review-trail"$'\n'".json"
 # Only a queue that is certainly absent is empty; one that cannot be reached
-# because a directory above it cannot be searched is an I/O failure.
+# is an I/O failure, named for what is in the way, in --queue and --resolve.
 printf '{"id": "review-two", "kind": "review"}' > "$Q/review-two.json"
+rev=$("$SCAN" --queue | awk -F '\t' '$1 == "review-two" {print $2}')
 chmod 600 "$FM_HOME/state"
 out=$("$SCAN" --queue 2> "$T/queue.err"); status=$?
+resolve_out=$("$SCAN" --resolve review-two "$rev" 2>&1); resolve_status=$?
 chmod 755 "$FM_HOME/state"
 check 'a queue below a directory that cannot be searched fails instead of looking empty' "$status:$(printf '%s\n' "$out" | grep -c 'retro queue: empty')" 1:0
-has 'it says the queue cannot be reached' "$(cat "$T/queue.err")" 'cannot reach the queue directory'
-check 'once reachable, the item is listed' "$("$SCAN" --queue | awk -F '\t' '$1 == "review-two" {print $3}')" review
+has 'it says which directory cannot be searched' "$(cat "$T/queue.err")" "cannot reach the queue directory $Q: $FM_HOME/state cannot be searched"
+check 'resolve there refuses, naming the cause, not a busy queue' "$resolve_status:$(printf '%s' "$resolve_out" | grep -c 'cannot be searched; nothing was resolved'):$(printf '%s' "$resolve_out" | grep -c 'being written')" 1:1:0
+check 'once reachable, the item is still listed' "$("$SCAN" --queue | awk -F '\t' '$1 == "review-two" {print $3}')" review
+chmod 555 "$FM_HOME/state"
+resolve_out=$("$SCAN" --resolve review-two "$rev" 2>&1); resolve_status=$?
+chmod 755 "$FM_HOME/state"
+check 'resolve where the lock cannot be created refuses, naming the cause' \
+  "$resolve_status:$(printf '%s' "$resolve_out" | grep -c 'cannot create the scan lock'):$(printf '%s' "$resolve_out" | grep -c 'being written'):$([ -e "$Q/review-two.json" ] && printf kept)" 1:1:0:kept
+mv "$FM_HOME/state" "$FM_HOME/state.away" && ln -s "$T/nowhere" "$FM_HOME/state"
+out=$("$SCAN" --queue 2>&1); status=$?
+check 'a state that is a link to nothing fails, said as such' "$status:$(printf '%s' "$out" | grep -c 'is a link to nothing')" 1:1
+rm -f "$FM_HOME/state" && printf 'x\n' > "$FM_HOME/state"
+out=$("$SCAN" --queue 2>&1); status=$?
+check 'a state that is a file fails, said as such' "$status:$(printf '%s' "$out" | grep -c 'is not a directory')" 1:1
+rm -f "$FM_HOME/state" && mv "$FM_HOME/state.away" "$FM_HOME/state"
 rm -f "$Q/review-two.json"
 mv "$Q" "$Q.away"
 out=$("$SCAN" --queue); status=$?

@@ -67,7 +67,9 @@ printf '#!/bin/sh\nexit 1\n' > "$T/stubs/treehouse"
 printf '#!/bin/sh\nexit 1\n' > "$T/stubs/claude"
 # launchctl: print answers from the state file, showing the definition the job
 # was loaded from - as plist XML, or, while $LAUNCHCTL_LISTING exists, in
-# launchd's own `key = value` listing - and fails outright while
+# launchd's own `key = value` listing, with inherited and default environment
+# blocks this installer never writes (one entry each ends like a block
+# opener) - and fails outright while
 # $LAUNCHCTL_QUERY_FAIL exists; bootstrap loads the plist's label unless
 # $LAUNCHCTL_FAIL exists; bootout unloads it unless $LAUNCHCTL_STUCK exists (an
 # unload that silently fails).
@@ -90,8 +92,8 @@ case ${1:-} in
       END { print name " = {"; print "\tactive count = 0"; print "\ttype = LaunchAgent"
             print "\tprogram = " (prog != "" ? prog : args[1]); print "\targuments = {"; for (i = 1; i <= na; i++) print "\t\t" args[i]; print "\t}"
             print "\tstdout path = " so; print "\tstderr path = " se
-            print "\tinherited environment = {"; print "\t\tFM_CONFIG_ENV => /inherited/env"; print "\t\tBASH_ENV => /inherited/bashrc"; print "\t}"
-            print "\tdefault environment = {"; print "\t\tPATH => /usr/bin:/bin:/usr/sbin:/sbin"; print "\t}"
+            print "\tinherited environment = {"; print "\t\tFM_CONFIG_ENV => /inherited/env"; print "\t\tBASH_ENV => /inherited/bashrc"; print "\t\tNOTES => Project notes = {"; print "\t}"
+            print "\tdefault environment = {"; print "\t\tPATH => /usr/bin:/bin:/usr/sbin:/sbin"; print "\t\tMOTD => a = {"; print "\t}"
             print "\tenvironment = {"; for (i = 1; i <= ne; i++) print "\t\t" env[i]; print "\t\tXPC_SERVICE_NAME => label"; print "\t}"
             print "\trun interval = " iv " seconds"; print "}" }' ;;
   bootstrap)

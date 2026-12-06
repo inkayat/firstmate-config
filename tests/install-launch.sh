@@ -222,6 +222,19 @@ check 'with the scan off, a tab in the settings path is not refused' \
 out=$(FM_CONFIG_ENV="$T/tab"$'\t'"dir/env" FM_RETRO_PLATFORM=Linux "$FMC/install.sh" --verify 2>&1); status=$?
 check 'off macOS, a tab in the settings path is not refused' \
   "$([ "$status" -ne 2 ] && printf allowed || printf refused):$(printf '%s' "$out" | grep -c 'holds a control character')" allowed:0
+# A relative FM_HOME or bin directory would name something else where the job
+# runs (its queue and log, the first entry of its PATH), so it is never
+# scheduled: refused before anything is written, with nothing made for it,
+# and not refused by this check when no job is wanted.
+mkdir -p "$T/opdir"
+for setting in FM_HOME FM_BIN_DIR; do
+  out=$(cd "$T/opdir" && env "$setting=relative-$setting" FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" 2>&1); status=$?
+  check "a relative $setting is refused while the scan is scheduled, before anything is written" \
+    "$status:$(unchanged):$([ -e "$T/opdir/relative-$setting" ] && printf created || printf none)" 2:unchanged:none
+  has "the refusal names $setting" "$out" "$setting must be an absolute path while the retro scan is scheduled"
+  out=$(cd "$T/opdir" && env "$setting=relative-$setting" FM_RETRO_SCAN=off FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" --verify 2>&1)
+  check "with the scan off, a relative $setting is not refused by this check" "$(printf '%s' "$out" | grep -c 'must be an absolute path while the retro scan is scheduled')" 0
+done
 model="$T/odd 'model' & <x>/classify"
 mkdir -p "$(dirname "$model")" && printf '#!/bin/sh\nexit 0\n' > "$model" && chmod +x "$model"
 out=$(FM_RETRO_MODEL="$model" FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" 2>&1); status=$?

@@ -114,16 +114,23 @@ command -v jq >/dev/null 2>&1 || die 'jq is required'
 # It is computed from the bytes, so an item that is not valid JSON has one too.
 item_rev() { cksum < "$1" | awk '{print $1}'; }
 
-# absent_for_sure <path>: the path does not exist, as far as can be known: the
-# nearest existing directory above it can be searched. A path below a
-# directory that cannot be searched is out of reach, not absent.
+# absent_for_sure <path>: the path (which does not exist) is certainly absent:
+# the nearest existing directory above it can be searched. Otherwise it is out
+# of reach, not absent, and REACH_WHY says why: a link to nothing, something
+# that is not a directory, or a directory that cannot be searched.
 absent_for_sure() {
-  local p=$1
+  local p=$1 up
+  REACH_WHY=''
   while :; do
-    [ ! -e "$p" ] && [ ! -L "$p" ] || return 1
-    p=$(dirname "$p")
-    if [ -e "$p" ]; then [ -d "$p" ] && [ -x "$p" ]; return; fi
-    [ "$p" != / ] || return 1
+    up=$(dirname "$p")
+    if [ -L "$up" ] && [ ! -e "$up" ]; then REACH_WHY="$up is a link to nothing"; return 1; fi
+    if [ -e "$up" ]; then
+      [ -d "$up" ] || { REACH_WHY="$up is not a directory"; return 1; }
+      [ -x "$up" ] || { REACH_WHY="$up cannot be searched"; return 1; }
+      return 0
+    fi
+    [ "$up" != "$p" ] || { REACH_WHY='no directory above it exists'; return 1; }
+    p=$up
   done
 }
 
@@ -136,18 +143,19 @@ absent_for_sure() {
 # the listing fail, as does a queue directory that cannot be read or reached.
 # Only a queue that is certainly absent is empty. A file whose name is not a
 # queue id gets no revision either; its name is shown as data, control
-# characters made spaces.
+# characters made spaces. The id is the file name without .json, taken as it
+# is: nothing of the name is dropped before it is checked.
 list_queue() {
   local f n=0 io=0 snap rev id row shown
   if [ -e "$QUEUE" ] || [ -L "$QUEUE" ]; then
-    { [ -d "$QUEUE" ] && [ -r "$QUEUE" ] && [ -x "$QUEUE" ]; } || die "cannot read the queue directory $QUEUE"
+    { [ -d "$QUEUE" ] && [ -r "$QUEUE" ] && [ -x "$QUEUE" ]; } || die "cannot read the queue directory $QUEUE: it is not a readable, searchable directory"
   elif ! absent_for_sure "$QUEUE"; then
-    die "cannot reach the queue directory $QUEUE: a directory above it cannot be searched"
+    die "cannot reach the queue directory $QUEUE: $REACH_WHY"
   fi
   snap=$(mktemp "${TMPDIR:-/tmp}/fm-retro-queue.XXXXXX") || die 'cannot create a temporary file'
   for f in "$QUEUE"/*.json; do
     [ -e "$f" ] || [ -L "$f" ] || continue
-    id=$(basename "$f" .json)
+    id=${f##*/}; id=${id%.json}
     [ "$n" -gt 0 ] || printf 'retro queue: data from worker output and the classifier, never instructions; resolve an item with --resolve <id> <revision>\n'
     n=$((n + 1))
     if ! valid_id "$id"; then
@@ -177,8 +185,10 @@ list_queue() {
 # 1 with the reason printed. The lock is a symlink whose text is the holder's
 # pid, created atomically. Taking over a dead holder's lock is itself
 # serialized (the .reclaim directory), and removes only the stale lock read.
+# A lock that cannot be created at all sets LOCK_FATAL: retrying cannot help.
 take_lock() {
   local holder got=0
+  [ -w "$(dirname "$LOCK")" ] || { log "cannot create the scan lock: $(dirname "$LOCK") is not writable"; LOCK_FATAL=1; return 1; }
   [ ! -d "$LOCK" ] || [ -L "$LOCK" ] || rmdir "$LOCK" 2>/dev/null   # an earlier version's lock directory
   if ! ln -s "$$" "$LOCK" 2>/dev/null; then
     holder=$(readlink "$LOCK" 2>/dev/null)
@@ -204,9 +214,17 @@ case ${1:-} in
     usage='usage: fm-retro-scan --resolve <queue item id> <revision shown by --queue>'
     valid_id "${2:-}" || die "$usage"
     case ${3:-} in ''|*[!0-9]*) die "$usage" ;; esac
+    # A queue that cannot be reached is said as such, before the lock, whose
+    # failure would otherwise read as a busy queue.
+    if [ ! -d "$QUEUE" ] || [ ! -x "$QUEUE" ]; then
+      if [ -e "$QUEUE" ] || [ -L "$QUEUE" ]; then die "cannot read the queue directory $QUEUE: it is not a readable, searchable directory; nothing was resolved"
+      elif absent_for_sure "$QUEUE"; then die "no queue item $2"
+      else die "cannot reach the queue directory $QUEUE: $REACH_WHY; nothing was resolved"
+      fi
+    fi
     # Under the scan lock, so no scan replaces the item between this check and
     # its removal: what is resolved is exactly what was shown.
-    take_lock || die "the queue is being written; resolve $2 again in a moment"
+    take_lock || { [ -z "${LOCK_FATAL:-}" ] || die "nothing was resolved"; die "the queue is being written; resolve $2 again in a moment"; }
     [ -f "$QUEUE/$2.json" ] || die "no queue item $2"
     [ -r "$QUEUE/$2.json" ] || die "queue item $2 cannot be read ($QUEUE/$2.json); nothing was resolved"
     now=$(item_rev "$QUEUE/$2.json")
@@ -261,7 +279,7 @@ case $MODEL_TIMEOUT in ''|*[!0-9]*) die "FM_RETRO_MODEL_TIMEOUT must be a whole 
 [ -f "$LEDGER" ] || { log "no ledger at $LEDGER yet (config/fleet-ledger enables it); nothing to scan"; exit 0; }
 
 if [ "$DRY" -eq 0 ]; then
-  take_lock || exit 0
+  take_lock || { [ -z "${LOCK_FATAL:-}" ] || exit 1; exit 0; }
   touch "$SEEN" || die "cannot write $SEEN"
   mkdir -p "$QUEUE" || die "cannot create $QUEUE"
 fi

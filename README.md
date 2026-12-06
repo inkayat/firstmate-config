@@ -295,11 +295,14 @@ records it: `FM_RETRO_SCAN=off fm update` turns the scan off and keeps it off.
 The env file stores each value in double quotes and is read back by the shell,
 so `./install.sh` refuses an `ALTER_ROOT` or `FM_RETRO_MODEL` containing `$`,
 `` ` ``, `"`, `\` or a control character before it writes anything; spaces,
-quotes, `&` and `<` are kept exactly. Under `fm update` the same refusal comes
-from the installer it runs, after the repositories have moved, so that run ends
-as a partial update (see [Updating](#updating)). A relative `FM_CONFIG_ENV` names
-a file in the directory `./install.sh` runs from and is used as that absolute
-path, also in the scheduled job.
+quotes, `&` and `<` are kept exactly. Under `fm update` the same check runs in
+the installer it calls during reconcile, after any fast-forwards, so a refusal
+there can leave a partial update (see [Updating](#updating)). A relative
+`FM_CONFIG_ENV` names a file in the directory `./install.sh` runs from and is
+used as that absolute path, also in the scheduled job. While the scan is
+scheduled, `FM_HOME` and `FM_BIN_DIR` must be absolute (the job runs from
+another directory, where a relative one names something else); `./install.sh`
+refuses a relative one before it writes anything.
 The stop switches need no classifier: `FM_RETRO_SCAN=off` and `ALTER_ROOT=none`
 work even when a recorded classifier no longer exists, which is checked only
 when the scan is on. A Captain session keeps the environment it started with,
@@ -359,7 +362,7 @@ writes the new plist only once launchd confirms it is gone. The plist is
 written as valid XML, so paths holding `&`, `<` or trailing spaces are kept
 exactly; a path with a newline or tab, which launchd's line-based listing
 cannot show, is refused by `./install.sh` before it writes anything (under `fm
-update`, after the repositories moved, as above). "Current" means that the
+update`, during reconcile after any fast-forwards, as above). "Current" means that the
 definition `launchctl print` shows has exactly this plist's values, decoded:
 the argument vector, `PATH` and `FM_CONFIG_ENV`, both log paths and the
 interval, each compared as a whole value and shown once - and nothing else

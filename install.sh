@@ -126,6 +126,15 @@ unschedulable() {
       printf 'install: the path of %s holds a control character (a newline or a tab), which the scheduled scan cannot carry; nothing was changed (FM_RETRO_SCAN=off needs no schedule)\n' "$1" >&2; exit 2 ;;
   esac
 }
+# unanchored <setting> <path>: the scheduled job runs from another directory,
+# where a relative FM_HOME (the queue and log it uses) or bin directory (first
+# in its PATH) names something else, so neither is scheduled relative.
+unanchored() {
+  case $2 in
+    /*) ;;
+    *) printf 'install: %s must be an absolute path while the retro scan is scheduled (the job runs from another directory, where %s names something else); nothing was changed (FM_RETRO_SCAN=off needs no schedule)\n' "$1" "$2" >&2; exit 2 ;;
+  esac
+}
 if [ "$ROLLBACK" -eq 0 ]; then
   case $FM_RETRO_SCAN in
     on|off) ;;
@@ -148,6 +157,8 @@ if [ "$ROLLBACK" -eq 0 ] && [ "$retro_platform" = Darwin ] && [ "$FM_RETRO_SCAN"
   unschedulable 'the env file' "$ENV_FILE"
   unschedulable 'the bin directory' "$BIN_DIR"
   unschedulable 'the FirstMate home' "$FM_HOME"
+  unanchored FM_HOME "$FM_HOME"
+  unanchored FM_BIN_DIR "$BIN_DIR"
 fi
 RETRO_LABEL=com.firstmate-config.retro-scan
 RETRO_PLIST="$HOME/Library/LaunchAgents/$RETRO_LABEL.plist"
@@ -248,16 +259,21 @@ job_fields() {
     *' = {')
       printf '%s\n' "$def" | awk '
         { line = $0; sub(/^[ \t]+/, "", line); t = line; sub(/[ \t]+$/, "", t) }
-        # Inside the arguments and environment blocks every line but the
-        # closing brace is a value, even one that ends like a block opener.
-        !(depth == 2 && block != "") && t ~ / = \{$/ { depth++
+        # Inside the arguments block every line but the closing brace is a
+        # value. So is every `NAME => value` line in a nested block - the
+        # environment this job sets, and any it inherits or defaults to - even
+        # one that ends like a block opener; only the environment block of the
+        # job itself is read.
+        depth >= 2 && block != "args" && t != "}" && index(line, " => ") {
+          if (depth == 2 && block == "env") { i = index(line, " => "); print "env:" substr(line, 1, i - 1) "=" substr(line, i + 4) }
+          next }
+        !(depth == 2 && block == "args") && t ~ / = \{$/ { depth++
                        block = ""
                        if (depth == 2 && t == "arguments = {") block = "args"
                        if (depth == 2 && t == "environment = {") block = "env"
                        next }
         t == "}" { if (depth == 2) block = ""; depth--; next }
         depth == 2 && block == "args" { print "arg=" line; next }
-        depth == 2 && block == "env" { i = index(line, " => "); if (i) print "env:" substr(line, 1, i - 1) "=" substr(line, i + 4); next }
         depth == 1 && line ~ /^program = / { print "program=" substr(line, 11); next }
         depth == 1 && line ~ /^stdout path = / { print "stdout=" substr(line, 15); next }
         depth == 1 && line ~ /^stderr path = / { print "stderr=" substr(line, 15); next }
