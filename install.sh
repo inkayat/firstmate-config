@@ -12,7 +12,9 @@
 #   3. creates the machine-local operational home
 #   4. writes ~/.config/firstmate-config/env, the machine-local resolution
 #   5. seeds the selected runtime backend only when config/backend has no pin
-#   6. links the dispatch profile and seeds the captain file
+#   6. links the dispatch profile and seeds the captain file; turns on
+#      FirstMate's fleet ledger and schedules bin/fm-retro-scan (launchd on
+#      macOS; FM_RETRO_SCAN=off opts out)
 #   7. clones the alter worker agent if missing (ALTER_ROOT=none opts out),
 #      reconciles it through alter's own install.sh, and
 #      removes retired links this repository used to own (role agents, shared
@@ -357,6 +359,62 @@ elif would 'seed data/captain.md from the template'; then
     changedf 'seeded data/captain.md'
   else
     failf "cannot write $captain"
+  fi
+fi
+
+# --- 6b. fleet ledger and the retro scan -------------------------------------
+step '6b. fleet ledger and retro scan'
+# FirstMate's opt-in ledger is the data bin/fm-retro-scan learns from; the scan
+# itself runs on a schedule, outside any Captain turn.
+ledger_flag="$FM_HOME/config/fleet-ledger"
+if [ -e "$ledger_flag" ]; then
+  ok 'fleet ledger is on (config/fleet-ledger)'
+elif would 'turn on the fleet ledger (config/fleet-ledger)'; then
+  if : > "$ledger_flag"; then changedf 'turned on the fleet ledger (config/fleet-ledger)'; else failf "cannot write $ledger_flag"; fi
+fi
+RETRO_LABEL=com.firstmate-config.retro-scan
+LAUNCHCTL="${FM_LAUNCHCTL:-launchctl}"
+retro_platform="${FM_RETRO_PLATFORM:-$(uname -s)}"
+if [ "${FM_RETRO_SCAN:-on}" = off ]; then
+  ok 'retro scan schedule disabled on this machine (FM_RETRO_SCAN=off)'
+elif [ "$retro_platform" != Darwin ]; then
+  warn "no launchd here: schedule $CONFIG_ROOT/bin/fm-retro-scan every few hours (cron or a systemd timer)"
+else
+  plist="$HOME/Library/LaunchAgents/$RETRO_LABEL.plist"
+  plist_body=$(cat <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Written by firstmate-config/install.sh: bin/fm-retro-scan every three hours. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$RETRO_LABEL</string>
+  <key>ProgramArguments</key>
+  <array><string>/bin/bash</string><string>$CONFIG_ROOT/bin/fm-retro-scan</string></array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key><string>$BIN_DIR:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <key>FM_CONFIG_ENV</key><string>$ENV_FILE</string>
+  </dict>
+  <key>StartInterval</key><integer>10800</integer>
+  <key>StandardOutPath</key><string>$FM_HOME/state/retro-scan.log</string>
+  <key>StandardErrorPath</key><string>$FM_HOME/state/retro-scan.log</string>
+</dict>
+</plist>
+EOF
+  )
+  if [ -f "$plist" ] && [ "$(cat "$plist")" = "$plist_body" ]; then
+    ok "launchd job $RETRO_LABEL"
+  elif would "write and load the launchd job $plist"; then
+    if mkdir -p "$(dirname "$plist")" && printf '%s\n' "$plist_body" > "$plist"; then
+      "$LAUNCHCTL" bootout "gui/$(id -u)/$RETRO_LABEL" >/dev/null 2>&1 || true
+      if "$LAUNCHCTL" bootstrap "gui/$(id -u)" "$plist" >/dev/null 2>&1; then
+        changedf "loaded launchd job $RETRO_LABEL (every 3 hours)"
+      else
+        failf "wrote $plist but launchctl could not load it"
+      fi
+    else
+      failf "cannot write $plist"
+    fi
   fi
 fi
 

@@ -47,5 +47,6 @@ jobs:
           check /bin/bash tests/install-launch.sh
           check /bin/bash tests/update.sh
           check /bin/bash tests/standalone-contract.sh
+          check /bin/bash tests/retro-scan.sh
 
           exit "$status"

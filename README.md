@@ -156,18 +156,30 @@ default, in FirstMate's own [schema](https://github.com/kunchenguid/firstmate/bl
 The Captain template ([`captain.md`](firstmate/captain.md), seeded into
 `$FM_HOME/data/captain.md`) adds three things to stock FirstMate: every brief
 points the crewmate at alter's skill, IMPLEMENT-SUBSTANTIVE and CRITICAL work
-gets one cross-family review before ship, and a closing retro routes lessons.
+gets one cross-family review before ship, and the Captain acts on what the
+retro scan (below) learns.
 
 ### Self-improvement
 
-Two loops, one tool. When a task closes, the Captain asks whether anything cost
-time or quality. Worker-craft lessons go to alter (`alter lesson note`), which
-counts instances across machines as GitHub issues and turns a repeated pattern
-into a rule with a guarding eval, auto-merged when it only adds or sharpens.
-Captain-side lessons (routing, briefing) use the same counter against this
-repository (`--repo inkayat/firstmate-config`) and become a PR to
-`crew-dispatch.json` or `captain.md` that a human merges. Machine and project
-facts go to FirstMate's own `data/learnings.md`.
+Each machine learns from its own fleet. `install.sh` turns on FirstMate's fleet
+ledger (`config/fleet-ledger`) and, on macOS, loads a launchd job that runs
+[`bin/fm-retro-scan`](bin/fm-retro-scan) every three hours, outside any Captain
+turn (`FM_RETRO_SCAN=off` opts out; elsewhere schedule it with cron or a
+systemd timer). The scan reads finished tasks, keeps those with an objective
+cost signal (failed, blocked, repeated escalation, change-direction, a ship task
+cleaned up without a merge, slower than `FM_RETRO_SLOW_HOURS`, or a crewmate's
+`lesson:` line) and asks one headless model call (`FM_RETRO_MODEL_CMD`, default
+`claude -p`) where the lesson belongs:
+
+| Lesson | Recorded as | Becomes |
+| --- | --- | --- |
+| worker craft | an alter observation (GitHub issue, shared) | an alter rule with an eval, auto-merged |
+| Captain routing, briefing, supervision | a local observation (`local/captain`) | a line under "Learned on this machine" in `data/captain.md` |
+| machine or project fact | a line in `data/learnings.md` | context at the next session start |
+
+Thresholds that need a learn task appear under "Pending learn tasks" in
+`data/captain.md`, which FirstMate prints in every session-start digest. Without
+a model command, the candidates are listed there for the Captain instead.
 
 ### Coming from the workflow-engine layout
 

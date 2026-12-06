@@ -38,6 +38,21 @@ has 'captain file seeded with the alter worker pointer' "$(cat "$FMHOME/data/cap
 lacks 'captain file no longer names the retired policy layer' "$(cat "$FMHOME/data/captain.md")" 'primary-policy.md'
 check 'install never drives herdr (no root Herdr installer)' "$(cat "$HERDR_LOG" 2>/dev/null)" ''
 
+check 'fresh install turns on the fleet ledger' "$([ -e "$FMHOME/config/fleet-ledger" ] && printf on)" on
+
+# --- retro scan schedule (launchd stubbed) -------------------------------------------
+FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" > "$T/darwin.out" 2>&1; status=$?
+check 'darwin install succeeds' "$status" 0
+plist="$HOME/Library/LaunchAgents/com.firstmate-config.retro-scan.plist"
+has 'the launchd job runs the scan from this checkout' "$(cat "$plist")" "<string>$FMC/bin/fm-retro-scan</string>"
+has 'launchd loads the job' "$(cat "$LAUNCHCTL_LOG")" "bootstrap gui/$(id -u) $plist"
+: > "$LAUNCHCTL_LOG"
+check 'a second darwin install changes nothing' "$(FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" 2>&1 | tail -1)" 'install: 0 change(s), 0 failure(s)'
+check 'an unchanged job is not reloaded' "$(cat "$LAUNCHCTL_LOG")" ''
+check 'darwin verify is clean' "$(FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" --verify 2>&1 | tail -1)" 'verify: 0 drift item(s), 0 failure(s)'
+has 'FM_RETRO_SCAN=off opts out' "$(FM_RETRO_SCAN=off FM_RETRO_PLATFORM=Darwin "$FMC/install.sh" 2>&1)" 'retro scan schedule disabled'
+has 'elsewhere the scan schedule is left to the user' "$(FM_RETRO_PLATFORM=Linux "$FMC/install.sh" 2>&1)" 'no launchd here'
+
 # --- removed personal additions ----------------------------------------------
 for gone in "$HOME/.local/bin/ponytail-update" "$HOME/.agents/commands/bots.md" "$HOME/.agents/skills/bot-builder" "$HOME/.agents/commands/tlw.md" "$HOME/.pi/agent/prompts/tlw.md"; do
   check "not installed: ${gone#"$HOME"/}" "$([ -e "$gone" ] || [ -L "$gone" ] && printf present || printf absent)" absent

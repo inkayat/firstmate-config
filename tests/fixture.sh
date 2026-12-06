@@ -15,7 +15,7 @@ T=$(cd "$T" && pwd -P)
 trap 'rm -rf -- "$T"' EXIT
 
 export HOME="$T/home" TMPDIR="$T/tmp" XDG_CONFIG_HOME="$T/home/.config"
-unset XDG_DATA_HOME ALTER_ROOT FIRSTMATE_ROOT FIRSTMATE_ORIGIN FM_HOME FM_BACKEND FM_CONFIG_ENV FM_CONFIG_ROOT \
+unset XDG_DATA_HOME FM_RETRO_SCAN FM_RETRO_PLATFORM FM_RETRO_MODEL_CMD ALTER_ROOT FIRSTMATE_ROOT FIRSTMATE_ORIGIN FM_HOME FM_BACKEND FM_CONFIG_ENV FM_CONFIG_ROOT \
   FM_SKILLS_ROOT FM_COMMANDS_ROOT FM_OMP_AGENTS_ROOT FM_SKILL_CACHE FM_BIN_DIR FM_PI_BIN FM_OMP_BIN \
   FM_PI_EXTENSIONS FM_FORK_ORIGIN_CWD FM_FORK_ORIGIN_IS_PROJECT PI_CODING_AGENT_DIR \
   FM_ROOT_OVERRIDE FM_DATA_OVERRIDE FM_STATE_OVERRIDE FM_CONFIG_OVERRIDE \
@@ -24,6 +24,7 @@ export GIT_ALLOW_PROTOCOL=file GIT_CEILING_DIRECTORIES="$T"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0
 export GIT_AUTHOR_NAME=Fixture GIT_AUTHOR_EMAIL=fixture@example.invalid
 export GIT_COMMITTER_NAME=Fixture GIT_COMMITTER_EMAIL=fixture@example.invalid
+export FM_LAUNCHCTL="$T/stubs/launchctl" LAUNCHCTL_LOG="$T/launchctl.log"
 export HARNESS_LOG="$T/harness.log" HERDR_LOG="$T/herdr.log" HC_LOG="$T/hc.log"
 mkdir -p "$HOME" "$TMPDIR" "$T/stubs" "$T/remotes"
 
@@ -60,6 +61,7 @@ printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "$HERDR_LOG"\n' > "$T/stubs/herdr"
 printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "$HC_LOG"\n' > "$T/stubs/hc"
 printf '#!/bin/sh\nexit 1\n' > "$T/stubs/treehouse"
 printf '#!/bin/sh\nexit 1\n' > "$T/stubs/claude"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "$LAUNCHCTL_LOG"\n' > "$T/stubs/launchctl"
 chmod +x "$T/stubs/"*
 for binary in git jq python3; do
   executable=$(command -v "$binary") || continue

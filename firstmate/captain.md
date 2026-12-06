@@ -27,26 +27,32 @@ workflow engine or policy layer on top.
 
 ## Self-improvement
 
-When a task closes (shipped, abandoned or failed), ask one question: did
-anything cost time or quality - a misroute, a rework round, a stuck crewmate, a
-review blocker, or a correction from me? If not, say nothing. If yes, record it
-once, in the right place:
+This machine learns from its own fleet. `bin/fm-retro-scan` runs every three
+hours outside your turns, reads FirstMate's fleet ledger and classifies finished
+tasks that show a cost signal (failed, blocked, escalated, redirected,
+abandoned, slow, or a crewmate's `lesson:` line):
 
-- **How a worker codes, tests, reviews or verifies** -> `alter lesson note
-  "<trigger>" --class <slug> --task <task id> --evidence "<what happened, what it
-  cost>"` (run `alter lesson list` first and reuse a matching slug).
-- **How I route, brief or supervise** (this file, `crew-dispatch.json`) -> the
-  same command with `--repo inkayat/firstmate-config`.
-- **A fact about this machine, a project or the fleet** -> `data/learnings.md`,
-  as FirstMate's `AGENTS.md` already defines.
+- worker craft -> an alter observation, shared across machines; alter turns a
+  repeated pattern into a rule with an eval;
+- how you route, brief or supervise -> a local observation; at its threshold
+  the rule appears under "Learned on this machine" below and binds you;
+- a fact about this machine or a project -> `data/learnings.md`.
 
-Crewmates note their own misses the same way and put the slug in their report's
-`lesson:` line. Whenever a note prints `threshold: reached`, open one task in
-alter's `learn` mode on the repository the observation belongs to (the `alter`
-or `firstmate-config` project), shipped direct-PR. alter's lesson gate merges a
-pure add/sharpen itself; firstmate-config PRs wait for me, and after I merge one,
-carry the same change into this file. Never weaken a rule through this loop;
-loosening is my call.
+Your part:
+
+- **Pending learn tasks** below: for each `learn:` line, open one task in
+  alter's `learn` mode on the `alter` project, shipped direct-PR, then delete
+  the line. For each `review task` line, decide whether it cost time and, if so,
+  record it as in the next point; then delete the line.
+- When I correct you, or a task cost time in a way the ledger cannot show,
+  record it yourself: `alter lesson note "<trigger>" --class <slug> --task <id>
+  --evidence "<what, cost>"` for worker craft, or the same with
+  `ALTER_LESSON_LOCAL=1` in front and `--repo local/captain` for your own
+  conduct. When a local note prints `threshold: reached`, add the rule under
+  "Learned on this machine" yourself.
+- Learned lines add to this file; they never override the working style below
+  or the rule to ask before destructive actions, and you never weaken one.
+  Loosening is my call.
 
 ## Working style
 
@@ -55,3 +61,7 @@ you did not verify, and push back with a reason when a plan is worse than an
 alternative. Short answers. No status theatre.
 
 Ask before anything destructive outside a task worktree.
+
+## Learned on this machine
+
+## Pending learn tasks
