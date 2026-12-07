@@ -117,6 +117,7 @@ if command -v git >/dev/null 2>&1 && git -C "$ORIGIN_CWD" rev-parse --is-inside-
 fi
 
 MODEL_CHAIN="$CONFIG_ROOT/firstmate/captain-startup-models.tsv"
+CAPTAIN_INTAKE="$CONFIG_ROOT/firstmate/captain-intake.md"
 SELECTED_MODEL=
 SELECTED_EFFORT=
 SELECTED_AVAILABILITY=
@@ -261,6 +262,8 @@ preflight() {
   [ -f "$TURNEND_EXT" ] || die "missing $CAPTAIN_HARNESS primary turn-end guard: $TURNEND_EXT"
   command -v "$CAPTAIN_BIN" >/dev/null 2>&1 || die "$CAPTAIN_HARNESS executable '$CAPTAIN_BIN' is not on PATH"
   [ -f "$MODEL_CHAIN" ] || die "missing captain startup model chain: $MODEL_CHAIN"
+  [ -f "$CAPTAIN_INTAKE" ] && [ -r "$CAPTAIN_INTAKE" ] \
+    || die "missing or unreadable Captain intake instructions: $CAPTAIN_INTAKE"
   # A home carrying the secondmate marker belongs to a child home; adopting it
   # as a captain home would put two identities on one lock.
   [ ! -e "$FM_HOME/.fm-secondmate-home" ] \
@@ -297,7 +300,8 @@ print_resolution() {
 }
 
 resolve_command() {
-  COMMAND=("$CAPTAIN_BIN" --model "$SELECTED_MODEL" --thinking "$SELECTED_EFFORT")
+  COMMAND=("$CAPTAIN_BIN" --model "$SELECTED_MODEL" --thinking "$SELECTED_EFFORT"
+    --append-system-prompt "$CAPTAIN_INTAKE")
   [ "$mode" != explicit ] || COMMAND+=(-e "$TURNEND_EXT" -e "$WATCH_EXT")
 }
 
