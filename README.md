@@ -164,6 +164,27 @@ ship, the Captain never merges an alter or firstmate-config PR (not in away or
 AFK mode, not through automation: you merge each one while present), and the
 Captain acts on what the retro scan (below) learns.
 
+### Captain task intake
+
+Before dispatching genuinely open-ended work, or when asked to raise the bar,
+the Captain uses the installed, alter-pinned `be-ambitious` skill as a lens
+when available. It puts one measurable outcome and an existing check in the
+brief without expanding scope. Routine work needs no extra intake; a missing
+skill does not trigger an install.
+
+The `fm` launcher loads [the shared default](firstmate/captain-intake.md) on
+Pi and OMP without editing `$FM_HOME/data/captain.md`. On an existing machine,
+run `fm update` and check for `fm update complete`, then end the old Captain
+session and start `fm` again. Do not reseed or copy the shared rule into local
+preferences. Launching the harness directly bypasses this default.
+
+To verify, `fm --print-command` should show `--append-system-prompt` pointing
+at `firstmate/captain-intake.md` in the updated checkout (use `--harness omp`
+if launching OMP). In the new session, ask it to preview, without dispatching,
+a brief for an open-ended task limited to checks the project already runs.
+Look for one measurable outcome and its pass condition, not a second plan
+or new work.
+
 ### Self-improvement
 
 Each machine learns from its own fleet, and by default nothing leaves the
