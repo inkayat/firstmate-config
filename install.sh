@@ -284,7 +284,7 @@ job_fields() {
 # current plist for each field this installer writes - the argument vector,
 # PATH and FM_CONFIG_ENV, both log destinations and the interval - and nothing
 # else that changes what runs: no other environment variable (launchd adds
-# XPC_SERVICE_NAME itself) and no program other than the first argument. A
+# XPC_SERVICE_NAME and OSLogRateLimit itself) and no program other than the first argument. A
 # field launchd does not show, or shows twice, makes the job not current (it
 # is reloaded, or the run fails), never current.
 job_current() {
@@ -298,7 +298,7 @@ job_current() {
   for k in 'env:PATH' 'env:FM_CONFIG_ENV' stdout stderr interval; do
     [ "$(printf '%s\n' "$fields" | grep -c "^$k=")" -eq 1 ] || return 1
   done
-  if printf '%s\n' "$fields" | grep '^env:' | grep -qv -e '^env:PATH=' -e '^env:FM_CONFIG_ENV=' -e '^env:XPC_SERVICE_NAME='; then return 1; fi
+  if printf '%s\n' "$fields" | grep '^env:' | grep -qv -e '^env:PATH=' -e '^env:FM_CONFIG_ENV=' -e '^env:XPC_SERVICE_NAME=' -e '^env:OSLogRateLimit='; then return 1; fi
   case $(printf '%s\n' "$fields" | grep -c '^program=') in
     0) ;;
     1) printf '%s\n' "$fields" | grep -qxF 'program=/bin/bash' || return 1 ;;

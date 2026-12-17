@@ -388,7 +388,7 @@ definition `launchctl print` shows has exactly this plist's values, decoded:
 the argument vector, `PATH` and `FM_CONFIG_ENV`, both log paths and the
 interval, each compared as a whole value and shown once - and nothing else
 that changes what runs: no other environment variable (launchd's own
-`XPC_SERVICE_NAME` aside) and no program other than `/bin/bash`. The check
+`XPC_SERVICE_NAME` and `OSLogRateLimit` aside) and no program other than `/bin/bash`. The check
 reads plist XML or launchd's `key = value` listing, chosen by the
 definition's first line (never by text inside a value), top-level fields
 only; only stubs printing those two forms were used to test it. If a real
