@@ -94,7 +94,7 @@ case ${1:-} in
             print "\tstdout path = " so; print "\tstderr path = " se
             print "\tinherited environment = {"; print "\t\tFM_CONFIG_ENV => /inherited/env"; print "\t\tBASH_ENV => /inherited/bashrc"; print "\t\tNOTES => Project notes = {"; print "\t}"
             print "\tdefault environment = {"; print "\t\tPATH => /usr/bin:/bin:/usr/sbin:/sbin"; print "\t\tMOTD => a = {"; print "\t}"
-            print "\tenvironment = {"; for (i = 1; i <= ne; i++) print "\t\t" env[i]; print "\t\tXPC_SERVICE_NAME => label"; print "\t}"
+            print "\tenvironment = {"; for (i = 1; i <= ne; i++) print "\t\t" env[i]; print "\t\tOSLogRateLimit => 64"; print "\t\tXPC_SERVICE_NAME => label"; print "\t}"
             print "\trun interval = " iv " seconds"; print "}" }' ;;
   bootstrap)
     [ ! -e "$LAUNCHCTL_FAIL" ] || exit 5
