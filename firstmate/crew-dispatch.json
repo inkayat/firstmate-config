@@ -10,13 +10,13 @@
     },
     {
       "when": "RESEARCH: the answer lives outside our repository: external docs, third-party APIs, dependency or framework behavior, standards, or comparing options before a decision. Report only, no code changes.",
-      "use": { "harness": "omp", "model": "anthropic/claude-sonnet-5-5", "effort": "medium" },
+      "use": { "harness": "omp", "model": "anthropic/claude-sonnet-5-6", "effort": "medium" },
       "why": "Source reading and synthesis; escalate to IMPLEMENT-SUBSTANTIVE only when the decision itself is architectural."
     },
     {
       "when": "IMPLEMENT: bounded engineering in one coherent unit: a focused feature, a bug fix, normal debugging, a small refactor, tests, docs, or browser-visible UI work, with a blast radius you can hold in your head.",
       "use": [
-        { "harness": "omp", "model": "anthropic/claude-sonnet-5-5", "effort": "high" },
+        { "harness": "omp", "model": "anthropic/claude-sonnet-5-6", "effort": "high" },
         { "harness": "omp", "model": "openai-codex/gpt-6.2-sol", "effort": "high" }
       ],
       "why": "The everyday lane. Claude first, Sol as the quota alternative."
@@ -24,14 +24,14 @@
     {
       "when": "IMPLEMENT-SUBSTANTIVE: meaningful new behavior, work spanning several components, a nontrivial refactor, a structural or API/data-model decision, or a subtle root-cause investigation (intermittent bug, tangled behavior).",
       "use": [
-        { "harness": "omp", "model": "anthropic/claude-opus-5-5", "effort": "high" },
+        { "harness": "omp", "model": "anthropic/claude-opus-5-6", "effort": "high" },
         { "harness": "omp", "model": "openai-codex/gpt-6.2-sol", "effort": "high" }
       ],
       "why": "Opus for anything a reviewer could not hold in their head. Substantive work also gets one independent REVIEW before ship."
     },
     {
       "when": "CRITICAL: changes where a miss is expensive or hard to undo: authentication or security, payments, migrations, data integrity, concurrency or race conditions, release-critical work.",
-      "use": { "harness": "omp", "model": "anthropic/claude-opus-5-5", "effort": "xhigh" },
+      "use": { "harness": "omp", "model": "anthropic/claude-opus-5-6", "effort": "xhigh" },
       "why": "Maximum reasoning on the implementer; always followed by one independent REVIEW before ship."
     },
     {
@@ -41,11 +41,11 @@
     },
     {
       "when": "REVIEW of a finished branch diff whose implementation ran on an OpenAI model (GPT-6.2 Sol or Luna). Read-only; findings go back to the implementer.",
-      "use": { "harness": "omp", "model": "anthropic/claude-opus-5-5", "effort": "high" },
+      "use": { "harness": "omp", "model": "anthropic/claude-opus-5-6", "effort": "high" },
       "why": "Keeps the reviewer on the other model family from the implementer."
     }
   ],
   "default": [
-    { "harness": "omp", "model": "anthropic/claude-opus-5-5", "effort": "high" }
+    { "harness": "omp", "model": "anthropic/claude-opus-5-6", "effort": "high" }
   ]
 }

@@ -27,7 +27,7 @@
 #   model chain     firstmate/captain-startup-models.tsv, applied only to this
 #                   Captain launch with availability-only fallback.
 #   --model PRESET  codex (openai-codex/gpt-6.2-sol, medium), claude
-#                   (anthropic/claude-sonnet-5-5, medium), or grok
+#                   (anthropic/claude-sonnet-5-6, medium), or grok
 #                   (xai/grok-4.7, medium) for this launch only, used only
 #                   when the selected harness reports that exact model and
 #                   effort AVAILABLE. Any other value, or an unavailable or
@@ -192,7 +192,7 @@ resolve_model_chain() {
 # version-pinned ids that OMP's native catalog and Pi's built-in registry each
 # define; grok's xai/grok-4.7 is the exact id Pi's registry lists, checked on
 # OMP through the same native catalog. Pi's pi-claude-code-provider/sonnet is
-# an unversioned Claude Code alias, so it never stands in for Sonnet 5.5. The
+# an unversioned Claude Code alias, so it never stands in for Sonnet 5.6. The
 # pair is used only when the harness's availability owner reports that exact
 # model and effort AVAILABLE. Anything else warns and resolves the unchanged
 # chain.
@@ -201,7 +201,7 @@ resolve_startup_model() {
   [ -n "$REQUESTED_MODEL" ] || { resolve_model_chain; return; }
   case $REQUESTED_MODEL in
     codex) model=openai-codex/gpt-6.2-sol effort=medium ;;
-    claude) model=anthropic/claude-sonnet-5-5 effort=medium ;;
+    claude) model=anthropic/claude-sonnet-5-6 effort=medium ;;
     grok) model=xai/grok-4.7 effort=medium ;;
   esac
   if [ -z "$model" ]; then
