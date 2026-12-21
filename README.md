@@ -107,7 +107,7 @@ Rows for a different harness are ignored. Only an authoritative `UNAVAILABLE`
 skips a candidate; `UNKNOWN` remains eligible. Launch output explains fallback
 decisions.
 
-The Sonnet fallback is `anthropic/claude-sonnet-5-5` on OMP and the unversioned
+The Sonnet fallback is `anthropic/claude-sonnet-5-6` on OMP and the unversioned
 `pi-claude-code-provider/sonnet` alias on Pi. Claude Code resolves that alias;
 it is not a version-pinned Sonnet selector. Its availability uses the provider's
 `claude auth status` preflight because Pi's broker does not load extension
@@ -115,7 +115,7 @@ providers. OMP probes use `models --json --no-extensions` to avoid writing
 FirstMate extension-load markers.
 
 `fm --model codex|claude|grok` selects, respectively,
-`openai-codex/gpt-6.2-sol`, `anthropic/claude-sonnet-5-5`, or `xai/grok-4.7`,
+`openai-codex/gpt-6.2-sol`, `anthropic/claude-sonnet-5-6`, or `xai/grok-4.7`,
 all at medium effort. A preset requires `AVAILABLE` for that exact model/effort.
 Invalid, unavailable or unverifiable presets warn and use the unchanged default
 chain on the same harness. Raw model ids are not accepted; nothing is persisted.
@@ -146,13 +146,13 @@ default, in FirstMate's own [schema](https://github.com/kunchenguid/firstmate/bl
 | Rule | Profile |
 | --- | --- |
 | QUICK - trivial edit or in-repo lookup | OMP Haiku low, or GPT-6 Luna low |
-| RESEARCH - answer lives outside the repo | OMP Sonnet 5.5 medium |
-| IMPLEMENT - bounded feature, fix, tests, UI | OMP Sonnet 5.5 high, or GPT-6.2 Sol high |
-| IMPLEMENT-SUBSTANTIVE - multi-component, structural, subtle | OMP Opus 5.5 high, or GPT-6.2 Sol high |
-| CRITICAL - security, payments, migrations, data, races | OMP Opus 5.5 xhigh |
+| RESEARCH - answer lives outside the repo | OMP Sonnet 5.6 medium |
+| IMPLEMENT - bounded feature, fix, tests, UI | OMP Sonnet 5.6 high, or GPT-6.2 Sol high |
+| IMPLEMENT-SUBSTANTIVE - multi-component, structural, subtle | OMP Opus 5.6 high, or GPT-6.2 Sol high |
+| CRITICAL - security, payments, migrations, data, races | OMP Opus 5.6 xhigh |
 | REVIEW of Claude-built work | Pi GPT-6.2 Sol high |
-| REVIEW of OpenAI-built work | OMP Opus 5.5 high |
-| default | OMP Opus 5.5 high |
+| REVIEW of OpenAI-built work | OMP Opus 5.6 high |
+| default | OMP Opus 5.6 high |
 
 The Captain template ([`captain.md`](firstmate/captain.md), seeded into
 `$FM_HOME/data/captain.md`) adds four things to stock FirstMate: every brief
